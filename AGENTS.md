@@ -45,4 +45,4 @@ Releases are prepared locally and published from CI on tag push.
 
 ## Tooling
 
-`vite.config.ts` is the single source of truth for Vite+ run tasks, staged hooks, and pack configuration. `.oxlintrc.json` and `.oxfmtrc.json` own the standalone Oxc lint and format settings.
+`vite.config.ts` is the single source of truth for Vite+ run tasks, staged hooks, pack configuration, and the Oxc format (`fmt`) and lint (`lint`) settings. Vite+ does not read `.oxfmtrc.json` or `.oxlintrc.json`, so don't add them back.

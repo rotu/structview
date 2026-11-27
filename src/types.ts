@@ -22,13 +22,13 @@ export type TPropertyDescriptor<T> = {
 
 /** Object type that would result from Object.defineProperties({}, p:Props) */
 export type MixinFromProps<Props extends object> = {
-  +readonly [K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown>
-    ? K
-    : never]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
+  +readonly [
+    K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown> ? K : never
+  ]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
 } & {
-  -readonly [K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown>
-    ? never
-    : K]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
+  -readonly [
+    K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown> ? never : K
+  ]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
 }
 
 /** Type of a property descriptor for a struct */

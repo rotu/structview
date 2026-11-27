@@ -3,7 +3,7 @@
  *   this is to make sure we're not doing anything _eggregiously slow_
  */
 
-import { bench, describe, expect } from "vitest"
+import { expect, test } from "vitest"
 
 import { defineStruct, f32, f64, string, u16, u32, u8 } from "@rotu/structview"
 
@@ -62,44 +62,48 @@ function hexToUint8Array(hex: string): Uint8Array {
   )
 }
 
-describe("pack", () => {
-  bench("with Struct", () => {
-    const result = new Uint8Array(BYTE_LENGTH)
-    const s = new StructClass(result)
-    s.x1 = testObject.x1
-    s.x2 = testObject.x2
-    s.x3 = testObject.x3
-    s.x4 = testObject.x4
-    s.x5 = testObject.x5
-    s.x6 = testObject.x6
-    expect(result).toStrictEqual(testBytes)
-  })
+test("pack", async ({ bench }) => {
+  await bench.compare(
+    bench("with Struct", () => {
+      const result = new Uint8Array(BYTE_LENGTH)
+      const s = new StructClass(result)
+      s.x1 = testObject.x1
+      s.x2 = testObject.x2
+      s.x3 = testObject.x3
+      s.x4 = testObject.x4
+      s.x5 = testObject.x5
+      s.x6 = testObject.x6
+      expect(result).toStrictEqual(testBytes)
+    }),
 
-  bench("manually", () => {
-    const result = manualPack(testObject)
-    expect(new Uint8Array(result)).toStrictEqual(testBytes)
-  })
+    bench("manually", () => {
+      const result = manualPack(testObject)
+      expect(new Uint8Array(result)).toStrictEqual(testBytes)
+    }),
+  )
 })
 
 // Surprisingly, this turns out to be *faster* than the DataView version! I think it's because of V8 optimizations for a class instance vs an object literal.
-describe("unpack", () => {
-  bench("with Struct", () => {
-    const result = new StructClass({ buffer: testBytes.buffer, byteLength: BYTE_LENGTH })
-    expect(result.x1).toBe(testObject.x1)
-    expect(result.x2).toBe(testObject.x2)
-    expect(result.x3).toBe(testObject.x3)
-    expect(result.x4).toBe(testObject.x4)
-    expect(result.x5).toBe(testObject.x5)
-    expect(result.x6).toBe(testObject.x6)
-  })
+test("unpack", async ({ bench }) => {
+  await bench.compare(
+    bench("with Struct", () => {
+      const result = new StructClass({ buffer: testBytes.buffer, byteLength: BYTE_LENGTH })
+      expect(result.x1).toBe(testObject.x1)
+      expect(result.x2).toBe(testObject.x2)
+      expect(result.x3).toBe(testObject.x3)
+      expect(result.x4).toBe(testObject.x4)
+      expect(result.x5).toBe(testObject.x5)
+      expect(result.x6).toBe(testObject.x6)
+    }),
 
-  bench("manually", () => {
-    const result = manualUnpack(testBytes.buffer)
-    expect(result.x1).toBe(testObject.x1)
-    expect(result.x2).toBe(testObject.x2)
-    expect(result.x3).toBe(testObject.x3)
-    expect(result.x4).toBe(testObject.x4)
-    expect(result.x5).toBe(testObject.x5)
-    expect(result.x6).toBe(testObject.x6)
-  })
+    bench("manually", () => {
+      const result = manualUnpack(testBytes.buffer)
+      expect(result.x1).toBe(testObject.x1)
+      expect(result.x2).toBe(testObject.x2)
+      expect(result.x3).toBe(testObject.x3)
+      expect(result.x4).toBe(testObject.x4)
+      expect(result.x5).toBe(testObject.x5)
+      expect(result.x6).toBe(testObject.x6)
+    }),
+  )
 })
