@@ -4,8 +4,16 @@
  * @module
  */
 
-import { Struct, structBytes, structDataView } from "./core.ts"
+import {
+  Struct,
+  structBytes as importedStructBytes,
+  structDataView as importedStructDataView,
+} from "./core.ts"
 import type { ScalarCodec } from "./scalars.ts"
+
+// Module-local aliases on purpose; see the note in fields.ts.
+const structDataView = importedStructDataView
+const structBytes = importedStructBytes
 
 /** An iterable of numbers with a readonly length property */
 type IterableWithLength = Iterable<number> & { readonly length: number }

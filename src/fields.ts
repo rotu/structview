@@ -1,12 +1,24 @@
 /** @file Factories for property descriptors representing fields in a binary struct */
 
-import { structBytes, structDataView } from "./core.ts"
+import {
+  structBytes as importedStructBytes,
+  structDataView as importedStructDataView,
+} from "./core.ts"
 import type {
   ReadOnlyAccessorDescriptor,
   StructConstructor,
   StructPropertyDescriptor,
   TypedArraySpecies,
 } from "./types.ts"
+
+// Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
+// constants, so calling an import directly in the field getters below costs measurably more per
+// access than calling a module-local `const`. Other spellings were rejected:
+// - `core.structDataView(...)` on a namespace import is rewritten back to a named import by the
+//   bundler.
+// - `const { ... } = core` (destructuring a namespace) stops bundlers from tree-shaking core.ts.
+const structDataView = importedStructDataView
+const structBytes = importedStructBytes
 
 /** Field for a 8-bit unsigned integer */
 export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
