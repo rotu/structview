@@ -63,6 +63,20 @@ jobs:
       - name: Install dependencies
         run: deno install --frozen --node-modules-dir=auto
       - run: deno run -A ./node_modules/vitest/vitest.mjs run
+  bench:
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      # Fails if the library is egregiously slower than equivalent hand-written DataView code. The
+      # checks compare ratios within one run, so they don't depend on how fast the runner is.
+      - run: ./node_modules/.bin/vp run bench
   test-workers:
     runs-on: ubuntu-latest
     needs: validate
