@@ -28,7 +28,7 @@ Run these after changing package metadata or CI/package validation behavior.
 2. `vp run build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout.
 3. `vp run check`: verify synced metadata, formatting, and type-aware linting.
 4. `vitest run`, `npm test`, and `npm run test:node`: run the Node-hosted test suite via the canonical Vitest CLI or package scripts.
-5. `vitest bench --run` and `vp run bench`: run the Vitest benchmark suite directly or through the repo task.
+5. `vp run bench`: run the benchmarks. The task runs `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
 6. `bun run test`, `npm run test:bun`, `deno x vp run test`, and `npm run test:deno`: run the test suite through Bun or Deno package-script entrypoints.
 7. `npm run test:workers` and `vitest run --config ./vitest.workers.config.ts`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.
 8. `act -W .github/workflows/ci.yml`: run the CI workflow locally when `act` is installed.

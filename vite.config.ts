@@ -5,7 +5,10 @@ export default defineConfig({
     tasks: {
       bench: {
         cache: false,
-        command: "vitest bench --run",
+        // Native ESM instead of Vite's module runner: the runner turns every imported binding into a
+        // getter call, which swamps the cost of the field accessors being measured. The verbose
+        // reporter prints the result tables even when output is not a terminal.
+        command: "vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose",
       },
       build: {
         cache: false,
