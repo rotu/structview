@@ -20,18 +20,22 @@ Run these after changing package metadata or CI/package validation behavior.
 
 1. `vp run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
 2. `vp run validate`: verify metadata sync, Vite+ static checks, Node-side tests, and the JSR dry-run.
-3. `vp install --ignore-scripts`: refresh local dev dependencies from the current lockfile. This is required before local `vp run validate`, `vitest run`, `npm test`, `npm run test:node`, `bun run test`, and `npm run test:workers` commands.
+3. `vp install --ignore-scripts`: refresh local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
 
 ## Commands
 
-1. `vp run validate`: verify metadata sync, Vite+ static checks, tests, and the JSR dry-run.
-2. `vp run build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout.
-3. `vp run check`: verify synced metadata, formatting, and type-aware linting.
-4. `vitest run`, `npm test`, and `npm run test:node`: run the Node-hosted test suite via the canonical Vitest CLI or package scripts.
-5. `vp run bench`: run the benchmarks. The task runs `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
-6. `bun run test`, `npm run test:bun`, `deno x vp run test`, and `npm run test:deno`: run the test suite through Bun or Deno package-script entrypoints.
-7. `npm run test:workers` and `vitest run --config ./vitest.workers.config.ts`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.
-8. `act -W .github/workflows/ci.yml`: run the CI workflow locally when `act` is installed.
+Every command is a `package.json` script, so `vp run <name>`, `npm run <name>`, `bun run <name>`, and `deno task <name>` all work. Run `vp run` with no arguments to list them. Don't define tasks in `vite.config.ts` as well.
+
+1. `validate`: verify metadata sync, Vite+ static checks, Node-side tests, and the JSR dry-run.
+2. `build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
+3. `check`: verify synced metadata, formatting, and type-aware linting.
+4. `test` (or `npm test`): run the test suite under Node.
+5. `test:bun` and `test:deno`: run the test suite under Bun or Deno.
+6. `test:workers`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.
+7. `bench`: run the benchmarks with `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
+8. `jsr:sync` and `release`: see Fixups and Releases.
+
+CI calls these same scripts. Run the CI workflow locally with `act -W .github/workflows/ci.yml` when `act` is installed.
 
 ## Benchmarks
 
@@ -53,4 +57,4 @@ Releases are prepared locally and published from CI on tag push.
 
 ## Tooling
 
-`vite.config.ts` is the single source of truth for Vite+ run tasks, staged hooks, pack configuration, and the Oxc format (`fmt`) and lint (`lint`) settings. Vite+ does not read `.oxfmtrc.json` or `.oxlintrc.json`, so don't add them back.
+`package.json` `scripts` holds every command. `vite.config.ts` holds tool settings: staged hooks, pack configuration, and the Oxc format (`fmt`) and lint (`lint`) settings. Vite+ does not read `.oxfmtrc.json` or `.oxlintrc.json`, so don't add them back.

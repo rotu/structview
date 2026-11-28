@@ -1,37 +1,8 @@
 import { defineConfig } from "vite-plus"
 
+// Commands live in package.json "scripts", which `vp run` also reads. Keep them there, not in a
+// `run.tasks` block here, so `npm run`, `bun run`, and `vp run` all list the same commands.
 export default defineConfig({
-  run: {
-    tasks: {
-      bench: {
-        cache: false,
-        // Native ESM instead of Vite's module runner: the runner turns every imported binding into a
-        // getter call, which swamps the cost of the field accessors being measured. The verbose
-        // reporter prints the result tables even when output is not a terminal.
-        command: "vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose",
-      },
-      build: {
-        cache: false,
-        command: "vp pack",
-      },
-      check: {
-        command:
-          "./scripts/sync-jsr-metadata.ts --check && vp fmt --check . && vp lint --type-aware",
-      },
-      "jsr:sync": {
-        cache: false,
-        command: "./scripts/sync-jsr-metadata.ts",
-      },
-      release: {
-        cache: false,
-        command: "./scripts/release.ts",
-      },
-      validate: {
-        cache: false,
-        command: "vp run check && vitest run && jsr publish --dry-run --allow-dirty",
-      },
-    },
-  },
   staged: { "*": "vp check --fix" },
   // Oxfmt settings. Vite+ reads these instead of a standalone .oxfmtrc.json.
   fmt: {
