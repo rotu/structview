@@ -1,6 +1,9 @@
 /**
- * @file Benchmarks comparing ArrayView (unaligned-capable, DataView-backed) against native
- *   TypedArrays. Each `bench.compare` lists the native baseline first.
+ * @file Benchmarks for ArrayView. Each test compares ArrayView with hand-written DataView code
+ *   doing the same work (DataView has the same unaligned and endianness capabilities), and fails if
+ *   ArrayView is egregiously slower. The TypedArray version is included for reference only: it is
+ *   expected to be faster and is not asserted against. The limits record where we are, not where we
+ *   want to be: bring them down as performance improves.
  */
 
 import { test } from "vitest"
@@ -8,338 +11,92 @@ import { test } from "vitest"
 import { scalars } from "#src/scalars.ts"
 import { ArrayView } from "#src/views.ts"
 
-const ARRAY_SIZE = 1000
-const buffer = new ArrayBuffer(ARRAY_SIZE * 4) // Enough for 1000 32-bit values
+import { expectWithinRatio } from "./bench-ratio.ts"
+
+const LENGTH = 1024
+const buffer = new ArrayBuffer(LENGTH * 8)
+const dataView = new DataView(buffer)
+const values = Array.from({ length: LENGTH }, (_, i) => i * 0.5)
 
 /** Results are folded in here so benchmarked loops are not dead code */
-export let sink = 0
+let sink = 0
 
-// Test data
-const testValues = Array.from({ length: ARRAY_SIZE }, (_, i) => i * 1.5)
-
-test("read_u32", async ({ bench }) => {
-  await bench.compare(
-    bench("read U32 with native Uint32Array", () => {
-      const arr = new Uint32Array(buffer)
+test("get_at", async ({ bench }) => {
+  const typed = new Uint32Array(buffer, 0, LENGTH)
+  const view = new ArrayView(scalars.u32, { buffer, byteLength: LENGTH * 4 })
+  const results = await bench.compare(
+    bench("Uint32Array[i] (reference)", () => {
       let sum = 0
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        sum += arr[i]
-      }
-      sink ^= sum
+      for (let i = 0; i < LENGTH; i++) sum += typed[i]
+      sink += sum
     }),
-
-    bench("read U32 with ArrayView getAt", () => {
-      const arr = new ArrayView(scalars.u32, { buffer })
+    bench("DataView getUint32", () => {
       let sum = 0
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        sum += arr.getAt(i)
-      }
-      sink ^= sum
+      for (let i = 0; i < LENGTH; i++) sum += dataView.getUint32(i * 4, true)
+      sink += sum
     }),
-  )
-})
-
-test("write_u32", async ({ bench }) => {
-  await bench.compare(
-    bench("write U32 with native Uint32Array", () => {
-      const arr = new Uint32Array(buffer)
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        arr[i] = i
-      }
-    }),
-
-    bench("write U32 with ArrayView setAt", () => {
-      const arr = new ArrayView(scalars.u32, { buffer })
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        arr.setAt(i, i)
-      }
-    }),
-  )
-})
-
-test("read_f32", async ({ bench }) => {
-  await bench.compare(
-    bench("read F32 with native Float32Array", () => {
-      const arr = new Float32Array(buffer)
+    bench("ArrayView getAt", () => {
       let sum = 0
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        sum += arr[i]
-      }
-      sink ^= sum
+      for (let i = 0; i < LENGTH; i++) sum += view.getAt(i)
+      sink += sum
     }),
+  )
+  expectWithinRatio(results, "ArrayView getAt", "DataView getUint32", 15)
+})
 
-    bench("read F32 with ArrayView getAt", () => {
-      const arr = new ArrayView(scalars.f32, { buffer })
+test("set_at", async ({ bench }) => {
+  const typed = new Float32Array(buffer, 0, LENGTH)
+  const view = new ArrayView(scalars.f32, { buffer, byteLength: LENGTH * 4 })
+  const results = await bench.compare(
+    bench("Float32Array[i] = v (reference)", () => {
+      for (let i = 0; i < LENGTH; i++) typed[i] = values[i]
+    }),
+    bench("DataView setFloat32", () => {
+      for (let i = 0; i < LENGTH; i++) dataView.setFloat32(i * 4, values[i], true)
+    }),
+    bench("ArrayView setAt", () => {
+      for (let i = 0; i < LENGTH; i++) view.setAt(i, values[i])
+    }),
+  )
+  expectWithinRatio(results, "ArrayView setAt", "DataView setFloat32", 20)
+})
+
+test("set_from_array", async ({ bench }) => {
+  const typed = new Float64Array(buffer, 0, LENGTH)
+  const view = new ArrayView(scalars.f64, { buffer, byteLength: LENGTH * 8 })
+  const results = await bench.compare(
+    bench("Float64Array set (reference)", () => {
+      typed.set(values)
+    }),
+    bench("DataView setFloat64 loop", () => {
+      for (let i = 0; i < LENGTH; i++) dataView.setFloat64(i * 8, values[i], true)
+    }),
+    bench("ArrayView set", () => {
+      view.set(values)
+    }),
+  )
+  expectWithinRatio(results, "ArrayView set", "DataView setFloat64 loop", 40)
+})
+
+test("iterate", async ({ bench }) => {
+  const typed = new Float64Array(buffer, 0, LENGTH)
+  const view = new ArrayView(scalars.f64, { buffer, byteLength: LENGTH * 8 })
+  const results = await bench.compare(
+    bench("Float64Array for..of (reference)", () => {
       let sum = 0
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        sum += arr.getAt(i)
-      }
-      sink ^= sum
+      for (const value of typed) sum += value
+      sink += sum
     }),
-  )
-})
-
-test("write_f32", async ({ bench }) => {
-  await bench.compare(
-    bench("write F32 with native Float32Array", () => {
-      const arr = new Float32Array(buffer)
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        arr[i] = testValues[i]
-      }
-    }),
-
-    bench("write F32 with ArrayView setAt", () => {
-      const arr = new ArrayView(scalars.f32, { buffer })
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        arr.setAt(i, testValues[i])
-      }
-    }),
-  )
-})
-
-test("iterate_u16", async ({ bench }) => {
-  await bench.compare(
-    bench("iterate native Uint16Array", () => {
-      const arr = new Uint16Array(buffer)
+    bench("DataView getFloat64 loop", () => {
       let sum = 0
-      for (const value of arr) {
-        sum += value
-      }
-      sink ^= sum
+      for (let i = 0; i < LENGTH; i++) sum += dataView.getFloat64(i * 8, true)
+      sink += sum
     }),
-
-    bench("iterate ArrayView u16", () => {
-      const arr = new ArrayView(scalars.u16, { buffer })
+    bench("ArrayView for..of", () => {
       let sum = 0
-      for (const value of arr) {
-        sum += value
-      }
-      sink ^= sum
+      for (const value of view) sum += value
+      sink += sum
     }),
   )
-})
-
-// Bulk operation benchmarks
-const BULK_SIZE = 10000
-const bulkBuffer = new ArrayBuffer(BULK_SIZE * 4)
-
-test("bulk_sum", async ({ bench }) => {
-  await bench.compare(
-    bench("native bulk sum", () => {
-      const arr = new Uint32Array(bulkBuffer)
-      let sum = 0
-      for (let i = 0; i < BULK_SIZE; i++) {
-        sum += arr[i]
-      }
-      sink ^= sum
-    }),
-
-    bench("ArrayView bulk sum", () => {
-      const arr = new ArrayView(scalars.u32, { buffer: bulkBuffer })
-      let sum = 0
-      for (let i = 0; i < BULK_SIZE; i++) {
-        sum += arr.getAt(i)
-      }
-      sink ^= sum
-    }),
-  )
-})
-
-test("bulk_fill", async ({ bench }) => {
-  await bench.compare(
-    bench("native bulk fill", () => {
-      const arr = new Uint32Array(bulkBuffer)
-      arr.fill(42)
-    }),
-
-    bench("ArrayView bulk fill", () => {
-      const arr = new ArrayView(scalars.u32, { buffer: bulkBuffer })
-      for (let i = 0; i < BULK_SIZE; i++) {
-        arr.setAt(i, 42)
-      }
-    }),
-  )
-})
-
-test("bulk_transform", async ({ bench }) => {
-  await bench.compare(
-    bench("native bulk transform (x2)", () => {
-      const arr = new Uint32Array(bulkBuffer)
-      for (let i = 0; i < BULK_SIZE; i++) {
-        arr[i] *= 2
-      }
-    }),
-
-    bench("ArrayView bulk transform (x2)", () => {
-      const arr = new ArrayView(scalars.u32, { buffer: bulkBuffer })
-      for (let i = 0; i < BULK_SIZE; i++) {
-        const value = arr.getAt(i)
-        arr.setAt(i, value * 2)
-      }
-    }),
-  )
-})
-
-// --- Copying to and from number[], with every access aligned --------------------
-// Each typed array and view starts at byte offset 0 of its own buffer. The cases are written
-// out per type (not generated in a loop) so each native call site only ever sees one array kind.
-
-const u8Source = Array.from({ length: ARRAY_SIZE }, (_, i) => i & 0xff)
-const u8Native = new Uint8Array(ARRAY_SIZE)
-const u8View = new ArrayView(scalars.u8, { byteLength: ARRAY_SIZE * Uint8Array.BYTES_PER_ELEMENT })
-u8Native.set(u8Source)
-u8View.set(u8Source)
-
-test("copy_u8_to_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native u8 index loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(u8Native[i])
-      }
-      sink ^= out.length
-    }),
-    bench("native u8 Array.from", () => {
-      sink ^= Array.from(u8Native).length
-    }),
-    bench("ArrayView u8 getAt loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(u8View.getAt(i))
-      }
-      sink ^= out.length
-    }),
-    bench("ArrayView u8 Array.from", () => {
-      sink ^= Array.from(u8View).length
-    }),
-  )
-})
-
-test("copy_u8_from_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native u8 set(array)", () => {
-      u8Native.set(u8Source)
-    }),
-    bench("native u8 index loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        u8Native[i] = u8Source[i]
-      }
-    }),
-    bench("ArrayView u8 set(array)", () => {
-      u8View.set(u8Source)
-    }),
-    bench("ArrayView u8 setAt loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        u8View.setAt(i, u8Source[i])
-      }
-    }),
-  )
-})
-
-const u32Source = Array.from({ length: ARRAY_SIZE }, (_, i) => i * 7)
-const u32Native = new Uint32Array(ARRAY_SIZE)
-const u32View = new ArrayView(scalars.u32, {
-  byteLength: ARRAY_SIZE * Uint32Array.BYTES_PER_ELEMENT,
-})
-u32Native.set(u32Source)
-u32View.set(u32Source)
-
-test("copy_u32_to_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native u32 index loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(u32Native[i])
-      }
-      sink ^= out.length
-    }),
-    bench("native u32 Array.from", () => {
-      sink ^= Array.from(u32Native).length
-    }),
-    bench("ArrayView u32 getAt loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(u32View.getAt(i))
-      }
-      sink ^= out.length
-    }),
-    bench("ArrayView u32 Array.from", () => {
-      sink ^= Array.from(u32View).length
-    }),
-  )
-})
-
-test("copy_u32_from_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native u32 set(array)", () => {
-      u32Native.set(u32Source)
-    }),
-    bench("native u32 index loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        u32Native[i] = u32Source[i]
-      }
-    }),
-    bench("ArrayView u32 set(array)", () => {
-      u32View.set(u32Source)
-    }),
-    bench("ArrayView u32 setAt loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        u32View.setAt(i, u32Source[i])
-      }
-    }),
-  )
-})
-
-const f64Source = Array.from({ length: ARRAY_SIZE }, (_, i) => i * 1.5)
-const f64Native = new Float64Array(ARRAY_SIZE)
-const f64View = new ArrayView(scalars.f64, {
-  byteLength: ARRAY_SIZE * Float64Array.BYTES_PER_ELEMENT,
-})
-f64Native.set(f64Source)
-f64View.set(f64Source)
-
-test("copy_f64_to_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native f64 index loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(f64Native[i])
-      }
-      sink ^= out.length
-    }),
-    bench("native f64 Array.from", () => {
-      sink ^= Array.from(f64Native).length
-    }),
-    bench("ArrayView f64 getAt loop", () => {
-      const out: number[] = []
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        out.push(f64View.getAt(i))
-      }
-      sink ^= out.length
-    }),
-    bench("ArrayView f64 Array.from", () => {
-      sink ^= Array.from(f64View).length
-    }),
-  )
-})
-
-test("copy_f64_from_array", async ({ bench }) => {
-  await bench.compare(
-    bench("native f64 set(array)", () => {
-      f64Native.set(f64Source)
-    }),
-    bench("native f64 index loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        f64Native[i] = f64Source[i]
-      }
-    }),
-    bench("ArrayView f64 set(array)", () => {
-      f64View.set(f64Source)
-    }),
-    bench("ArrayView f64 setAt loop", () => {
-      for (let i = 0; i < ARRAY_SIZE; i++) {
-        f64View.setAt(i, f64Source[i])
-      }
-    }),
-  )
+  expectWithinRatio(results, "ArrayView for..of", "DataView getFloat64 loop", 15)
 })

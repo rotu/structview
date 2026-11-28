@@ -33,6 +33,14 @@ Run these after changing package metadata or CI/package validation behavior.
 7. `npm run test:workers` and `vitest run --config ./vitest.workers.config.ts`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.
 8. `act -W .github/workflows/ci.yml`: run the CI workflow locally when `act` is installed.
 
+## Benchmarks
+
+`tests/struct.bench.ts` and `tests/views.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
+
+1. Benchmarks import `#src/…`, not `@rotu/structview`, which resolves to `dist/` under Node.
+2. `tests/struct.bench.ts` uses many struct types before measuring, because V8 shares type feedback between field getters created by the same factory. Keep that setup at the top of the file.
+3. Keep each benchmarked function long enough to time accurately (loop over many elements or records); timing a sub-microsecond function one call at a time mostly measures the timer.
+
 ## Releases
 
 Releases are prepared locally and published from CI on tag push.

@@ -1,0 +1,256 @@
+/**
+ * @file Benchmarks for structs: field access, construction, and arrays of structs. Each test
+ *   compares struct code with hand-written DataView code doing the same work, and fails if the
+ *   struct code is egregiously slower. The limits record where we are, not where we want to be:
+ *   bring them down as performance improves. Before measuring, this file uses many other struct
+ *   types. Field getters created by the same factory (every `f32(...)`, for example) share V8 type
+ *   feedback, so this is the realistic case for a program with more than a couple of struct types,
+ *   and the one that used to be slowest.
+ */
+
+import { test } from "vitest"
+
+import { bool, defineArray, defineStruct, f32, f64, i32, string, u16, u32, u8 } from "#src/mod.ts"
+
+import { expectWithinRatio } from "./bench-ratio.ts"
+
+/** Results are folded in here so benchmarked loops are not dead code */
+let sink = 0
+
+// ---- particles: { x, y, vx, vy: f32; flags: u32 }, 20 bytes each -------------------------------
+
+const Particle = defineStruct({ x: f32(0), y: f32(4), vx: f32(8), vy: f32(12), flags: u32(16) })
+const PARTICLE_BYTE_LENGTH = 20
+const PARTICLE_COUNT = 2048
+const DT = 0.016
+
+const particleBuffer = new ArrayBuffer(PARTICLE_COUNT * PARTICLE_BYTE_LENGTH)
+const particleDataView = new DataView(particleBuffer)
+/** One struct per particle, created up front so field-access tests measure access only */
+const particles = Array.from(
+  { length: PARTICLE_COUNT },
+  (_, i) =>
+    new Particle({
+      buffer: particleBuffer,
+      byteOffset: i * PARTICLE_BYTE_LENGTH,
+      byteLength: PARTICLE_BYTE_LENGTH,
+    }),
+)
+for (const [i, p] of particles.entries()) {
+  p.vx = (i % 7) * 0.5
+  p.vy = (i % 5) * 0.25
+  p.flags = i % 3 === 0 ? 0 : 1
+}
+const ParticleArray = defineArray({ struct: Particle, byteStride: PARTICLE_BYTE_LENGTH })
+const particleArray = new ParticleArray({
+  buffer: particleBuffer,
+  byteOffset: 0,
+  byteLength: particleBuffer.byteLength,
+})
+
+function sumXWithDataView(): void {
+  const dv = particleDataView
+  let sum = 0
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    sum += dv.getFloat32(i * PARTICLE_BYTE_LENGTH, true)
+  }
+  sink += sum
+}
+
+// ---- a record with mixed field kinds, including a string ----------------------------------------
+
+const MixedRecord = defineStruct({
+  x1: f32(0),
+  x2: f64(4),
+  x3: u32(12),
+  x4: u16(16),
+  x5: u8(18),
+  x6: string(19, 11),
+})
+const RECORD_BYTE_LENGTH = 30
+/** Records per benchmark call, so each call is long enough to time accurately */
+const RECORD_COUNT = 256
+const recordBuffer = new ArrayBuffer(RECORD_COUNT * RECORD_BYTE_LENGTH)
+const textDecoder = new TextDecoder()
+const textEncoder = new TextEncoder()
+
+// ---- use many other struct types, as a larger program would ------------------------------------
+
+{
+  const fieldKinds = [
+    [u8, 1],
+    [u16, 2],
+    [u32, 4],
+    [i32, 4],
+    [f32, 4],
+    [f64, 8],
+    [bool, 1],
+  ] as const
+  const others: Record<string, unknown>[] = []
+  for (let t = 0; t < 8; t++) {
+    const descriptors: PropertyDescriptorMap = {}
+    let offset = 0
+    for (let k = 0; k < 6; k++) {
+      const [field, size] = fieldKinds[(t * 3 + k) % fieldKinds.length]
+      descriptors[`p${k}`] = field(offset)
+      offset += size
+    }
+    const Other = defineStruct(descriptors)
+    for (let n = 0; n < 64; n++) {
+      others.push(new Other({ byteLength: offset }) as unknown as Record<string, unknown>)
+    }
+  }
+  for (let round = 0; round < 500; round++) {
+    for (const o of others) {
+      o.p0 = o.p1
+      o.p2 = o.p3
+      o.p4 = o.p5
+      sink += Number(o.p0) + Number(o.p2) + Number(o.p4)
+    }
+  }
+}
+
+// ---- benchmarks ---------------------------------------------------------------------------------
+
+test("update_particles", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", () => {
+      const dv = particleDataView
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const o = i * PARTICLE_BYTE_LENGTH
+        if (dv.getUint32(o + 16, true) & 1) {
+          dv.setFloat32(o, dv.getFloat32(o, true) + dv.getFloat32(o + 8, true) * DT, true)
+          dv.setFloat32(o + 4, dv.getFloat32(o + 4, true) + dv.getFloat32(o + 12, true) * DT, true)
+        }
+      }
+    }),
+    bench("struct fields", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const p = particles[i]
+        if (p.flags & 1) {
+          p.x += p.vx * DT
+          p.y += p.vy * DT
+        }
+      }
+    }),
+  )
+  expectWithinRatio(results, "struct fields", "DataView", 2.5)
+})
+
+test("sum_field", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", sumXWithDataView),
+    bench("struct fields", () => {
+      let sum = 0
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        sum += particles[i].x
+      }
+      sink += sum
+    }),
+  )
+  expectWithinRatio(results, "struct fields", "DataView", 4)
+})
+
+test("construct_views", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("new DataView", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const o = i * PARTICLE_BYTE_LENGTH
+        sink += new DataView(particleBuffer, o, PARTICLE_BYTE_LENGTH).byteLength
+      }
+    }),
+    bench("new struct", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const byteOffset = i * PARTICLE_BYTE_LENGTH
+        const p = new Particle({
+          buffer: particleBuffer,
+          byteOffset,
+          byteLength: PARTICLE_BYTE_LENGTH,
+        })
+        sink += p.flags
+      }
+    }),
+  )
+  expectWithinRatio(results, "new struct", "new DataView", 2)
+})
+
+test("unpack_record", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const o = i * RECORD_BYTE_LENGTH
+        const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
+        sink +=
+          dv.getFloat32(0, true) +
+          dv.getFloat64(4, true) +
+          dv.getUint32(12, true) +
+          dv.getUint16(16, true) +
+          dv.getUint8(18) +
+          textDecoder.decode(new Uint8Array(recordBuffer, o + 19, 11)).length
+      }
+    }),
+    bench("struct", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const byteOffset = i * RECORD_BYTE_LENGTH
+        const r = new MixedRecord({
+          buffer: recordBuffer,
+          byteOffset,
+          byteLength: RECORD_BYTE_LENGTH,
+        })
+        sink += r.x1 + r.x2 + r.x3 + r.x4 + r.x5 + r.x6.length
+      }
+    }),
+  )
+  expectWithinRatio(results, "struct", "DataView", 2.5)
+})
+
+test("pack_record", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const o = i * RECORD_BYTE_LENGTH
+        const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
+        dv.setFloat32(0, 1.5, true)
+        dv.setFloat64(4, Math.PI, true)
+        dv.setUint32(12, i, true)
+        dv.setUint16(16, 3, true)
+        dv.setUint8(18, 1)
+        const bytes = new Uint8Array(recordBuffer, o + 19, 11)
+        bytes.fill(0)
+        textEncoder.encodeInto("Hello world", bytes)
+      }
+    }),
+    bench("struct", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const byteOffset = i * RECORD_BYTE_LENGTH
+        const r = new MixedRecord({
+          buffer: recordBuffer,
+          byteOffset,
+          byteLength: RECORD_BYTE_LENGTH,
+        })
+        r.x1 = 1.5
+        r.x2 = Math.PI
+        r.x3 = i
+        r.x4 = 3
+        r.x5 = 1
+        r.x6 = "Hello world"
+      }
+    }),
+  )
+  expectWithinRatio(results, "struct", "DataView", 2.5)
+})
+
+test("iterate_struct_array", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", sumXWithDataView),
+    bench("defineArray for..of", () => {
+      let sum = 0
+      for (const p of particleArray) {
+        sum += p.x
+      }
+      sink += sum
+    }),
+  )
+  // Known to be slow: every item allocates a Uint8Array, a DataView and a struct.
+  expectWithinRatio(results, "defineArray for..of", "DataView", 250)
+})
