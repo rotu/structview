@@ -8,7 +8,16 @@ import type {
   SubclassWithProperties,
 } from "./types.ts"
 
-export const dataViewSymbol = Symbol.for("Struct.dataview")
+/**
+ * Property key under which each struct instance stores its DataView.
+ *
+ * This module uses this private binding rather than the exported `dataViewSymbol`. V8 keeps
+ * exported module bindings in cells that its optimizing compiler does not treat as constants, which
+ * turns every `struct[key]` into a keyed lookup. Once field getters see many struct classes, that
+ * lookup falls back to a megamorphic path and field access becomes several times slower.
+ */
+const DATA_VIEW = Symbol.for("Struct.dataview")
+export const dataViewSymbol: typeof DATA_VIEW = DATA_VIEW
 
 /**
  * Get the underlying DataView of a struct
@@ -17,11 +26,13 @@ export const dataViewSymbol = Symbol.for("Struct.dataview")
  * @returns
  */
 export function structDataView(struct: AnyStruct): DataView {
-  const result = struct[dataViewSymbol]
-  if (!(result instanceof DataView)) {
+  // This is on every field access, so keep the check cheap. A value that isn't a DataView will still
+  // throw a TypeError when a DataView method is called on it.
+  const dv = struct[DATA_VIEW]
+  if (dv === undefined) {
     throw new TypeError("not a struct")
   }
-  return struct[dataViewSymbol]
+  return dv
 }
 /**
  * Helper method to create a view of a contiguous subregion of a Struct's memory
@@ -45,7 +56,9 @@ export function structBytes(struct: AnyStruct, start?: number, end?: number): Ui
  * all property names are reserved for user-defined fields
  */
 export class Struct {
-  [dataViewSymbol]: DataView
+  // `declare`: no runtime class field. A real field would first be defined as `undefined` and then
+  // overwritten in the constructor, so V8 could no longer assume it always holds a DataView.
+  declare [DATA_VIEW]: DataView
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -75,11 +88,11 @@ export class Struct {
   }
 
   static toDataView(o: Struct): DataView {
-    return o[dataViewSymbol]
+    return o[DATA_VIEW]
   }
 
   static [Symbol.hasInstance](instance: unknown): boolean {
-    return typeof instance === "object" && instance !== null && dataViewSymbol in instance
+    return typeof instance === "object" && instance !== null && DATA_VIEW in instance
   }
 
   /**
@@ -109,9 +122,9 @@ export class Struct {
     }
 
     if (arg.buffer) {
-      this[dataViewSymbol] = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
+      this[DATA_VIEW] = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
     } else if (typeof arg.byteLength === "number") {
-      this[dataViewSymbol] = new DataView(
+      this[DATA_VIEW] = new DataView(
         new ArrayBuffer(arg.byteLength + (arg.byteOffset ?? 0)),
         arg.byteOffset,
         arg.byteLength,

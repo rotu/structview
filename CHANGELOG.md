@@ -4,6 +4,7 @@
 
 - Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct's buffer.
 - Add `bytes` field: returns a live `Uint8Array` view into the struct's buffer, with optional fixed or variable length.
+- Speed up field access about 4–5x, and about 25x in programs that use many struct types: field getters no longer slow down as more struct classes pass through them. `structDataView()` now only checks that the struct has a DataView, instead of checking `instanceof DataView`.
 
 ## 0.16.2 — 2026-04-05
 
