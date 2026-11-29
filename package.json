@@ -37,25 +37,14 @@
     "prepack": "vp pack",
     "release": "./scripts/release.ts",
     "test": "vitest run",
-    "test:bun": "bun run ./node_modules/vitest/vitest.mjs run",
-    "test:deno": "deno run -A ./node_modules/vitest/vitest.mjs run",
-    "test:workers": "vitest run --config ./vitest.workers.config.ts",
     "validate": "vp run check:static && vitest run && jsr publish --dry-run --allow-dirty"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.0",
     "@edge-runtime/vm": "^5.0.0",
     "@types/node": "^26.6.11",
     "jsdom": "^31.0.1",
     "jsr": "^0.14.3",
     "vite-plus": "^1.8.0",
     "vitest": "^5.1.1"
-  },
-  "engines": {
-    "bun": ">=1",
-    "deno": ">=2",
-    "node": ">=22.18.0",
-    "workerd": ">=1.20260409.1"
-  },
-  "packageManager": "npm@11.12.1"
+  }
 }
