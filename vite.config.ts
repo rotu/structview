@@ -4,6 +4,20 @@ import { defineConfig } from "vite-plus"
 // `run.tasks` block here, so `npm run`, `bun run`, and `vp run` all list the same commands.
 export default defineConfig({
   staged: { "*": "vp check --fix" },
+  // Run every test file in each environment the library supports. Benchmarks run under node only.
+  test: {
+    projects: [
+      { extends: true, test: { name: "node", environment: "node" } },
+      {
+        extends: true,
+        test: { name: "jsdom", environment: "jsdom", benchmark: { include: [] } },
+      },
+      {
+        extends: true,
+        test: { name: "edge-runtime", environment: "edge-runtime", benchmark: { include: [] } },
+      },
+    ],
+  },
   // Oxfmt settings. Vite+ reads these instead of a standalone .oxfmtrc.json.
   fmt: {
     ignorePatterns: ["dist", "jsr.json", "node_modules"],

@@ -233,8 +233,11 @@ test("ArrayView at an odd byteOffset", () => {
   const buffer = new ArrayBuffer(20)
   const bytes = new Uint8Array(buffer)
 
-  // A native typed array refuses this offset outright
-  expect(() => new Uint32Array(buffer, 1, 4)).toThrow(RangeError)
+  // A native typed array refuses this offset outright. Match by name rather than class: under
+  // jsdom, the global RangeError comes from a different realm than the one the engine throws.
+  expect(() => new Uint32Array(buffer, 1, 4)).toThrow(
+    expect.objectContaining({ name: "RangeError" }),
+  )
 
   const u16 = new ArrayView(scalars.u16, { buffer, byteOffset: 1, byteLength: 8 })
   expect(u16.length).toBe(4)
