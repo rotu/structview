@@ -13,33 +13,36 @@ import type {
 import { uncurryThis } from "./uncurry-this.ts"
 
 // DataView methods, called with the struct as the first argument (a struct is a DataView
-// internally; see core.ts): `DataView_GetFloat32(struct, 0, true)` does what
-// `DataView.prototype.getFloat32.call(struct, 0, true)` does. Module-local constants, so V8 can
-// inline the call.
-/* oxlint-disable typescript/unbound-method -- called with the struct as `this` */
-const DataView_GetBigInt64 = uncurryThis(DataView.prototype.getBigInt64)
-const DataView_GetBigUint64 = uncurryThis(DataView.prototype.getBigUint64)
-const DataView_GetFloat16 = uncurryThis(DataView.prototype.getFloat16)
-const DataView_GetFloat32 = uncurryThis(DataView.prototype.getFloat32)
-const DataView_GetFloat64 = uncurryThis(DataView.prototype.getFloat64)
-const DataView_GetInt16 = uncurryThis(DataView.prototype.getInt16)
-const DataView_GetInt32 = uncurryThis(DataView.prototype.getInt32)
-const DataView_GetInt8 = uncurryThis(DataView.prototype.getInt8)
-const DataView_GetUint16 = uncurryThis(DataView.prototype.getUint16)
-const DataView_GetUint32 = uncurryThis(DataView.prototype.getUint32)
-const DataView_GetUint8 = uncurryThis(DataView.prototype.getUint8)
-const DataView_SetBigInt64 = uncurryThis(DataView.prototype.setBigInt64)
-const DataView_SetBigUint64 = uncurryThis(DataView.prototype.setBigUint64)
-const DataView_SetFloat16 = uncurryThis(DataView.prototype.setFloat16)
-const DataView_SetFloat32 = uncurryThis(DataView.prototype.setFloat32)
-const DataView_SetFloat64 = uncurryThis(DataView.prototype.setFloat64)
-const DataView_SetInt16 = uncurryThis(DataView.prototype.setInt16)
-const DataView_SetInt32 = uncurryThis(DataView.prototype.setInt32)
-const DataView_SetInt8 = uncurryThis(DataView.prototype.setInt8)
-const DataView_SetUint16 = uncurryThis(DataView.prototype.setUint16)
-const DataView_SetUint32 = uncurryThis(DataView.prototype.setUint32)
-const DataView_SetUint8 = uncurryThis(DataView.prototype.setUint8)
-/* oxlint-enable typescript/unbound-method */
+// internally; see core.ts): `DataViewFns.getFloat32(struct, 0, true)` does what
+// `DataView.prototype.getFloat32.call(struct, 0, true)` does.
+
+/** Names of DataView's methods, such as `"getFloat32"` */
+type DataViewMethodName = {
+  [K in keyof DataView]: DataView[K] extends (...args: never) => unknown ? K : never
+}[keyof DataView]
+
+/** Each DataView method, taking the DataView as its first argument */
+type DataViewFns = {
+  readonly [K in DataViewMethodName]: (
+    dataView: unknown,
+    ...args: Parameters<DataView[K]>
+  ) => ReturnType<DataView[K]>
+}
+
+const DataViewFns: DataViewFns = (() => {
+  const fns: Record<string, unknown> = {}
+  // Functions only: the descriptor's value, so the `buffer` and `byteLength` getters are not called
+  for (const [name, { value }] of Object.entries(
+    Object.getOwnPropertyDescriptors(DataView.prototype),
+  )) {
+    if (typeof value === "function") {
+      fns[name] = uncurryThis(value as () => unknown)
+    }
+  }
+  // A copy: adding this many computed keys one by one leaves `fns` in dictionary mode, where
+  // V8 cannot constant-fold reads from it. The copy gets fast properties.
+  return Object.freeze({ ...fns }) as DataViewFns
+})()
 
 // Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
 // constants, so calling an import directly in the field getters below costs measurably more per
@@ -54,10 +57,10 @@ const structBytes = importedStructBytes
 export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetUint8(this, fieldOffset)
+      return DataViewFns.getUint8(this, fieldOffset)
     },
     set(value) {
-      DataView_SetUint8(this, fieldOffset, value)
+      DataViewFns.setUint8(this, fieldOffset, value)
     },
   }
 }
@@ -65,10 +68,10 @@ export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u16(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetUint16(this, fieldOffset, true)
+      return DataViewFns.getUint16(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetUint16(this, fieldOffset, value, true)
+      DataViewFns.setUint16(this, fieldOffset, value, true)
     },
   }
 }
@@ -76,10 +79,10 @@ export function u16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetUint32(this, fieldOffset, true)
+      return DataViewFns.getUint32(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetUint32(this, fieldOffset, value, true)
+      DataViewFns.setUint32(this, fieldOffset, value, true)
     },
   }
 }
@@ -87,10 +90,10 @@ export function u32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u64(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return DataView_GetBigUint64(this, fieldOffset, true)
+      return DataViewFns.getBigUint64(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetBigUint64(this, fieldOffset, value, true)
+      DataViewFns.setBigUint64(this, fieldOffset, value, true)
     },
   }
 }
@@ -98,10 +101,10 @@ export function u64(fieldOffset: number): StructPropertyDescriptor<bigint> {
 export function i8(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetInt8(this, fieldOffset)
+      return DataViewFns.getInt8(this, fieldOffset)
     },
     set(value) {
-      DataView_SetInt8(this, fieldOffset, value)
+      DataViewFns.setInt8(this, fieldOffset, value)
     },
   }
 }
@@ -109,10 +112,10 @@ export function i8(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i16(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetInt16(this, fieldOffset, true)
+      return DataViewFns.getInt16(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetInt16(this, fieldOffset, value, true)
+      DataViewFns.setInt16(this, fieldOffset, value, true)
     },
   }
 }
@@ -120,10 +123,10 @@ export function i16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetInt32(this, fieldOffset, true)
+      return DataViewFns.getInt32(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetInt32(this, fieldOffset, value, true)
+      DataViewFns.setInt32(this, fieldOffset, value, true)
     },
   }
 }
@@ -131,10 +134,10 @@ export function i32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i64(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return DataView_GetBigInt64(this, fieldOffset, true)
+      return DataViewFns.getBigInt64(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetBigInt64(this, fieldOffset, value, true)
+      DataViewFns.setBigInt64(this, fieldOffset, value, true)
     },
   }
 }
@@ -151,13 +154,13 @@ export function biguintle(
     get() {
       let result = 0n
       for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(DataView_GetUint8(this, fieldOffset + i)) << BigInt(8 * i)
+        result |= BigInt(DataViewFns.getUint8(this, fieldOffset + i)) << BigInt(8 * i)
       }
       return result
     },
     set(value) {
       for (let i = 0; i < byteLength; ++i) {
-        DataView_SetUint8(this, fieldOffset + i, Number((value >> BigInt(8 * i)) & 0xffn))
+        DataViewFns.setUint8(this, fieldOffset + i, Number((value >> BigInt(8 * i)) & 0xffn))
       }
     },
   }
@@ -173,13 +176,13 @@ export function bigintle(
     get() {
       let result = 0n
       for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(DataView_GetUint8(this, offset + i)) << BigInt(8 * i)
+        result |= BigInt(DataViewFns.getUint8(this, offset + i)) << BigInt(8 * i)
       }
       return BigInt.asIntN(byteLength * 8, result)
     },
     set(value) {
       for (let i = 0; i < byteLength; ++i) {
-        DataView_SetUint8(this, offset + i, Number((value >> BigInt(8 * i)) & 0xffn))
+        DataViewFns.setUint8(this, offset + i, Number((value >> BigInt(8 * i)) & 0xffn))
       }
     },
   }
@@ -195,10 +198,10 @@ export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
   }
   return {
     get() {
-      return DataView_GetFloat16(this, fieldOffset, true)
+      return DataViewFns.getFloat16(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetFloat16(this, fieldOffset, value, true)
+      DataViewFns.setFloat16(this, fieldOffset, value, true)
     },
   }
 }
@@ -207,10 +210,10 @@ export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetFloat32(this, fieldOffset, true)
+      return DataViewFns.getFloat32(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetFloat32(this, fieldOffset, value, true)
+      DataViewFns.setFloat32(this, fieldOffset, value, true)
     },
   }
 }
@@ -219,10 +222,10 @@ export function f32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f64(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetFloat64(this, fieldOffset, true)
+      return DataViewFns.getFloat64(this, fieldOffset, true)
     },
     set(value) {
-      DataView_SetFloat64(this, fieldOffset, value, true)
+      DataViewFns.setFloat64(this, fieldOffset, value, true)
     },
   }
 }
@@ -277,10 +280,10 @@ export function bytes(
 export function bool(fieldOffset: number): StructPropertyDescriptor<boolean> {
   return {
     get() {
-      return Boolean(DataView_GetUint8(this, fieldOffset))
+      return Boolean(DataViewFns.getUint8(this, fieldOffset))
     },
     set(value) {
-      DataView_SetUint8(this, fieldOffset, value ? 1 : 0)
+      DataViewFns.setUint8(this, fieldOffset, value ? 1 : 0)
     },
   }
 }
@@ -388,10 +391,10 @@ export function typedArray<T>(
 export function u16be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetUint16(this, fieldOffset, false)
+      return DataViewFns.getUint16(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetUint16(this, fieldOffset, value, false)
+      DataViewFns.setUint16(this, fieldOffset, value, false)
     },
   }
 }
@@ -399,10 +402,10 @@ export function u16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetUint32(this, fieldOffset, false)
+      return DataViewFns.getUint32(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetUint32(this, fieldOffset, value, false)
+      DataViewFns.setUint32(this, fieldOffset, value, false)
     },
   }
 }
@@ -410,10 +413,10 @@ export function u32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return DataView_GetBigUint64(this, fieldOffset, false)
+      return DataViewFns.getBigUint64(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetBigUint64(this, fieldOffset, value, false)
+      DataViewFns.setBigUint64(this, fieldOffset, value, false)
     },
   }
 }
@@ -421,10 +424,10 @@ export function u64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
 export function i16be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetInt16(this, fieldOffset, false)
+      return DataViewFns.getInt16(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetInt16(this, fieldOffset, value, false)
+      DataViewFns.setInt16(this, fieldOffset, value, false)
     },
   }
 }
@@ -432,10 +435,10 @@ export function i16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetInt32(this, fieldOffset, false)
+      return DataViewFns.getInt32(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetInt32(this, fieldOffset, value, false)
+      DataViewFns.setInt32(this, fieldOffset, value, false)
     },
   }
 }
@@ -443,10 +446,10 @@ export function i32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return DataView_GetBigInt64(this, fieldOffset, false)
+      return DataViewFns.getBigInt64(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetBigInt64(this, fieldOffset, value, false)
+      DataViewFns.setBigInt64(this, fieldOffset, value, false)
     },
   }
 }
@@ -461,10 +464,10 @@ export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
   }
   return {
     get() {
-      return DataView_GetFloat16(this, fieldOffset, false)
+      return DataViewFns.getFloat16(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetFloat16(this, fieldOffset, value, false)
+      DataViewFns.setFloat16(this, fieldOffset, value, false)
     },
   }
 }
@@ -473,10 +476,10 @@ export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetFloat32(this, fieldOffset, false)
+      return DataViewFns.getFloat32(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetFloat32(this, fieldOffset, value, false)
+      DataViewFns.setFloat32(this, fieldOffset, value, false)
     },
   }
 }
@@ -485,10 +488,10 @@ export function f32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f64be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return DataView_GetFloat64(this, fieldOffset, false)
+      return DataViewFns.getFloat64(this, fieldOffset, false)
     },
     set(value) {
-      DataView_SetFloat64(this, fieldOffset, value, false)
+      DataViewFns.setFloat64(this, fieldOffset, value, false)
     },
   }
 }

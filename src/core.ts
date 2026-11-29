@@ -11,7 +11,7 @@ import { defineInspect, fieldValues } from "./inspect.ts"
 import { uncurryThis } from "./uncurry-this.ts"
 
 // Every struct is a DataView internally: `Struct` extends `DataView`, so field accessors can call
-// DataView methods on the struct itself, e.g. `DataView_GetFloat32(struct, 0, true)`. That avoids
+// DataView methods on the struct itself, e.g. `DataViewFns.getFloat32(struct, 0, true)`. That avoids
 // reading a separate DataView out of the struct, a property load that V8 12 (Node 22) makes slow
 // once a field getter has seen more than four struct classes. `Struct.prototype` does not inherit
 // from `DataView.prototype` (or anything else), so every property name stays free for fields.
