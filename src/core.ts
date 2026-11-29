@@ -217,7 +217,13 @@ export function defineArray<Item extends object>(arrayOptions: {
      */
     item(index: number): Item {
       const ctor = this.#struct
-      return new ctor(structBytes(this, this.#byteStride * index, this.#byteStride * (index + 1)))
+      const dv = structDataView(this)
+      const byteStride = this.#byteStride
+      return new ctor({
+        buffer: dv.buffer,
+        byteOffset: dv.byteOffset + byteStride * index,
+        byteLength: byteStride,
+      })
     }
 
     /** @deprecated use item() instead */

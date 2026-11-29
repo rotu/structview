@@ -251,6 +251,6 @@ test("iterate_struct_array", async ({ bench }) => {
       sink += sum
     }),
   )
-  // Known to be slow: every item allocates a Uint8Array, a DataView and a struct.
+  // Known to be slow: every item allocates a DataView and a struct.
   expectWithinRatio(results, "defineArray for..of", "DataView", 250)
 })
