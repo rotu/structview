@@ -28,7 +28,7 @@ Every command is a `package.json` script, so `vp run <name>`, `npm run <name>`, 
 
 1. `validate`: verify metadata sync, Vite+ static checks, Node-side tests, and the JSR dry-run.
 2. `build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
-3. `check`: verify synced metadata, formatting, and type-aware linting.
+3. `check:static`: verify synced metadata, formatting, and type-aware linting. (Not named `check`, which would shadow the built-in `vp check`.)
 4. `test` (or `npm test`): run the test suite under Node.
 5. `test:bun` and `test:deno`: run the test suite under Bun or Deno.
 6. `test:workers`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.

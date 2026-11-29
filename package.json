@@ -32,7 +32,7 @@
   "scripts": {
     "bench": "vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose",
     "build": "vp pack",
-    "check": "./scripts/sync-jsr-metadata.ts --check && vp fmt --check . && vp lint --type-aware",
+    "check:static": "./scripts/sync-jsr-metadata.ts --check && vp fmt --check . && vp lint --type-aware",
     "jsr:sync": "./scripts/sync-jsr-metadata.ts",
     "prepack": "vp pack",
     "release": "./scripts/release.ts",
@@ -40,7 +40,7 @@
     "test:bun": "bun run ./node_modules/vitest/vitest.mjs run",
     "test:deno": "deno run -A ./node_modules/vitest/vitest.mjs run",
     "test:workers": "vitest run --config ./vitest.workers.config.ts",
-    "validate": "vp run check && vitest run && jsr publish --dry-run --allow-dirty"
+    "validate": "vp run check:static && vitest run && jsr publish --dry-run --allow-dirty"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.0",

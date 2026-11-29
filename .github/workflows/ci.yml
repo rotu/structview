@@ -22,7 +22,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Validate source and package outputs
         run: |
-          npm run check
+          npm run check:static
           npx jsr publish --dry-run --allow-dirty
   test-node:
     runs-on: ubuntu-latest
