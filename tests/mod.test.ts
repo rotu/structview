@@ -308,10 +308,7 @@ test("floats", () => {
   expect(v.f64).toBe(1 / 3)
 })
 
-// @ts-ignore float16 is not present in the current lib target yet.
-const hasFloat16 = typeof DataView.prototype.getFloat16 === "function"
-
-test.skipIf(!hasFloat16)("float16", () => {
+test("float16", () => {
   class S extends defineStruct({ f16: f16(0) }) {}
   const v = new S(new Uint8Array(2))
   expect(v.f16).toBe(0)

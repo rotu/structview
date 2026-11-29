@@ -10,39 +10,8 @@ import type {
   StructPropertyDescriptor,
   TypedArraySpecies,
 } from "./types.ts"
-import { uncurryThis } from "./uncurry-this.ts"
-
-// DataView methods, called with the struct as the first argument (a struct is a DataView
-// internally; see core.ts): `DataViewFns.getFloat32(struct, 0, true)` does what
-// `DataView.prototype.getFloat32.call(struct, 0, true)` does.
-
-/** Names of DataView's methods, such as `"getFloat32"` */
-type DataViewMethodName = {
-  [K in keyof DataView]: DataView[K] extends (...args: never) => unknown ? K : never
-}[keyof DataView]
-
-/** Each DataView method, taking the DataView as its first argument */
-type DataViewFns = {
-  readonly [K in DataViewMethodName]: (
-    dataView: unknown,
-    ...args: Parameters<DataView[K]>
-  ) => ReturnType<DataView[K]>
-}
-
-const DataViewFns: DataViewFns = (() => {
-  const fns: Record<string, unknown> = {}
-  // Functions only: the descriptor's value, so the `buffer` and `byteLength` getters are not called
-  for (const [name, { value }] of Object.entries(
-    Object.getOwnPropertyDescriptors(DataView.prototype),
-  )) {
-    if (typeof value === "function") {
-      fns[name] = uncurryThis(value as () => unknown)
-    }
-  }
-  // A copy: adding this many computed keys one by one leaves `fns` in dictionary mode, where
-  // V8 cannot constant-fold reads from it. The copy gets fast properties.
-  return Object.freeze({ ...fns }) as DataViewFns
-})()
+import { getFloat16 as importedGetFloat16, setFloat16 as importedSetFloat16 } from "./float16.ts"
+import { DataViewFns as importedDataViewFns } from "./dataview-fns.ts"
 
 // Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
 // constants, so calling an import directly in the field getters below costs measurably more per
@@ -50,8 +19,12 @@ const DataViewFns: DataViewFns = (() => {
 // - `core.structDataView(...)` on a namespace import is rewritten back to a named import by the
 //   bundler.
 // - `const { ... } = core` (destructuring a namespace) stops bundlers from tree-shaking core.ts.
+const DataViewFns = importedDataViewFns
 const structDataView = importedStructDataView
 const structBytes = importedStructBytes
+// Native DataView getFloat16/setFloat16 where they exist, else a pure-JS version (see float16.ts)
+const getFloat16 = importedGetFloat16
+const setFloat16 = importedSetFloat16
 
 /** Field for a 8-bit unsigned integer */
 export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
@@ -190,18 +163,12 @@ export function bigintle(
 
 /** Field for a little-endian 16-bit binary float (float16_t) */
 export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
-  if (
-    typeof DataView.prototype.getFloat16 !== "function" ||
-    typeof DataView.prototype.setFloat16 !== "function"
-  ) {
-    throw new TypeError("float16 is not supported in this environment")
-  }
   return {
     get() {
-      return DataViewFns.getFloat16(this, fieldOffset, true)
+      return getFloat16(this, fieldOffset, true)
     },
     set(value) {
-      DataViewFns.setFloat16(this, fieldOffset, value, true)
+      setFloat16(this, fieldOffset, value, true)
     },
   }
 }
@@ -456,18 +423,12 @@ export function i64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
 
 /** Field for a big-endian 16-bit binary float (float16_t) */
 export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
-  if (
-    typeof DataView.prototype.getFloat16 !== "function" ||
-    typeof DataView.prototype.setFloat16 !== "function"
-  ) {
-    throw new TypeError("float16 is not supported in this environment")
-  }
   return {
     get() {
-      return DataViewFns.getFloat16(this, fieldOffset, false)
+      return getFloat16(this, fieldOffset, false)
     },
     set(value) {
-      DataViewFns.setFloat16(this, fieldOffset, value, false)
+      setFloat16(this, fieldOffset, value, false)
     },
   }
 }

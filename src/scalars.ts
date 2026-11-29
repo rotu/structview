@@ -1,5 +1,7 @@
 /** @file Encoders/decoders for fixed-size binary values, shared by field factories and `ArrayView` */
 
+import { getFloat16, setFloat16 } from "./float16.ts"
+
 /**
  * Encoder/decoder for one fixed-size value.
  *
@@ -80,8 +82,8 @@ export const scalars: Scalars = Object.freeze({
   }),
   f16: codec({
     byteLength: 2,
-    decode: (dv, o) => dv.getFloat16(o, true),
-    encode: (dv, o, v) => dv.setFloat16(o, v, true),
+    decode: (dv, o) => getFloat16(dv, o, true),
+    encode: (dv, o, v) => setFloat16(dv, o, v, true),
   }),
   f32: codec({
     byteLength: 4,
