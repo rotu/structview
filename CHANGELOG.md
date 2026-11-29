@@ -4,7 +4,10 @@
 
 - Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct's buffer.
 - Add `bytes` field: returns a live `Uint8Array` view into the struct's buffer, with optional fixed or variable length.
-- Speed up field access about 4–5x, and about 25x in programs that use many struct types: field getters no longer slow down as more struct classes pass through them. `structDataView()` now only checks that the struct has a DataView, instead of checking `instanceof DataView`.
+- Speed up field access about 4–5x, and about 25x in programs that use many struct types: field getters no longer slow down as more struct classes pass through them, including in Node 22.
+- BREAKING: Every struct is now a DataView internally: `Struct` extends `DataView`, and field accessors call DataView methods on the struct itself. `Struct.prototype` has a null prototype, so structs inherit no DataView methods and no `Object.prototype` methods: every property name is free for fields, and `String(struct)` throws. `ArrayBuffer.isView(struct)` is now true, and `structuredClone(struct)` returns a plain `DataView`.
+- BREAKING: Remove `dataViewSymbol`; structs no longer hold a separate DataView. `AnyStruct` is now `Struct`, and `instanceof Struct` checks the prototype chain instead of looking for that symbol key.
+- `structDataView()` and `Struct.toDataView()` return a DataView over the struct's memory, created on first use and then reused. Calling a field accessor or `structDataView()` on an object that is not a struct throws a `TypeError`.
 
 ## 0.16.2 — 2026-04-05
 

@@ -134,8 +134,7 @@ test("update_particles", async ({ bench }) => {
       }
     }),
   )
-  // Node 22: see "Benchmarks" in AGENTS.md (megamorphic loads in shared field getters)
-  expectWithinRatio(results, "struct fields", "DataView", { default: 2.5, node22: 15 })
+  expectWithinRatio(results, "struct fields", "DataView", 2.5)
 })
 
 test("sum_field", async ({ bench }) => {
@@ -149,8 +148,7 @@ test("sum_field", async ({ bench }) => {
       sink += sum
     }),
   )
-  // Node 22: see "Benchmarks" in AGENTS.md (megamorphic loads in shared field getters)
-  expectWithinRatio(results, "struct fields", "DataView", { default: 4, node22: 11 })
+  expectWithinRatio(results, "struct fields", "DataView", 4)
 })
 
 test("construct_views", async ({ bench }) => {
