@@ -7,6 +7,7 @@ import type {
   StructConstructor,
   SubclassWithProperties,
 } from "./types.ts"
+import { defineInspect, fieldValues } from "./inspect.ts"
 import { uncurryThis } from "./uncurry-this.ts"
 
 // Every struct is a DataView internally: `Struct` extends `DataView`, so field accessors can call
@@ -30,23 +31,23 @@ const DataView_GetByteLength = uncurryThis(
  * `DataView`, typed as a constructor of objects with none of DataView's methods. `Struct` extends
  * it to get a DataView's internal slots, without inheriting its API.
  */
-const DataViewInternals = DataView as unknown as new (
+const DataViewInternals: new (
   buffer: ArrayBufferLike,
   byteOffset?: number,
   byteLength?: number,
-) => object
+) => object = DataView
 
 /** The buffer of a struct, like `DataView.prototype.buffer` */
 export function structBuffer(struct: AnyStruct): ArrayBufferLike {
-  return DataView_GetBuffer(struct) as ArrayBufferLike
+  return DataView_GetBuffer(struct)
 }
 /** Where a struct starts in its buffer, like `DataView.prototype.byteOffset` */
 export function structByteOffset(struct: AnyStruct): number {
-  return DataView_GetByteOffset(struct) as number
+  return DataView_GetByteOffset(struct)
 }
 /** The length in bytes of a struct, like `DataView.prototype.byteLength` */
 export function structByteLength(struct: AnyStruct): number {
-  return DataView_GetByteLength(struct) as number
+  return DataView_GetByteLength(struct)
 }
 
 /**
@@ -91,7 +92,19 @@ export function structBytes(struct: AnyStruct, start?: number, end?: number): Ui
 export class Struct extends DataViewInternals {
   static {
     Object.setPrototypeOf(this.prototype, null)
+    // A data property, like `DataView.prototype[Symbol.toStringTag]`. A string literal, not
+    // `Struct.name`, which changes when an app's bundler renames classes.
+    Object.defineProperty(this.prototype, Symbol.toStringTag, {
+      value: "Struct",
+      configurable: true,
+    })
+    // `util.inspect(struct)` and `console.log(struct)` show its fields. Without this, Node's inspect
+    // sees a DataView's internal slots, then shows buffer, byteOffset and byteLength as undefined.
+    defineInspect(this.prototype, (self) => ({ kind: "fields", fields: fieldValues(self) }))
   }
+
+  /** `"Struct"`, for `Object.prototype.toString`. Defined in the static block above. */
+  declare readonly [Symbol.toStringTag]: string
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -114,10 +127,6 @@ export class Struct extends DataViewInternals {
     }
     const buffer = new ArrayBuffer(byteLength, { maxByteLength })
     return new this({ buffer })
-  }
-
-  get [Symbol.toStringTag](): string {
-    return Struct.name
   }
 
   static toDataView(o: Struct): DataView {
@@ -234,6 +243,14 @@ export function defineArray<Item extends object>(arrayOptions: {
 
   /** Class representing an array of structs. */
   class StructArray extends Struct {
+    static {
+      defineInspect(this.prototype, (self) => ({
+        kind: "items",
+        length: self.length,
+        item: (i) => self.item(i),
+      }))
+    }
+
     #struct = struct
     #length = length
     #byteStride = byteStride

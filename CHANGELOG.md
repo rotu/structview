@@ -8,6 +8,8 @@
 - BREAKING: Every struct is now a DataView internally: `Struct` extends `DataView`, and field accessors call DataView methods on the struct itself. `Struct.prototype` has a null prototype, so structs inherit no DataView methods and no `Object.prototype` methods: every property name is free for fields, and `String(struct)` throws. `ArrayBuffer.isView(struct)` is now true, and `structuredClone(struct)` returns a plain `DataView`.
 - BREAKING: Remove `dataViewSymbol`; structs no longer hold a separate DataView. `AnyStruct` is now `Struct`, and `instanceof Struct` checks the prototype chain instead of looking for that symbol key.
 - `structDataView()` and `Struct.toDataView()` return a DataView over the struct's memory, created on first use and then reused. Calling a field accessor or `structDataView()` on an object that is not a struct throws a `TypeError`.
+- `util.inspect()` and `console.log()` show a struct's fields, as `Point [Struct] { x: 1.5, y: 2 }`, and show struct arrays and `ArrayView`s as lists of their items. Before, Node showed every struct's `buffer`, `byteOffset`, and `byteLength` as `undefined`, and no fields.
+- `Struct.prototype[Symbol.toStringTag]` is now a data property with the value `"Struct"`, like `DataView.prototype[Symbol.toStringTag]`. It was a getter returning `Struct.name`, which changes when a bundler renames classes.
 
 ## 0.16.2 — 2026-04-05
 

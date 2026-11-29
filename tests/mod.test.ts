@@ -105,6 +105,18 @@ test("constructor", () => {
   }).toThrow(TypeError)
 })
 
+test("structs have the toStringTag Struct", () => {
+  class Point extends defineStruct({ x: f32(0) }) {}
+  expect(Object.prototype.toString.call(new Point({ byteLength: 4 }))).toBe("[object Struct]")
+  // A data property, like DataView's
+  expect(Object.getOwnPropertyDescriptor(Struct.prototype, Symbol.toStringTag)).toEqual({
+    value: "Struct",
+    writable: false,
+    enumerable: false,
+    configurable: true,
+  })
+})
+
 test("structs expose no DataView or Object API", () => {
   const S = defineStruct({ x: f32(0) })
   const s = new S({ byteLength: 4 })

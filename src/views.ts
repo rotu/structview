@@ -9,6 +9,7 @@ import {
   structBytes as importedStructBytes,
   structDataView as importedStructDataView,
 } from "./core.ts"
+import { defineInspect } from "./inspect.ts"
 import type { ScalarCodec } from "./scalars.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts.
@@ -47,8 +48,16 @@ export class ArrayView extends Struct {
     this.#dataView = structDataView(this)
   }
 
-  override get [Symbol.toStringTag](): string {
-    return "ArrayView"
+  static {
+    Object.defineProperty(this.prototype, Symbol.toStringTag, {
+      value: "ArrayView",
+      configurable: true,
+    })
+    defineInspect(this.prototype, (self) => ({
+      kind: "items",
+      length: self.length,
+      item: (i) => self.getAt(i),
+    }))
   }
 
   /** The element encoder/decoder this view was constructed with */
