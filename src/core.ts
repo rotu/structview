@@ -7,16 +7,23 @@ import type {
   StructConstructor,
   SubclassWithProperties,
 } from "./types.ts"
+import { uncurryThis } from "./uncurry-this.ts"
 
 // Every struct is a DataView internally: `Struct` extends `DataView`, so field accessors can call
-// DataView methods on the struct itself, e.g. `getFloat32.call(struct, 0, true)`. That avoids
+// DataView methods on the struct itself, e.g. `DataView_GetFloat32(struct, 0, true)`. That avoids
 // reading a separate DataView out of the struct, a property load that V8 12 (Node 22) makes slow
 // once a field getter has seen more than four struct classes. `Struct.prototype` does not inherit
 // from `DataView.prototype` (or anything else), so every property name stays free for fields.
 /* oxlint-disable typescript/unbound-method -- called with the struct as `this` */
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get!
-const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get!
-const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get!
+const DataView_GetBuffer = uncurryThis(
+  Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get!,
+)
+const DataView_GetByteOffset = uncurryThis(
+  Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get!,
+)
+const DataView_GetByteLength = uncurryThis(
+  Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get!,
+)
 /* oxlint-enable typescript/unbound-method */
 
 /**
@@ -31,15 +38,15 @@ const DataViewInternals = DataView as unknown as new (
 
 /** The buffer of a struct, like `DataView.prototype.buffer` */
 export function structBuffer(struct: AnyStruct): ArrayBufferLike {
-  return dataViewBuffer.call(struct) as ArrayBufferLike
+  return DataView_GetBuffer(struct) as ArrayBufferLike
 }
 /** Where a struct starts in its buffer, like `DataView.prototype.byteOffset` */
 export function structByteOffset(struct: AnyStruct): number {
-  return dataViewByteOffset.call(struct) as number
+  return DataView_GetByteOffset(struct) as number
 }
 /** The length in bytes of a struct, like `DataView.prototype.byteLength` */
 export function structByteLength(struct: AnyStruct): number {
-  return dataViewByteLength.call(struct) as number
+  return DataView_GetByteLength(struct) as number
 }
 
 /**
