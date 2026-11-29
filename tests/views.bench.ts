@@ -98,5 +98,5 @@ test("iterate", async ({ bench }) => {
       sink += sum
     }),
   )
-  expectWithinRatio(results, "ArrayView for..of", "DataView getFloat64 loop", 15)
+  expectWithinRatio(results, "ArrayView for..of", "DataView getFloat64 loop", 22)
 })

@@ -39,6 +39,8 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 `tests/struct.bench.ts` and `tests/views.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
 
+CI runs the benchmarks on Node 22, 24, and 26. A limit can be one number, or `{ default, node22: … }` when one Node major version differs a lot; prefer one number. Node 22 (V8 12.4) is the main exception: once a field getter has seen more than four struct classes, its property loads go megamorphic even where the call site only sees one class, which makes struct field access several times slower there. V8 13 and later are not affected.
+
 1. Benchmarks import `#src/…`, not `@rotu/structview`, which resolves to `dist/` under Node.
 2. `tests/struct.bench.ts` uses many struct types before measuring, because V8 shares type feedback between field getters created by the same factory. Keep that setup at the top of the file.
 3. Keep each benchmarked function long enough to time accurately (loop over many elements or records); timing a sub-microsecond function one call at a time mostly measures the timer.
