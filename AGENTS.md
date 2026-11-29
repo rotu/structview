@@ -19,17 +19,17 @@ This enables the hooks in `.vite-hooks/`.
 Run these after changing package metadata or CI/package validation behavior.
 
 1. `vp run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
-2. `vp run validate`: verify metadata sync, Vite+ static checks, Node-side tests, and the JSR dry-run.
+2. `vp run validate`: verify metadata sync, Vite+ static checks, the test suite, and the JSR dry-run.
 3. `vp install --ignore-scripts`: refresh local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
 
 ## Commands
 
 Every command is a `package.json` script, so `vp run <name>`, `npm run <name>`, `bun run <name>`, and `deno task <name>` all work. Run `vp run` with no arguments to list them. Don't define tasks in `vite.config.ts` as well.
 
-1. `validate`: verify metadata sync, Vite+ static checks, Node-side tests, and the JSR dry-run.
+1. `validate`: verify metadata sync, Vite+ static checks, the test suite, and the JSR dry-run.
 2. `build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
 3. `check:static`: verify synced metadata, formatting, and type-aware linting. (Not named `check`, which would shadow the built-in `vp check`.)
-4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: `node`, `jsdom` (browser-like), and `edge-runtime`. These are test projects in `vite.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the `node` project only.
+4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: `node` and `edge-runtime`. These are test projects in `vite.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the `node` project only.
 5. `bench`: run the benchmarks with `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
 6. `jsr:sync` and `release`: see Fixups and Releases.
 

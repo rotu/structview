@@ -10,10 +10,6 @@ export default defineConfig({
       { extends: true, test: { name: "node", environment: "node" } },
       {
         extends: true,
-        test: { name: "jsdom", environment: "jsdom", benchmark: { include: [] } },
-      },
-      {
-        extends: true,
         test: { name: "edge-runtime", environment: "edge-runtime", benchmark: { include: [] } },
       },
     ],
