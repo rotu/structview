@@ -16,7 +16,7 @@ import {
   u32be,
   u64,
   u64be,
-} from "@rotu/structview"
+} from "#src/mod.ts"
 import { expect, test } from "vitest"
 
 test("integers", () => {
