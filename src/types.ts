@@ -1,8 +1,8 @@
 /** @file Helper types for this library */
 
-import type { dataViewSymbol } from "./core.ts"
+import type { Struct } from "./core.ts"
 
-export type AnyStruct = { readonly [dataViewSymbol]: DataView }
+export type AnyStruct = Struct
 export type Constructor<T> = { new (...args: any[]): T }
 
 export type SubclassWithProperties<Ctor extends Constructor<object>, Mixin> = {

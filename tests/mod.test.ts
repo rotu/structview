@@ -105,6 +105,62 @@ test("constructor", () => {
   }).toThrow(TypeError)
 })
 
+test("structs expose no DataView or Object API", () => {
+  const S = defineStruct({ x: f32(0) })
+  const s = new S({ byteLength: 4 })
+  // Every property name is free for fields
+  for (const name of ["buffer", "byteLength", "byteOffset", "getUint8", "setFloat32"]) {
+    expect(name in s).toBe(false)
+  }
+  expect("toString" in s).toBe(false)
+  expect(Object.getPrototypeOf(Struct.prototype)).toBe(null)
+  expect(s instanceof DataView).toBe(false)
+  expect(s instanceof Struct).toBe(true)
+  expect(new DataView(new ArrayBuffer(4)) instanceof Struct).toBe(false)
+
+  // A field named like a DataView member works
+  const T = defineStruct({ byteLength: u32(0), buffer: u8(4) })
+  const t = new T({ byteLength: 5 })
+  t.byteLength = 7
+  t.buffer = 9
+  expect([t.byteLength, t.buffer]).toEqual([7, 9])
+  expect(structDataView(t).byteLength).toBe(5)
+})
+
+test("field accessors reject objects that are not structs", () => {
+  const S = defineStruct({ x: f32(0), name: string(4, 4) })
+  // Run each field getter with a plain object as `this`
+  expect(() => Reflect.get(S.prototype, "x", {})).toThrow(TypeError)
+  expect(() => Reflect.get(S.prototype, "name", {})).toThrow(TypeError)
+  expect(() => structDataView({} as Struct)).toThrow(TypeError)
+})
+
+test("structDataView is cached and shares the struct's memory", () => {
+  const S = defineStruct({ x: u32(0) })
+  const s = new S({ byteLength: 8, byteOffset: 4 })
+  const dv = structDataView(s)
+  expect(structDataView(s)).toBe(dv)
+  expect(Struct.toDataView(s)).toBe(dv)
+  expect([dv.byteOffset, dv.byteLength]).toEqual([4, 8])
+  dv.setUint32(0, 0xdeadbeef, true)
+  expect(s.x).toBe(0xdeadbeef)
+})
+
+test("a struct without byteLength tracks a resizable buffer", () => {
+  const buffer = new ArrayBuffer(4, { maxByteLength: 16 })
+  const S = defineStruct({ rest: bytes(0) })
+  const s = new S({ buffer, byteOffset: 2 })
+  const dv = structDataView(s)
+  expect([s.rest.length, dv.byteLength]).toEqual([2, 2])
+  buffer.resize(12)
+  expect([s.rest.length, dv.byteLength]).toEqual([10, 10])
+
+  // With a byteLength, it does not
+  const fixed = new S({ buffer, byteOffset: 2, byteLength: 4 })
+  buffer.resize(16)
+  expect([fixed.rest.length, structDataView(fixed).byteLength]).toEqual([4, 4])
+})
+
 test("vec3", () => {
   const bytes = new Uint8Array([0, 0, 0, 0, 0, 0, 0x28, 0x42, 0, 0, 0xc0, 0x3f])
   const someVec = new vec3_t(bytes)

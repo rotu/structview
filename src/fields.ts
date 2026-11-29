@@ -11,6 +11,33 @@ import type {
   TypedArraySpecies,
 } from "./types.ts"
 
+// DataView methods, called on the struct itself (a struct is a DataView internally; see core.ts).
+// Module-local constants, so V8 can inline the call.
+/* oxlint-disable typescript/unbound-method -- called with the struct as `this` */
+const getBigInt64 = DataView.prototype.getBigInt64
+const getBigUint64 = DataView.prototype.getBigUint64
+const getFloat16 = DataView.prototype.getFloat16
+const getFloat32 = DataView.prototype.getFloat32
+const getFloat64 = DataView.prototype.getFloat64
+const getInt16 = DataView.prototype.getInt16
+const getInt32 = DataView.prototype.getInt32
+const getInt8 = DataView.prototype.getInt8
+const getUint16 = DataView.prototype.getUint16
+const getUint32 = DataView.prototype.getUint32
+const getUint8 = DataView.prototype.getUint8
+const setBigInt64 = DataView.prototype.setBigInt64
+const setBigUint64 = DataView.prototype.setBigUint64
+const setFloat16 = DataView.prototype.setFloat16
+const setFloat32 = DataView.prototype.setFloat32
+const setFloat64 = DataView.prototype.setFloat64
+const setInt16 = DataView.prototype.setInt16
+const setInt32 = DataView.prototype.setInt32
+const setInt8 = DataView.prototype.setInt8
+const setUint16 = DataView.prototype.setUint16
+const setUint32 = DataView.prototype.setUint32
+const setUint8 = DataView.prototype.setUint8
+/* oxlint-enable typescript/unbound-method */
+
 // Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
 // constants, so calling an import directly in the field getters below costs measurably more per
 // access than calling a module-local `const`. Other spellings were rejected:
@@ -24,10 +51,10 @@ const structBytes = importedStructBytes
 export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getUint8(fieldOffset)
+      return getUint8.call(this, fieldOffset)
     },
     set(value) {
-      structDataView(this).setUint8(fieldOffset, value)
+      setUint8.call(this, fieldOffset, value)
     },
   }
 }
@@ -35,10 +62,10 @@ export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u16(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getUint16(fieldOffset, true)
+      return getUint16.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setUint16(fieldOffset, value, true)
+      setUint16.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -46,10 +73,10 @@ export function u16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getUint32(fieldOffset, true)
+      return getUint32.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setUint32(fieldOffset, value, true)
+      setUint32.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -57,10 +84,10 @@ export function u32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u64(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return structDataView(this).getBigUint64(fieldOffset, true)
+      return getBigUint64.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setBigUint64(fieldOffset, value, true)
+      setBigUint64.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -68,10 +95,10 @@ export function u64(fieldOffset: number): StructPropertyDescriptor<bigint> {
 export function i8(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getInt8(fieldOffset)
+      return getInt8.call(this, fieldOffset)
     },
     set(value) {
-      structDataView(this).setInt8(fieldOffset, value)
+      setInt8.call(this, fieldOffset, value)
     },
   }
 }
@@ -79,10 +106,10 @@ export function i8(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i16(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getInt16(fieldOffset, true)
+      return getInt16.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setInt16(fieldOffset, value, true)
+      setInt16.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -90,10 +117,10 @@ export function i16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getInt32(fieldOffset, true)
+      return getInt32.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setInt32(fieldOffset, value, true)
+      setInt32.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -101,10 +128,10 @@ export function i32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i64(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return structDataView(this).getBigInt64(fieldOffset, true)
+      return getBigInt64.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setBigInt64(fieldOffset, value, true)
+      setBigInt64.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -120,16 +147,14 @@ export function biguintle(
   return {
     get() {
       let result = 0n
-      const dv = structDataView(this)
       for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(dv.getUint8(fieldOffset + i)) << BigInt(8 * i)
+        result |= BigInt(getUint8.call(this, fieldOffset + i)) << BigInt(8 * i)
       }
       return result
     },
     set(value) {
-      const dv = structDataView(this)
       for (let i = 0; i < byteLength; ++i) {
-        dv.setUint8(fieldOffset + i, Number((value >> BigInt(8 * i)) & 0xffn))
+        setUint8.call(this, fieldOffset + i, Number((value >> BigInt(8 * i)) & 0xffn))
       }
     },
   }
@@ -144,16 +169,14 @@ export function bigintle(
   return {
     get() {
       let result = 0n
-      const dv = structDataView(this)
       for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(dv.getUint8(offset + i)) << BigInt(8 * i)
+        result |= BigInt(getUint8.call(this, offset + i)) << BigInt(8 * i)
       }
       return BigInt.asIntN(byteLength * 8, result)
     },
     set(value) {
-      const dv = structDataView(this)
       for (let i = 0; i < byteLength; ++i) {
-        dv.setUint8(offset + i, Number((value >> BigInt(8 * i)) & 0xffn))
+        setUint8.call(this, offset + i, Number((value >> BigInt(8 * i)) & 0xffn))
       }
     },
   }
@@ -169,10 +192,10 @@ export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
   }
   return {
     get() {
-      return structDataView(this).getFloat16(fieldOffset, true)
+      return getFloat16.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setFloat16(fieldOffset, value, true)
+      setFloat16.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -181,10 +204,10 @@ export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f32(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getFloat32(fieldOffset, true)
+      return getFloat32.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setFloat32(fieldOffset, value, true)
+      setFloat32.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -193,10 +216,10 @@ export function f32(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f64(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getFloat64(fieldOffset, true)
+      return getFloat64.call(this, fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setFloat64(fieldOffset, value, true)
+      setFloat64.call(this, fieldOffset, value, true)
     },
   }
 }
@@ -251,10 +274,10 @@ export function bytes(
 export function bool(fieldOffset: number): StructPropertyDescriptor<boolean> {
   return {
     get() {
-      return Boolean(structDataView(this).getUint8(fieldOffset))
+      return Boolean(getUint8.call(this, fieldOffset))
     },
     set(value) {
-      structDataView(this).setUint8(fieldOffset, value ? 1 : 0)
+      setUint8.call(this, fieldOffset, value ? 1 : 0)
     },
   }
 }
@@ -362,10 +385,10 @@ export function typedArray<T>(
 export function u16be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getUint16(fieldOffset, false)
+      return getUint16.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setUint16(fieldOffset, value, false)
+      setUint16.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -373,10 +396,10 @@ export function u16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getUint32(fieldOffset, false)
+      return getUint32.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setUint32(fieldOffset, value, false)
+      setUint32.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -384,10 +407,10 @@ export function u32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function u64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return structDataView(this).getBigUint64(fieldOffset, false)
+      return getBigUint64.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setBigUint64(fieldOffset, value, false)
+      setBigUint64.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -395,10 +418,10 @@ export function u64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
 export function i16be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getInt16(fieldOffset, false)
+      return getInt16.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setInt16(fieldOffset, value, false)
+      setInt16.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -406,10 +429,10 @@ export function i16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getInt32(fieldOffset, false)
+      return getInt32.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setInt32(fieldOffset, value, false)
+      setInt32.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -417,10 +440,10 @@ export function i32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function i64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
   return {
     get() {
-      return structDataView(this).getBigInt64(fieldOffset, false)
+      return getBigInt64.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setBigInt64(fieldOffset, value, false)
+      setBigInt64.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -435,10 +458,10 @@ export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
   }
   return {
     get() {
-      return structDataView(this).getFloat16(fieldOffset, false)
+      return getFloat16.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setFloat16(fieldOffset, value, false)
+      setFloat16.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -447,10 +470,10 @@ export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f32be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getFloat32(fieldOffset, false)
+      return getFloat32.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setFloat32(fieldOffset, value, false)
+      setFloat32.call(this, fieldOffset, value, false)
     },
   }
 }
@@ -459,10 +482,10 @@ export function f32be(fieldOffset: number): StructPropertyDescriptor<number> {
 export function f64be(fieldOffset: number): StructPropertyDescriptor<number> {
   return {
     get() {
-      return structDataView(this).getFloat64(fieldOffset, false)
+      return getFloat64.call(this, fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setFloat64(fieldOffset, value, false)
+      setFloat64.call(this, fieldOffset, value, false)
     },
   }
 }

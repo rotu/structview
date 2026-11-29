@@ -8,29 +8,58 @@ import type {
   SubclassWithProperties,
 } from "./types.ts"
 
-/**
- * Property key under which each struct instance stores its DataView.
- *
- * This module uses this private binding rather than the exported `dataViewSymbol`. V8 keeps
- * exported module bindings in cells that its optimizing compiler does not treat as constants, which
- * turns every `struct[key]` into a keyed lookup. Once field getters see many struct classes, that
- * lookup falls back to a megamorphic path and field access becomes several times slower.
- */
-const DATA_VIEW = Symbol.for("Struct.dataview")
-export const dataViewSymbol: typeof DATA_VIEW = DATA_VIEW
+// Every struct is a DataView internally: `Struct` extends `DataView`, so field accessors can call
+// DataView methods on the struct itself, e.g. `getFloat32.call(struct, 0, true)`. That avoids
+// reading a separate DataView out of the struct, a property load that V8 12 (Node 22) makes slow
+// once a field getter has seen more than four struct classes. `Struct.prototype` does not inherit
+// from `DataView.prototype` (or anything else), so every property name stays free for fields.
+/* oxlint-disable typescript/unbound-method -- called with the struct as `this` */
+const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get!
+const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get!
+const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get!
+/* oxlint-enable typescript/unbound-method */
 
 /**
- * Get the underlying DataView of a struct
+ * `DataView`, typed as a constructor of objects with none of DataView's methods. `Struct` extends
+ * it to get a DataView's internal slots, without inheriting its API.
+ */
+const DataViewInternals = DataView as unknown as new (
+  buffer: ArrayBufferLike,
+  byteOffset?: number,
+  byteLength?: number,
+) => object
+
+/** The buffer of a struct, like `DataView.prototype.buffer` */
+export function structBuffer(struct: AnyStruct): ArrayBufferLike {
+  return dataViewBuffer.call(struct) as ArrayBufferLike
+}
+/** Where a struct starts in its buffer, like `DataView.prototype.byteOffset` */
+export function structByteOffset(struct: AnyStruct): number {
+  return dataViewByteOffset.call(struct) as number
+}
+/** The length in bytes of a struct, like `DataView.prototype.byteLength` */
+export function structByteLength(struct: AnyStruct): number {
+  return dataViewByteLength.call(struct) as number
+}
+
+/**
+ * DataViews with methods, over the same memory as each struct, for `structDataView`. Kept here
+ * rather than in a field of the struct: an extra field makes every struct slower to construct.
+ */
+const dataViews = new WeakMap<AnyStruct, DataView>()
+
+/**
+ * Get a DataView of a struct's memory. It is created on first use and then reused.
  *
  * @param struct
  * @returns
  */
 export function structDataView(struct: AnyStruct): DataView {
-  // This is on every field access, so keep the check cheap. A value that isn't a DataView will still
-  // throw a TypeError when a DataView method is called on it.
-  const dv = struct[DATA_VIEW]
+  let dv = dataViews.get(struct)
   if (dv === undefined) {
-    throw new TypeError("not a struct")
+    // Throws a TypeError if `struct` is not a struct
+    dv = new DataView(structBuffer(struct), structByteOffset(struct), structByteLength(struct))
+    dataViews.set(struct, dv)
   }
   return dv
 }
@@ -43,20 +72,19 @@ export function structDataView(struct: AnyStruct): DataView {
  * @returns Region of the given struct.
  */
 export function structBytes(struct: AnyStruct, start?: number, end?: number): Uint8Array {
-  const dv = structDataView(struct)
   start ??= 0
-  end ??= dv.byteLength
-  return new Uint8Array(dv.buffer, dv.byteOffset + start, end - start)
+  end ??= structByteLength(struct)
+  return new Uint8Array(structBuffer(struct), structByteOffset(struct) + start, end - start)
 }
 
 /**
  * Base class for a structured binary object Note there are no predeclared string-keyed properties -
  * all property names are reserved for user-defined fields
  */
-export class Struct {
-  // `declare`: no runtime class field. A real field would first be defined as `undefined` and then
-  // overwritten in the constructor, so V8 could no longer assume it always holds a DataView.
-  declare [DATA_VIEW]: DataView
+export class Struct extends DataViewInternals {
+  static {
+    Object.setPrototypeOf(this.prototype, null)
+  }
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -86,11 +114,7 @@ export class Struct {
   }
 
   static toDataView(o: Struct): DataView {
-    return o[DATA_VIEW]
-  }
-
-  static [Symbol.hasInstance](instance: unknown): boolean {
-    return typeof instance === "object" && instance !== null && DATA_VIEW in instance
+    return structDataView(o)
   }
 
   /**
@@ -118,19 +142,28 @@ export class Struct {
     if (typeof arg !== "object" || arg === null) {
       throw new TypeError("Expected argument to be an object")
     }
-
+    const { byteOffset, byteLength } = arg
+    let buffer: ArrayBufferLike
     if (arg.buffer) {
-      this[DATA_VIEW] = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
-    } else if (typeof arg.byteLength === "number") {
-      this[DATA_VIEW] = new DataView(
-        new ArrayBuffer(arg.byteLength + (arg.byteOffset ?? 0)),
-        arg.byteOffset,
-        arg.byteLength,
-      )
+      buffer = arg.buffer
+    } else if (typeof byteLength === "number") {
+      buffer = new ArrayBuffer(byteLength + (byteOffset ?? 0))
     } else {
       throw new TypeError("Must provide either {buffer} or {byteLength}")
     }
+    super(buffer, byteOffset, byteLength)
+    // Without a byteLength, a struct over a resizable or growable buffer tracks the buffer's length.
+    // A DataView made later from the struct's current byteLength would not, so make it now.
+    if (byteLength === undefined && isResizable(buffer)) {
+      dataViews.set(this, new DataView(buffer, byteOffset))
+    }
   }
+}
+
+function isResizable(buffer: ArrayBufferLike): boolean {
+  return Boolean(
+    (buffer as { resizable?: boolean }).resizable || (buffer as { growable?: boolean }).growable,
+  )
 }
 
 /**
@@ -203,7 +236,7 @@ export function defineArray<Item extends object>(arrayOptions: {
       if (typeof this.#length === "number") {
         return this.#length
       }
-      return structDataView(this).byteLength / this.#byteStride
+      return structByteLength(this) / this.#byteStride
     }
 
     /**
@@ -217,11 +250,10 @@ export function defineArray<Item extends object>(arrayOptions: {
      */
     item(index: number): Item {
       const ctor = this.#struct
-      const dv = structDataView(this)
       const byteStride = this.#byteStride
       return new ctor({
-        buffer: dv.buffer,
-        byteOffset: dv.byteOffset + byteStride * index,
+        buffer: structBuffer(this),
+        byteOffset: structByteOffset(this) + byteStride * index,
         byteLength: byteStride,
       })
     }

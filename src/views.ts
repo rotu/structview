@@ -30,6 +30,8 @@ type IterableWithLength = Iterable<number> & { readonly length: number }
  */
 export class ArrayView extends Struct {
   readonly #codec: ScalarCodec<number>
+  /** DataView of this view's memory, kept here so element access needs no lookup */
+  readonly #dataView: DataView
 
   /**
    * @param codec Encoder/decoder for one element
@@ -42,6 +44,7 @@ export class ArrayView extends Struct {
     }
     super(arg)
     this.#codec = codec
+    this.#dataView = structDataView(this)
   }
 
   override get [Symbol.toStringTag](): string {
@@ -60,7 +63,7 @@ export class ArrayView extends Struct {
 
   /** Number of elements in this view */
   get length(): number {
-    return Math.floor(structDataView(this).byteLength / this.#codec.byteLength)
+    return Math.floor(this.#dataView.byteLength / this.#codec.byteLength)
   }
 
   #byteOffsetOf(index: number): number {
@@ -76,7 +79,7 @@ export class ArrayView extends Struct {
    * @param index The element index (not byte offset)
    */
   getAt(index: number): number {
-    return this.#codec.decode(structDataView(this), this.#byteOffsetOf(index))
+    return this.#codec.decode(this.#dataView, this.#byteOffsetOf(index))
   }
 
   /**
@@ -86,7 +89,7 @@ export class ArrayView extends Struct {
    * @param value The value to set
    */
   setAt(index: number, value: number): undefined {
-    this.#codec.encode(structDataView(this), this.#byteOffsetOf(index), value)
+    this.#codec.encode(this.#dataView, this.#byteOffsetOf(index), value)
   }
 
   /**
@@ -128,7 +131,7 @@ export class ArrayView extends Struct {
    * @param end Element index to stop before. Defaults to the length of the view.
    */
   subarray(begin = 0, end?: number): ArrayView {
-    const dv = structDataView(this)
+    const dv = this.#dataView
     const width = this.#codec.byteLength
     const length = Math.floor(dv.byteLength / width)
     const start = relativeIndex(begin, length)
@@ -146,7 +149,7 @@ export class ArrayView extends Struct {
    */
   [Symbol.iterator](): IterableIterator<number> {
     // Read everything once, and avoid a generator: both are much cheaper per element than getAt()
-    const dv = structDataView(this)
+    const dv = this.#dataView
     const codec = this.#codec
     const width = codec.byteLength
     const length = Math.floor(dv.byteLength / width)

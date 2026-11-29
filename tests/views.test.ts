@@ -322,8 +322,7 @@ test("ArrayView set handles overlapping views", () => {
 })
 
 test("ArrayView set converts between codecs by value", () => {
-  // Same element size, different encoding: must not be copied bytewise. (Struct's
-  // Symbol.hasInstance is structural, so `f32 instanceof ArrayView` alone can't tell them apart.)
+  // Same element size, different encoding: must not be copied bytewise.
   const f32 = new ArrayView(scalars.f32, { byteLength: 8 })
   f32.set([1.5, -2])
 
