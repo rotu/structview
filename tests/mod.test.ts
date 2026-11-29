@@ -127,6 +127,45 @@ test("structs expose no DataView or Object API", () => {
   expect(structDataView(t).byteLength).toBe(5)
 })
 
+/** Every string key on an object and its prototype chain, except each prototype's `constructor` */
+function inheritedStringKeys(o: object): string[] {
+  const keys: string[] = []
+  for (let p: object | null = o; p !== null; p = Object.getPrototypeOf(p) as object | null) {
+    keys.push(...Object.getOwnPropertyNames(p).filter((k) => k !== "constructor"))
+  }
+  return keys.toSorted()
+}
+
+test("structs have no string-keyed properties but their fields", () => {
+  expect(inheritedStringKeys(new Struct({ byteLength: 4 }))).toEqual([])
+
+  const S = defineStruct({ x: f32(0), y: u8(4), name: string(5, 3) })
+  expect(inheritedStringKeys(new S({ byteLength: 8 }))).toEqual(["name", "x", "y"])
+
+  // Subclasses and struct arrays add only what the user wrote
+  class T extends S {
+    static BYTE_LENGTH = 8
+    norm() {
+      return Math.hypot(this.x, this.y)
+    }
+  }
+  expect(inheritedStringKeys(T.alloc())).toEqual(["name", "norm", "x", "y"])
+  const SArray = defineArray({ struct: S, byteStride: 8 })
+  expect(
+    inheritedStringKeys(
+      new SArray({ buffer: new ArrayBuffer(16), byteOffset: 0, byteLength: 16 }).item(0),
+    ),
+  ).toEqual(["name", "x", "y"])
+
+  // `constructor`, the one inherited string key, is free for a field too
+  const C = defineStruct({ constructor: u8(0), b: u16(1) })
+  const c = new C({ byteLength: 3 })
+  c.constructor = 5
+  c.b = 300
+  expect([c.constructor, c.b]).toEqual([5, 300])
+  expect(structDataView(c).getUint8(0)).toBe(5)
+})
+
 test("field accessors reject objects that are not structs", () => {
   const S = defineStruct({ x: f32(0), name: string(4, 4) })
   // Run each field getter with a plain object as `this`
