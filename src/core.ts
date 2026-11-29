@@ -46,8 +46,6 @@ export function structBytes(struct: AnyStruct, start?: number, end?: number): Ui
   const dv = structDataView(struct)
   start ??= 0
   end ??= dv.byteLength
-  console.assert(start <= end)
-  console.assert(end <= dv.byteLength)
   return new Uint8Array(dv.buffer, dv.byteOffset + start, end - start)
 }
 

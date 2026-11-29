@@ -46,6 +46,8 @@ export default defineConfig({
     plugins: ["typescript", "unicorn", "oxc", "import"],
     rules: {
       "import/no-relative-parent-imports": "warn",
+      // The library must not write to the console. Tests and scripts are exempt below.
+      "no-console": "error",
     },
     overrides: [
       {
@@ -54,12 +56,14 @@ export default defineConfig({
           node: true,
         },
         plugins: ["typescript", "unicorn", "oxc", "import", "vitest"],
+        rules: { "no-console": "off" },
       },
       {
         files: ["scripts/**/*.ts"],
         env: {
           node: true,
         },
+        rules: { "no-console": "off" },
       },
     ],
   },
