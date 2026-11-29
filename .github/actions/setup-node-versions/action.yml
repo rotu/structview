@@ -1,0 +1,22 @@
+name: Set up Node versions
+description: >-
+  Install every Node version the tests and benchmarks run in, and list their binaries in VITEST_NODE_EXECUTABLES (see vite.config.ts). Node 24 is installed last, so it runs Vitest.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - shell: bash
+      run: echo "NODE_22=$(command -v node)" >> "$GITHUB_ENV"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 26
+    - shell: bash
+      run: echo "NODE_26=$(command -v node)" >> "$GITHUB_ENV"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+    - shell: bash
+      run: echo "VITEST_NODE_EXECUTABLES=$NODE_22:$(command -v node):$NODE_26" >> "$GITHUB_ENV"
