@@ -95,6 +95,8 @@ const textEncoder = new TextEncoder()
     [bool, 1],
   ] as const
   const others: Record<string, unknown>[] = []
+  /** Arrays of those types, so the code shared by every array type sees more than one */
+  const otherArrays: Iterable<Record<string, unknown>>[] = []
   for (let t = 0; t < 8; t++) {
     const descriptors: PropertyDescriptorMap = {}
     let offset = 0
@@ -107,6 +109,14 @@ const textEncoder = new TextEncoder()
     for (let n = 0; n < 64; n++) {
       others.push(new Other({ byteLength: offset }) as unknown as Record<string, unknown>)
     }
+    const OtherArray = defineArray({ struct: Other, byteStride: offset })
+    const byteLength = offset * 64
+    const otherArray = new OtherArray({
+      buffer: new ArrayBuffer(byteLength),
+      byteOffset: 0,
+      byteLength,
+    })
+    otherArrays.push(otherArray as unknown as Iterable<Record<string, unknown>>)
   }
   for (let round = 0; round < 500; round++) {
     for (const o of others) {
@@ -114,6 +124,11 @@ const textEncoder = new TextEncoder()
       o.p2 = o.p3
       o.p4 = o.p5
       sink += Number(o.p0) + Number(o.p2) + Number(o.p4)
+    }
+    for (const a of otherArrays) {
+      for (const o of a) {
+        sink += Number(o.p0)
+      }
     }
   }
 }
@@ -274,6 +289,14 @@ test("iterate_struct_array", async ({ bench }) => {
       let sum = 0
       for (const p of particleArray) {
         sum += p.x
+      }
+      sink += sum
+    }),
+    // Not asserted: the same items without the iterator, to show what the iterator itself costs
+    bench("defineArray item(i) (reference)", () => {
+      let sum = 0
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        sum += particleArray.item(i).x
       }
       sink += sum
     }),
