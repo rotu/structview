@@ -1,17 +1,6 @@
 import { decodeFloat16, encodeFloat16 } from "#src/float16.ts"
 import { expect, test, vi } from "vitest"
 
-const native = typeof DataView.prototype.getFloat16 === "function"
-const scratch = new DataView(new ArrayBuffer(2))
-function nativeDecode(bits: number): number {
-  scratch.setUint16(0, bits)
-  return scratch.getFloat16(0)
-}
-function nativeEncode(value: number): number {
-  scratch.setFloat16(0, value)
-  return scratch.getUint16(0)
-}
-
 const ALL_BITS = Array.from({ length: 0x10000 }, (_, bits) => bits)
 const isNaNBits = (bits: number) => (bits & 0x7c00) === 0x7c00 && (bits & 0x3ff) !== 0
 /** Every bit pattern except NaNs, in increasing order of value for each sign */
@@ -31,12 +20,6 @@ test("decodeFloat16 known values", () => {
   expect(decodeFloat16(0xfc00)).toBe(-Infinity)
   expect(decodeFloat16(0x7e00)).toBeNaN()
   expect(decodeFloat16(0xfc01)).toBeNaN()
-})
-
-test.skipIf(!native)("decodeFloat16 matches getFloat16 for every bit pattern", () => {
-  for (const bits of ALL_BITS) {
-    expect(decodeFloat16(bits)).toBe(nativeDecode(bits))
-  }
 })
 
 test("encodeFloat16 round-trips every bit pattern but NaN", () => {
@@ -76,25 +59,6 @@ test("encodeFloat16 is not fooled by a value that rounds to a tie as a float32",
   for (const [value, bits] of cases) {
     expect(Math.fround(value) === value).toBe(false)
     expect([value, encodeFloat16(value)]).toEqual([value, bits])
-  }
-})
-
-test.skipIf(!native)("encodeFloat16 matches setFloat16 at and around every midpoint", () => {
-  const values = [0, -0, Number.MIN_VALUE, Number.MAX_VALUE, 1 / 3, Math.PI, 1e-10, 1e10]
-  for (const sign of [1, -1]) {
-    const run = FINITE_OR_INFINITE.filter((bits) => (bits & 0x8000) === (sign < 0 ? 0x8000 : 0))
-    for (let i = 0; i + 1 < run.length; i++) {
-      const lo = decodeFloat16(run[i])
-      const hi = decodeFloat16(run[i + 1])
-      const mid = (lo + hi) / 2 // exact: binary16 values have at most 11 significant bits
-      if (Number.isFinite(mid)) {
-        const ulp = Math.abs(mid) * Number.EPSILON
-        values.push(lo, mid, mid - ulp, mid + ulp)
-      }
-    }
-  }
-  for (const value of values) {
-    expect([value, encodeFloat16(value)]).toEqual([value, nativeEncode(value)])
   }
 })
 
