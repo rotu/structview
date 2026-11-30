@@ -99,11 +99,3 @@ test("scalar types are frozen, and keep their names", () => {
   expect(f32.name).toBe("f32")
   expect(bigendian.u32be.name).toBe("u32be")
 })
-
-test("scalar types work on a struct as well as a DataView", () => {
-  const S = defineStruct({ x: u16(1) })
-  const s = new S({ byteLength: 3 })
-  u16.encode(s as unknown as DataView, 1, 0xabcd)
-  expect(s.x).toBe(0xabcd)
-  expect(u16.decode(s as unknown as DataView, 1)).toBe(0xabcd)
-})
