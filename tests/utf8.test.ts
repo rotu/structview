@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest"
 const R = "�" // U+FFFD REPLACEMENT CHARACTER
 
 // [bytes, decoded string]: what the Encoding Standard's UTF-8 decoder gives, as TextDecoder does
+// with ignoreBOM
 const DECODE_CASES: [bytes: number[], text: string][] = [
   [[], ""],
   [[0x41], "A"],
@@ -17,10 +18,10 @@ const DECODE_CASES: [bytes: number[], text: string][] = [
   [[0xf0, 0x90, 0x80, 0x80], "\u{10000}"], // smallest 4-byte
   [[0xf0, 0x9f, 0x98, 0x80], "😀"],
   [[0xf4, 0x8f, 0xbf, 0xbf], "\u{10ffff}"], // largest code point
-  // A byte order mark is dropped at the start only
-  [[0xef, 0xbb, 0xbf, 0x41], "A"],
-  [[0x41, 0xef, 0xbb, 0xbf], "A﻿"],
-  [[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], "﻿"],
+  // A byte order mark is kept, at the start too, so the bytes round-trip exactly
+  [[0xef, 0xbb, 0xbf, 0x41], "\ufeffA"],
+  [[0x41, 0xef, 0xbb, 0xbf], "A\ufeff"],
+  [[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], "\ufeff\ufeff"],
   // Overlong forms: each byte that can't continue the sequence is replaced on its own
   [[0xc0, 0x80], R + R],
   [[0xc1, 0xbf], R + R],
@@ -60,7 +61,7 @@ const ENCODE_CASES: [text: string, bytes: number[]][] = [
   ["ࠀ", [0xe0, 0xa0, 0x80]],
   ["€", [0xe2, 0x82, 0xac]],
   ["￿", [0xef, 0xbf, 0xbf]],
-  ["﻿x", [0xef, 0xbb, 0xbf, 0x78]], // the encoder keeps a byte order mark
+  ["\ufeffx", [0xef, 0xbb, 0xbf, 0x78]], // the encoder keeps a byte order mark
   ["😀", [0xf0, 0x9f, 0x98, 0x80]],
   ["\u{10ffff}", [0xf4, 0x8f, 0xbf, 0xbf]],
   // Lone surrogates become U+FFFD (EF BF BD)

@@ -2,7 +2,7 @@
  * @file Internal: UTF-8 for string fields. Uses `TextDecoder` and `TextEncoder` where they exist,
  *   and a pure-JS version where they don't (QuickJS, for example). The JS version follows the
  *   Encoding Standard's UTF-8 decoder and `encodeInto`, so both read and write the same bytes the
- *   same way: malformed input decodes to U+FFFD, a leading byte order mark is dropped, a lone
+ *   same way: malformed input decodes to U+FFFD, a leading byte order mark is kept, a lone
  *   surrogate encodes as U+FFFD, and encoding stops before a character that does not fit.
  */
 
@@ -10,15 +10,13 @@
 const REPLACEMENT = 0xfffd
 
 /**
- * Decode UTF-8, like `new TextDecoder().decode(bytes)`: each malformed sequence becomes U+FFFD, as
- * many times as the Encoding Standard's UTF-8 decoder says, and a leading byte order mark is
- * dropped.
+ * Decode UTF-8, like `new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)`: each malformed
+ * sequence becomes U+FFFD, as many times as the Encoding Standard's UTF-8 decoder says. A leading
+ * byte order mark is kept, as U+FEFF.
  */
 export function softDecodeUtf8(bytes: Uint8Array): string {
   const length = bytes.length
   let i = 0
-  // A byte order mark (EF BB BF) at the start is dropped
-  if (length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3
 
   let result = ""
   let codePoint = 0
@@ -119,7 +117,9 @@ export function softEncodeUtf8Into(value: string, bytes: Uint8Array): void {
   }
 }
 
-const nativeDecoder = typeof TextDecoder === "function" ? new TextDecoder() : undefined
+// ignoreBOM: keep a leading byte order mark (U+FEFF), so a field's bytes round-trip exactly
+const nativeDecoder =
+  typeof TextDecoder === "function" ? new TextDecoder("utf-8", { ignoreBOM: true }) : undefined
 const nativeEncoder = typeof TextEncoder === "function" ? new TextEncoder() : undefined
 
 /** Decode UTF-8, as `softDecodeUtf8` does. Native where `TextDecoder` exists. */
