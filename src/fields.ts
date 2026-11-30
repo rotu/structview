@@ -66,9 +66,10 @@ export const u8: ScalarField<number> = scalarField<number>(
     }
   },
   1,
-  (dv, o) => DataViewFns.getUint8(dv, o),
+  (dv, o) => (dv instanceof DataView ? dv.getUint8(o) : DataViewFns.getUint8(dv, o)),
   (dv, o, v) => {
-    DataViewFns.setUint8(dv, o, v)
+    if (dv instanceof DataView) dv.setUint8(o, v)
+    else DataViewFns.setUint8(dv, o, v)
   },
 )
 /** Field for a little-endian 16-bit unsigned integer */
@@ -84,9 +85,10 @@ export const u16: ScalarField<number> = scalarField<number>(
     }
   },
   2,
-  (dv, o) => DataViewFns.getUint16(dv, o, true),
+  (dv, o) => (dv instanceof DataView ? dv.getUint16(o, true) : DataViewFns.getUint16(dv, o, true)),
   (dv, o, v) => {
-    DataViewFns.setUint16(dv, o, v, true)
+    if (dv instanceof DataView) dv.setUint16(o, v, true)
+    else DataViewFns.setUint16(dv, o, v, true)
   },
 )
 /** Field for a little-endian 32-bit unsigned integer */
@@ -102,9 +104,10 @@ export const u32: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getUint32(dv, o, true),
+  (dv, o) => (dv instanceof DataView ? dv.getUint32(o, true) : DataViewFns.getUint32(dv, o, true)),
   (dv, o, v) => {
-    DataViewFns.setUint32(dv, o, v, true)
+    if (dv instanceof DataView) dv.setUint32(o, v, true)
+    else DataViewFns.setUint32(dv, o, v, true)
   },
 )
 /** Field for a little-endian 64-bit unsigned integer */
@@ -120,9 +123,11 @@ export const u64: ScalarField<bigint> = scalarField<bigint>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getBigUint64(dv, o, true),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getBigUint64(o, true) : DataViewFns.getBigUint64(dv, o, true),
   (dv, o, v) => {
-    DataViewFns.setBigUint64(dv, o, v, true)
+    if (dv instanceof DataView) dv.setBigUint64(o, v, true)
+    else DataViewFns.setBigUint64(dv, o, v, true)
   },
 )
 /** Field for a little-endian 8-bit signed integer */
@@ -138,9 +143,10 @@ export const i8: ScalarField<number> = scalarField<number>(
     }
   },
   1,
-  (dv, o) => DataViewFns.getInt8(dv, o),
+  (dv, o) => (dv instanceof DataView ? dv.getInt8(o) : DataViewFns.getInt8(dv, o)),
   (dv, o, v) => {
-    DataViewFns.setInt8(dv, o, v)
+    if (dv instanceof DataView) dv.setInt8(o, v)
+    else DataViewFns.setInt8(dv, o, v)
   },
 )
 /** Field for a little-endian 16-bit signed integer */
@@ -156,9 +162,10 @@ export const i16: ScalarField<number> = scalarField<number>(
     }
   },
   2,
-  (dv, o) => DataViewFns.getInt16(dv, o, true),
+  (dv, o) => (dv instanceof DataView ? dv.getInt16(o, true) : DataViewFns.getInt16(dv, o, true)),
   (dv, o, v) => {
-    DataViewFns.setInt16(dv, o, v, true)
+    if (dv instanceof DataView) dv.setInt16(o, v, true)
+    else DataViewFns.setInt16(dv, o, v, true)
   },
 )
 /** Field for a little-endian 32-bit signed integer */
@@ -174,9 +181,10 @@ export const i32: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getInt32(dv, o, true),
+  (dv, o) => (dv instanceof DataView ? dv.getInt32(o, true) : DataViewFns.getInt32(dv, o, true)),
   (dv, o, v) => {
-    DataViewFns.setInt32(dv, o, v, true)
+    if (dv instanceof DataView) dv.setInt32(o, v, true)
+    else DataViewFns.setInt32(dv, o, v, true)
   },
 )
 /** Field for a little-endian 64-bit signed integer */
@@ -192,9 +200,11 @@ export const i64: ScalarField<bigint> = scalarField<bigint>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getBigInt64(dv, o, true),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getBigInt64(o, true) : DataViewFns.getBigInt64(dv, o, true),
   (dv, o, v) => {
-    DataViewFns.setBigInt64(dv, o, v, true)
+    if (dv instanceof DataView) dv.setBigInt64(o, v, true)
+    else DataViewFns.setBigInt64(dv, o, v, true)
   },
 )
 
@@ -276,9 +286,11 @@ export const f32: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getFloat32(dv, o, true),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getFloat32(o, true) : DataViewFns.getFloat32(dv, o, true),
   (dv, o, v) => {
-    DataViewFns.setFloat32(dv, o, v, true)
+    if (dv instanceof DataView) dv.setFloat32(o, v, true)
+    else DataViewFns.setFloat32(dv, o, v, true)
   },
 )
 
@@ -295,9 +307,11 @@ export const f64: ScalarField<number> = scalarField<number>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getFloat64(dv, o, true),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getFloat64(o, true) : DataViewFns.getFloat64(dv, o, true),
   (dv, o, v) => {
-    DataViewFns.setFloat64(dv, o, v, true)
+    if (dv instanceof DataView) dv.setFloat64(o, v, true)
+    else DataViewFns.setFloat64(dv, o, v, true)
   },
 )
 
@@ -360,9 +374,10 @@ export const bool: ScalarField<boolean> = scalarField<boolean>(
     }
   },
   1,
-  (dv, o) => Boolean(DataViewFns.getUint8(dv, o)),
+  (dv, o) => Boolean(dv instanceof DataView ? dv.getUint8(o) : DataViewFns.getUint8(dv, o)),
   (dv, o, v) => {
-    DataViewFns.setUint8(dv, o, v ? 1 : 0)
+    if (dv instanceof DataView) dv.setUint8(o, v ? 1 : 0)
+    else DataViewFns.setUint8(dv, o, v ? 1 : 0)
   },
 )
 
@@ -541,9 +556,11 @@ export const u16be: ScalarField<number> = scalarField<number>(
     }
   },
   2,
-  (dv, o) => DataViewFns.getUint16(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getUint16(o, false) : DataViewFns.getUint16(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setUint16(dv, o, v, false)
+    if (dv instanceof DataView) dv.setUint16(o, v, false)
+    else DataViewFns.setUint16(dv, o, v, false)
   },
 )
 /** Field for a big-endian 32-bit unsigned integer */
@@ -559,9 +576,11 @@ export const u32be: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getUint32(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getUint32(o, false) : DataViewFns.getUint32(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setUint32(dv, o, v, false)
+    if (dv instanceof DataView) dv.setUint32(o, v, false)
+    else DataViewFns.setUint32(dv, o, v, false)
   },
 )
 /** Field for a big-endian 64-bit unsigned integer */
@@ -577,9 +596,11 @@ export const u64be: ScalarField<bigint> = scalarField<bigint>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getBigUint64(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getBigUint64(o, false) : DataViewFns.getBigUint64(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setBigUint64(dv, o, v, false)
+    if (dv instanceof DataView) dv.setBigUint64(o, v, false)
+    else DataViewFns.setBigUint64(dv, o, v, false)
   },
 )
 /** Field for a big-endian 16-bit signed integer */
@@ -595,9 +616,10 @@ export const i16be: ScalarField<number> = scalarField<number>(
     }
   },
   2,
-  (dv, o) => DataViewFns.getInt16(dv, o, false),
+  (dv, o) => (dv instanceof DataView ? dv.getInt16(o, false) : DataViewFns.getInt16(dv, o, false)),
   (dv, o, v) => {
-    DataViewFns.setInt16(dv, o, v, false)
+    if (dv instanceof DataView) dv.setInt16(o, v, false)
+    else DataViewFns.setInt16(dv, o, v, false)
   },
 )
 /** Field for a big-endian 32-bit signed integer */
@@ -613,9 +635,10 @@ export const i32be: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getInt32(dv, o, false),
+  (dv, o) => (dv instanceof DataView ? dv.getInt32(o, false) : DataViewFns.getInt32(dv, o, false)),
   (dv, o, v) => {
-    DataViewFns.setInt32(dv, o, v, false)
+    if (dv instanceof DataView) dv.setInt32(o, v, false)
+    else DataViewFns.setInt32(dv, o, v, false)
   },
 )
 /** Field for a big-endian 64-bit signed integer */
@@ -631,9 +654,11 @@ export const i64be: ScalarField<bigint> = scalarField<bigint>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getBigInt64(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getBigInt64(o, false) : DataViewFns.getBigInt64(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setBigInt64(dv, o, v, false)
+    if (dv instanceof DataView) dv.setBigInt64(o, v, false)
+    else DataViewFns.setBigInt64(dv, o, v, false)
   },
 )
 
@@ -669,9 +694,11 @@ export const f32be: ScalarField<number> = scalarField<number>(
     }
   },
   4,
-  (dv, o) => DataViewFns.getFloat32(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getFloat32(o, false) : DataViewFns.getFloat32(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setFloat32(dv, o, v, false)
+    if (dv instanceof DataView) dv.setFloat32(o, v, false)
+    else DataViewFns.setFloat32(dv, o, v, false)
   },
 )
 
@@ -688,8 +715,10 @@ export const f64be: ScalarField<number> = scalarField<number>(
     }
   },
   8,
-  (dv, o) => DataViewFns.getFloat64(dv, o, false),
+  (dv, o) =>
+    dv instanceof DataView ? dv.getFloat64(o, false) : DataViewFns.getFloat64(dv, o, false),
   (dv, o, v) => {
-    DataViewFns.setFloat64(dv, o, v, false)
+    if (dv instanceof DataView) dv.setFloat64(o, v, false)
+    else DataViewFns.setFloat64(dv, o, v, false)
   },
 )

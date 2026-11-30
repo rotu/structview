@@ -11,6 +11,7 @@ import {
   structByteLength as importedStructByteLength,
   structByteOffset as importedStructByteOffset,
   structBytes as importedStructBytes,
+  structDataView as importedStructDataView,
 } from "./core.ts"
 import { defineInspect } from "./inspect.ts"
 import type { ScalarType, StructConstructor } from "./types.ts"
@@ -20,6 +21,7 @@ const structBuffer = importedStructBuffer
 const structByteLength = importedStructByteLength
 const structByteOffset = importedStructByteOffset
 const structBytes = importedStructBytes
+const structDataView = importedStructDataView
 
 /** A struct class: a constructor of `Struct` subclass instances, such as one from `defineStruct` */
 export type StructClass<Item extends object> = StructConstructor<Item> & {
@@ -437,15 +439,17 @@ function scalarArrayClass<T>(
      * `RangeError`.
      */
     [Symbol.iterator](): IterableIterator<T> {
-      // Read the length once, and avoid a generator. Each step calls this.item(): the property
-      // lookup tells V8 this array's hidden class, so it can inline the helpers in decode. Called
-      // directly on an array it only has from the closure, they took up to twice as long.
+      // Read everything once, and avoid a generator. Decode through a real DataView, not through
+      // the array: this code is shared by every scalar array class, so V8 cannot tell which class
+      // of array it has here, and the built-in decode is only fast on a struct whose class V8 knows.
+      // Every DataView has the same class.
+      const dv = structDataView(this)
       const length = this.length
       let index = 0
       return {
-        next: (): IteratorResult<T> => {
+        next(): IteratorResult<T> {
           if (index < length) {
-            const value = this.item(index)
+            const value = type.decode(dv, index * byteStride)
             index++
             return { value, done: false }
           }
