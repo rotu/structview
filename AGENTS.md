@@ -29,7 +29,7 @@ Every command is a `package.json` script, so `node --run <name>` (built into Nod
 1. `validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
 2. `build`: emit the npm `dist/` JavaScript files with tsdown (`tsdown.config.ts`) while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
 3. `check:static`: verify synced metadata, formatting (oxfmt), and type-aware linting with type checking (oxlint). `fix` formats and applies oxlint's fixes.
-4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: Node and `edge-runtime`. These are test projects in `vitest.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the Node projects only. To run in several Node versions, list their binaries in `VITEST_NODE_EXECUTABLES`, separated like `PATH` (for example `VITEST_NODE_EXECUTABLES="$(mise where node@22)/bin/node:$(mise where node@26)/bin/node"`): each becomes a project named after its version, such as `node@22.23.5`, whose workers run in that binary through `scripts/vitest-executable-pool.ts` and `scripts/vitest-executable-worker.js`, built on Vitest's documented custom pool API. Without it, there is one `node` project in the Node running Vitest. CI runs Node 22, 24, and 26 this way (`.github/actions/setup-node-versions`).
+4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: Node (whichever Node runs Vitest) and `edge-runtime`. These are test projects in `vitest.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the `node` project only. CI runs the whole suite, and the benchmarks, once per supported Node version (22, 24, and 26) in a job matrix (`.github/workflows/ci.yml`); to do the same locally, run `node --run test` with each Node, for example `mise exec node@22 -- node --run test`.
 5. `bench`: run the benchmarks with `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
 6. `jsr:sync` and `release`: see Fixups and Releases.
 
@@ -63,7 +63,7 @@ Releases are prepared locally and published from CI on tag push.
 
 `package.json` `scripts` holds every command. Each tool reads its own standard config file:
 
-1. `vitest.config.ts`: test projects (one per Node binary, plus `edge-runtime`).
+1. `vitest.config.ts`: test projects (`node` and `edge-runtime`).
 2. `.oxfmtrc.json`: oxfmt formatting.
 3. `.oxlintrc.json`: oxlint rules, plus its `options` (type-aware rules through `oxlint-tsgolint`, type checking, warnings as errors), so plain `oxlint` and editor integrations apply the same checks as `check:static`.
 4. `tsdown.config.ts`: the `dist/` build.

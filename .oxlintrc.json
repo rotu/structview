@@ -24,7 +24,7 @@
       }
     },
     {
-      "files": ["scripts/**/*.ts", "scripts/**/*.js"],
+      "files": ["scripts/**/*.ts"],
       "env": {
         "node": true
       },
