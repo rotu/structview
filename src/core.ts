@@ -283,32 +283,59 @@ export function defineArray<Item extends object>(arrayOptions: {
      * by growing a resizable buffer during iteration are not visited.
      */
     [Symbol.iterator](): IterableIterator<Item> {
-      // Read everything once, and avoid a generator: both are much cheaper per item than item(i).
-      // Most of what is left is the DataView constructor that every struct goes through.
-      const ctor = this.#struct
-      const byteStride = this.#byteStride
-      const buffer = structBuffer(this)
-      const byteOffset = structByteOffset(this)
-      const length = this.length
-      let index = 0
-      return {
-        next(): IteratorResult<Item> {
-          if (index < length) {
-            const value = new ctor({
-              buffer,
-              byteOffset: byteOffset + byteStride * index,
-              byteLength: byteStride,
-            })
-            index++
-            return { value, done: false }
-          }
-          return { value: undefined, done: true }
-        },
-        [Symbol.iterator]() {
-          return this
-        },
-      }
+      return new StructArrayIterator(
+        this.#struct,
+        structBuffer(this),
+        structByteOffset(this),
+        this.#byteStride,
+        this.length,
+      )
     }
   }
   return StructArray
+}
+
+/**
+ * Iterator over the items of a `defineArray` array. Everything it needs is read once, when
+ * iteration starts. One class shared by every array type, so that `next` is a single function on
+ * its prototype, rather than a new closure for each iteration, and V8 handles it better. Most of
+ * the time per item is still the DataView constructor that every struct goes through.
+ */
+class StructArrayIterator<Item extends object> implements IterableIterator<Item> {
+  readonly #struct: StructConstructor<Item>
+  readonly #buffer: ArrayBufferLike
+  readonly #byteStride: number
+  /** Byte offset in the buffer of the next item */
+  #byteOffset: number
+  /** Byte offset in the buffer where the last item ends */
+  readonly #end: number
+
+  constructor(
+    struct: StructConstructor<Item>,
+    buffer: ArrayBufferLike,
+    byteOffset: number,
+    byteStride: number,
+    length: number,
+  ) {
+    this.#struct = struct
+    this.#buffer = buffer
+    this.#byteStride = byteStride
+    this.#byteOffset = byteOffset
+    this.#end = byteOffset + byteStride * length
+  }
+
+  next(): IteratorResult<Item> {
+    const byteOffset = this.#byteOffset
+    if (byteOffset < this.#end) {
+      const byteStride = this.#byteStride
+      this.#byteOffset = byteOffset + byteStride
+      const value = new this.#struct({ buffer: this.#buffer, byteOffset, byteLength: byteStride })
+      return { value, done: false }
+    }
+    return { value: undefined, done: true }
+  }
+
+  [Symbol.iterator](): this {
+    return this
+  }
 }
