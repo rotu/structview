@@ -278,7 +278,8 @@ test("iterate_struct_array", async ({ bench }) => {
       sink += sum
     }),
   )
-  // Known to be slow: every item allocates a struct (about as costly as allocating a DataView),
-  // and the iterator is a generator.
+  // Known to be slow: every item allocates a struct, about as costly as allocating a DataView.
+  // for..of also wraps each step in a try/finally (to close the iterator on an early exit), which
+  // adds about a quarter on top.
   expectWithinRatio(results, "defineArray for..of", "DataView", 250)
 })

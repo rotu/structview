@@ -278,10 +278,35 @@ export function defineArray<Item extends object>(arrayOptions: {
     element(index: number) {
       return this.item(index)
     }
-    /** Iterate over the items in the array */
-    *[Symbol.iterator]() {
-      for (let i = 0; i < this.length; ++i) {
-        yield this.item(i)
+    /**
+     * Iterate over the items in the array. The length is read when iteration starts, so items added
+     * by growing a resizable buffer during iteration are not visited.
+     */
+    [Symbol.iterator](): IterableIterator<Item> {
+      // Read everything once, and avoid a generator: both are much cheaper per item than item(i).
+      // Most of what is left is the DataView constructor that every struct goes through.
+      const ctor = this.#struct
+      const byteStride = this.#byteStride
+      const buffer = structBuffer(this)
+      const byteOffset = structByteOffset(this)
+      const length = this.length
+      let index = 0
+      return {
+        next(): IteratorResult<Item> {
+          if (index < length) {
+            const value = new ctor({
+              buffer,
+              byteOffset: byteOffset + byteStride * index,
+              byteLength: byteStride,
+            })
+            index++
+            return { value, done: false }
+          }
+          return { value: undefined, done: true }
+        },
+        [Symbol.iterator]() {
+          return this
+        },
       }
     }
   }

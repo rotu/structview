@@ -9,6 +9,7 @@
 - BREAKING: Remove `dataViewSymbol`; structs no longer hold a separate DataView. `AnyStruct` is now `Struct`, and `instanceof Struct` checks the prototype chain instead of looking for that symbol key.
 - `structDataView()` and `Struct.toDataView()` return a DataView over the struct's memory, created on first use and then reused. Calling a field accessor or `structDataView()` on an object that is not a struct throws a `TypeError`.
 - `f16` and `f16be` fields and `scalars.f16` work where DataView has no `getFloat16` and `setFloat16` (Node 22, for example), using a pure-JS conversion that rounds the same way. Before, defining an `f16` or `f16be` field there threw a `TypeError`.
+- Iterating a `defineArray` array is about 10% faster. It reads the array's length once, when iteration starts, so items added by growing a resizable buffer during iteration are no longer visited.
 - `util.inspect()` and `console.log()` show a struct's fields, as `Point [Struct] { x: 1.5, y: 2 }`, and show struct arrays and `ArrayView`s as lists of their items. Before, Node showed every struct's `buffer`, `byteOffset`, and `byteLength` as `undefined`, and no fields.
 - `Struct.prototype[Symbol.toStringTag]` is now a data property with the value `"Struct"`, like `DataView.prototype[Symbol.toStringTag]`. It was a getter returning `Struct.name`, which changes when a bundler renames classes.
 

@@ -358,6 +358,33 @@ test("structArray", () => {
   expect(el2).toBeUndefined()
 })
 
+test("structArray iterator", () => {
+  const El = defineStruct({ x: u8(0) })
+  const ElArray = defineArray({ struct: El, byteStride: 2 })
+  const buffer = new ArrayBuffer(6, { maxByteLength: 12 })
+  new Uint8Array(buffer).set([10, 0, 20, 0, 30, 0])
+  // Without a byteLength, the array tracks the buffer's length. defineArray's type requires one.
+  const ar = new ElArray({ buffer } as unknown as ConstructorParameters<typeof ElArray>[0])
+
+  // An iterator is itself iterable, and separate iterators are independent
+  // defineArray's type only promises an Iterable; the iterator is also iterable
+  const it = ar[Symbol.iterator]() as IterableIterator<InstanceType<typeof El>>
+  expect(it[Symbol.iterator]()).toBe(it)
+  expect(it.next().value?.x).toBe(10)
+  expect([...ar].map((el) => el.x)).toEqual([10, 20, 30])
+  expect([...it].map((el) => el.x)).toEqual([20, 30])
+  expect(it.next()).toEqual({ value: undefined, done: true })
+
+  // The length is read when iteration starts: items added by growing the buffer are not visited
+  const seen = []
+  for (const el of ar) {
+    seen.push(el.x)
+    if (seen.length === 1) buffer.resize(12)
+  }
+  expect(seen).toEqual([10, 20, 30])
+  expect(ar.length).toBe(6)
+})
+
 test("dynamicLength", () => {
   const El = defineStruct({ x: i8(0), y: i8(2) })
   const ElArray = defineArray({ struct: El, byteStride: 3 })
