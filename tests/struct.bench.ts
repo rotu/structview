@@ -41,6 +41,14 @@ for (const [i, p] of particles.entries()) {
   p.vy = (i % 5) * 0.25
   p.flags = i % 3 === 0 ? 0 : 1
 }
+/**
+ * One DataView per particle, laid out like `particles`: the hand-written version of an object per
+ * record, so comparing with it measures the library's own overhead
+ */
+const particleDataViews = Array.from(
+  { length: PARTICLE_COUNT },
+  (_, i) => new DataView(particleBuffer, i * PARTICLE_BYTE_LENGTH, PARTICLE_BYTE_LENGTH),
+)
 const ParticleArray = defineArray({ struct: Particle, byteStride: PARTICLE_BYTE_LENGTH })
 const particleArray = new ParticleArray({
   buffer: particleBuffer,
@@ -114,7 +122,9 @@ const textEncoder = new TextEncoder()
 
 test("update_particles", async ({ bench }) => {
   const results = await bench.compare(
-    bench("DataView", () => {
+    // Not asserted: one view over every particle avoids loading a different object per particle,
+    // which structs and per-particle DataViews both do (about 1.5x as long in Node 22 to 26)
+    bench("one DataView over the buffer (reference)", () => {
       const dv = particleDataView
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const o = i * PARTICLE_BYTE_LENGTH
@@ -124,7 +134,16 @@ test("update_particles", async ({ bench }) => {
         }
       }
     }),
-    bench("struct fields", () => {
+    bench("DataView per particle", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const dv = particleDataViews[i]
+        if (dv.getUint32(16, true) & 1) {
+          dv.setFloat32(0, dv.getFloat32(0, true) + dv.getFloat32(8, true) * DT, true)
+          dv.setFloat32(4, dv.getFloat32(4, true) + dv.getFloat32(12, true) * DT, true)
+        }
+      }
+    }),
+    bench("struct per particle", () => {
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const p = particles[i]
         if (p.flags & 1) {
@@ -134,13 +153,21 @@ test("update_particles", async ({ bench }) => {
       }
     }),
   )
-  expectWithinRatio(results, "struct fields", "DataView", 2.5)
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("sum_field", async ({ bench }) => {
   const results = await bench.compare(
-    bench("DataView", sumXWithDataView),
-    bench("struct fields", () => {
+    // Not asserted, as in update_particles (about 1.7x to 2.7x as long per particle)
+    bench("one DataView over the buffer (reference)", sumXWithDataView),
+    bench("DataView per particle", () => {
+      let sum = 0
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        sum += particleDataViews[i].getFloat32(0, true)
+      }
+      sink += sum
+    }),
+    bench("struct per particle", () => {
       let sum = 0
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         sum += particles[i].x
@@ -148,7 +175,7 @@ test("sum_field", async ({ bench }) => {
       sink += sum
     }),
   )
-  expectWithinRatio(results, "struct fields", "DataView", 4)
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("construct_views", async ({ bench }) => {
@@ -251,6 +278,7 @@ test("iterate_struct_array", async ({ bench }) => {
       sink += sum
     }),
   )
-  // Known to be slow: every item allocates a DataView and a struct.
+  // Known to be slow: every item allocates a struct (about as costly as allocating a DataView),
+  // and the iterator is a generator.
   expectWithinRatio(results, "defineArray for..of", "DataView", 250)
 })
