@@ -380,7 +380,7 @@ test("scalar array with a hand-written scalar type", () => {
   expect([...new Uint8Array(buffer)]).toEqual([0, 1, 2, 3, 0xab, 0xcd, 0xef, 0xff, 0xff, 0xff])
 })
 
-test("scalar array set from another ArrayView with the same scalar type", () => {
+test("scalar array set from another array of the same scalar type", () => {
   const buffer = new ArrayBuffer(16)
   const src = arrayOf(u16, { buffer, byteOffset: 1, byteLength: 6 })
   src.set([0x1111, 0x2222, 0x3333])
