@@ -1,10 +1,22 @@
 /** @file Pass/fail assertion shared by the benchmark files */
 
 import { expect } from "vitest"
-import type { BenchRegistration } from "vitest"
+import type { BenchStorage } from "vitest"
 
 /** Major version of the Node.js runtime the benchmarks are running on */
 const nodeMajor = Number(process.versions.node.split(".")[0])
+
+/**
+ * Options for every `bench.compare` call: run the benchmarks' iterations interleaved, one of each
+ * in turn, rather than each benchmark in one stretch. A few seconds of a busy machine then slow
+ * every benchmark in the comparison alike, instead of only the one running at the time.
+ *
+ * `concurrency: "bench"` starts every benchmark at once, and each awaits between its iterations, so
+ * they take turns on the event loop. Each iteration is still timed on its own. Without it, Vitest
+ * 5's default provider runs the benchmarks one after another, whatever the Vitest guide says about
+ * interleaving.
+ */
+export const interleaved = { concurrency: "bench" } as const
 
 /**
  * A limit on how many times as long the library may take. Either one number for every runtime, or a
@@ -21,80 +33,31 @@ function resolveLimit(limit: RatioLimit): number {
   return limit[`node${nodeMajor}`] ?? limit.default
 }
 
-/** Number of rounds `measureRatio` times both functions in */
-const ROUNDS = 21
-/** Each round times a batch of calls this long, in milliseconds, of each function */
-const BATCH_MS = 10
-
-/** Mean time per call, in milliseconds, of `calls` back-to-back calls to `fn` */
-function timeBatch(fn: () => unknown, calls: number): number {
-  const start = performance.now()
-  for (let i = 0; i < calls; i++) fn()
-  return (performance.now() - start) / calls
-}
-
-/** How many calls to `fn` take at least `BATCH_MS` */
-function callsPerBatch(fn: () => unknown): number {
-  let calls = 1
-  while (timeBatch(fn, calls) * calls < BATCH_MS) calls *= 2
-  return calls
-}
-
-/**
- * How many times as long `ours` takes as `direct`: the median of the ratios from `ROUNDS` rounds,
- * each timing a batch of calls to both, one right after the other. A slowdown of the machine for
- * part of the run then affects both sides of the rounds it falls in, and the median ignores rounds
- * that it skews anyway. Which function goes first alternates from round to round.
- */
-function measureRatio(ours: () => unknown, direct: () => unknown): number {
-  const oursCalls = callsPerBatch(ours)
-  const directCalls = callsPerBatch(direct)
-  const ratios: number[] = []
-  for (let round = 0; round < ROUNDS; round++) {
-    let oursTime: number
-    let directTime: number
-    if (round % 2 === 0) {
-      oursTime = timeBatch(ours, oursCalls)
-      directTime = timeBatch(direct, directCalls)
-    } else {
-      directTime = timeBatch(direct, directCalls)
-      oursTime = timeBatch(ours, oursCalls)
-    }
-    ratios.push(oursTime / directTime)
-  }
-  ratios.sort((a, b) => a - b)
-  return ratios[(ROUNDS - 1) / 2]
-}
-
 /**
  * Assert that the benchmark `ours` takes at most `limit` times as long as the benchmark `direct`,
- * which does the same work without this library.
+ * which does the same work without this library, comparing median times per iteration.
  *
- * Call it after `bench.compare` has run both, so their code is already optimized. It times them
- * again itself, in interleaved rounds (see `measureRatio`), rather than comparing the means from
- * `bench.compare`, which runs each benchmark in one stretch: a few seconds of a busy machine during
- * one of them, or a few garbage collections, moved the ratio of the means a lot. The check depends
- * on the ratio, not on how fast the machine is. Limits are deliberately loose: the point is to
- * catch egregious slowdowns, not to hide that hand-written DataView or TypedArray code can be
- * faster.
+ * Both run in the same `bench.compare` call, with `interleaved`, so the check depends on their
+ * ratio, not on how fast the machine is. The median ignores the few iterations a garbage collection
+ * or another process slowed down, which moved the mean a lot. (Vitest's `toBeSlowerThan` compares
+ * means.) Limits are deliberately loose: the point is to catch egregious slowdowns, not to hide
+ * that hand-written DataView or TypedArray code can be faster.
  */
-export function expectWithinRatio(
-  ours: BenchRegistration<string>,
-  direct: BenchRegistration<string>,
+export function expectWithinRatio<Name extends string>(
+  results: BenchStorage<Name>,
+  ours: Name,
+  direct: Name,
   limit: RatioLimit,
 ): void {
-  if (!ours.fn || !direct.fn) {
-    throw new TypeError("expectWithinRatio needs benchmarks with functions, not bench.from()")
-  }
   const maxRatio = resolveLimit(limit)
-  const ratio = measureRatio(ours.fn, direct.fn)
+  const ratio = results.get(ours).latency.p50 / results.get(direct).latency.p50
   // Printed so the current ratio is visible when deciding whether a limit can come down
   const testName = expect.getState().currentTestName ?? ""
   console.log(
-    `${testName} [node${nodeMajor}]: "${ours.name}" / "${direct.name}" = ${ratio.toFixed(2)}x (limit ${maxRatio}x)`,
+    `${testName} [node${nodeMajor}]: "${ours}" / "${direct}" = ${ratio.toFixed(2)}x (limit ${maxRatio}x)`,
   )
   expect(
     ratio,
-    `"${ours.name}" should take at most ${maxRatio}x as long as "${direct.name}"`,
+    `"${ours}" should take at most ${maxRatio}x as long as "${direct}"`,
   ).toBeLessThanOrEqual(maxRatio)
 }

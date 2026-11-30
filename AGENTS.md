@@ -39,7 +39,7 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 `tests/struct.bench.ts` and `tests/arrays.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
 
-`expectWithinRatio` does its own timing, after `bench.compare` has run (and printed the tables for) both benchmarks: it times them in alternating batches over many rounds and asserts on the median of the per-round ratios. Don't go back to comparing the means from `bench.compare`, which runs each benchmark in one stretch: a busy machine during one of them, or a few garbage collections, moved that ratio a lot.
+Pass `interleaved` (from `tests/bench-ratio.ts`) to every `bench.compare` call, and keep `expectWithinRatio` comparing medians (`latency.p50`). `interleaved` is `{ concurrency: "bench" }`, which makes tinybench run the benchmarks' iterations in turn. Without it, Vitest 5 runs each benchmark in one stretch, whatever its guide says, so a busy few seconds or a few garbage collections during one of them moved the ratio a lot. Vitest's own `toBeSlowerThan` compares means, which outliers move too.
 
 Benchmark runs (`vitest bench`) pass `--no-concurrent-recompilation` to Node (`benchExecArgv` in `vite.config.ts`), so V8 optimizes on the main thread rather than in the background. Without it, some benchmarks swung between two results from run to run, as V8 optimized at different moments. Tests run without it.
 

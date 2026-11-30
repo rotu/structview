@@ -12,7 +12,7 @@ import { test } from "vitest"
 
 import { bool, defineArray, defineStruct, f32, f64, i32, string, u16, u32, u8 } from "#src/mod.ts"
 
-import { expectWithinRatio } from "./bench-ratio.ts"
+import { expectWithinRatio, interleaved } from "./bench-ratio.ts"
 
 /** Results are folded in here so benchmarked loops are not dead code */
 let sink = 0
@@ -136,25 +136,7 @@ const textEncoder = new TextEncoder()
 // ---- benchmarks ---------------------------------------------------------------------------------
 
 test("update_particles", async ({ bench }) => {
-  const ours = bench("struct per particle", () => {
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const p = particles[i]
-      if (p.flags & 1) {
-        p.x += p.vx * DT
-        p.y += p.vy * DT
-      }
-    }
-  })
-  const direct = bench("DataView per particle", () => {
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const dv = particleDataViews[i]
-      if (dv.getUint32(16, true) & 1) {
-        dv.setFloat32(0, dv.getFloat32(0, true) + dv.getFloat32(8, true) * DT, true)
-        dv.setFloat32(4, dv.getFloat32(4, true) + dv.getFloat32(12, true) * DT, true)
-      }
-    }
-  })
-  await bench.compare(
+  const results = await bench.compare(
     // Not asserted: one view over every particle avoids loading a different object per particle,
     // which structs and per-particle DataViews both do (about 1.5x as long in Node 22 to 26)
     bench("one DataView over the buffer (reference)", () => {
@@ -167,134 +149,154 @@ test("update_particles", async ({ bench }) => {
         }
       }
     }),
-    direct,
-    ours,
+    bench("DataView per particle", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const dv = particleDataViews[i]
+        if (dv.getUint32(16, true) & 1) {
+          dv.setFloat32(0, dv.getFloat32(0, true) + dv.getFloat32(8, true) * DT, true)
+          dv.setFloat32(4, dv.getFloat32(4, true) + dv.getFloat32(12, true) * DT, true)
+        }
+      }
+    }),
+    bench("struct per particle", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const p = particles[i]
+        if (p.flags & 1) {
+          p.x += p.vx * DT
+          p.y += p.vy * DT
+        }
+      }
+    }),
+    interleaved,
   )
-  expectWithinRatio(ours, direct, 1.5)
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("sum_field", async ({ bench }) => {
-  const ours = bench("struct per particle", () => {
-    let sum = 0
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      sum += particles[i].x
-    }
-    sink += sum
-  })
-  const direct = bench("DataView per particle", () => {
-    let sum = 0
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      sum += particleDataViews[i].getFloat32(0, true)
-    }
-    sink += sum
-  })
-  await bench.compare(
+  const results = await bench.compare(
     // Not asserted, as in update_particles (about 1.7x to 2.7x as long per particle)
     bench("one DataView over the buffer (reference)", sumXWithDataView),
-    direct,
-    ours,
+    bench("DataView per particle", () => {
+      let sum = 0
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        sum += particleDataViews[i].getFloat32(0, true)
+      }
+      sink += sum
+    }),
+    bench("struct per particle", () => {
+      let sum = 0
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        sum += particles[i].x
+      }
+      sink += sum
+    }),
+    interleaved,
   )
-  expectWithinRatio(ours, direct, 1.5)
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("construct_views", async ({ bench }) => {
-  const ours = bench("new struct", () => {
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const byteOffset = i * PARTICLE_BYTE_LENGTH
-      const p = new Particle({
-        buffer: particleBuffer,
-        byteOffset,
-        byteLength: PARTICLE_BYTE_LENGTH,
-      })
-      sink += p.flags
-    }
-  })
-  const direct = bench("new DataView", () => {
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const o = i * PARTICLE_BYTE_LENGTH
-      sink += new DataView(particleBuffer, o, PARTICLE_BYTE_LENGTH).byteLength
-    }
-  })
-  await bench.compare(direct, ours)
-  expectWithinRatio(ours, direct, 2)
+  const results = await bench.compare(
+    bench("new DataView", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const o = i * PARTICLE_BYTE_LENGTH
+        sink += new DataView(particleBuffer, o, PARTICLE_BYTE_LENGTH).byteLength
+      }
+    }),
+    bench("new struct", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const byteOffset = i * PARTICLE_BYTE_LENGTH
+        const p = new Particle({
+          buffer: particleBuffer,
+          byteOffset,
+          byteLength: PARTICLE_BYTE_LENGTH,
+        })
+        sink += p.flags
+      }
+    }),
+    interleaved,
+  )
+  expectWithinRatio(results, "new struct", "new DataView", 2)
 })
 
 test("unpack_record", async ({ bench }) => {
-  const ours = bench("struct", () => {
-    for (let i = 0; i < RECORD_COUNT; i++) {
-      const byteOffset = i * RECORD_BYTE_LENGTH
-      const r = new MixedRecord({
-        buffer: recordBuffer,
-        byteOffset,
-        byteLength: RECORD_BYTE_LENGTH,
-      })
-      sink += r.x1 + r.x2 + r.x3 + r.x4 + r.x5 + r.x6.length
-    }
-  })
-  const direct = bench("DataView", () => {
-    for (let i = 0; i < RECORD_COUNT; i++) {
-      const o = i * RECORD_BYTE_LENGTH
-      const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
-      sink +=
-        dv.getFloat32(0, true) +
-        dv.getFloat64(4, true) +
-        dv.getUint32(12, true) +
-        dv.getUint16(16, true) +
-        dv.getUint8(18) +
-        textDecoder.decode(new Uint8Array(recordBuffer, o + 19, 11)).length
-    }
-  })
-  await bench.compare(direct, ours)
-  expectWithinRatio(ours, direct, 2.5)
+  const results = await bench.compare(
+    bench("DataView", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const o = i * RECORD_BYTE_LENGTH
+        const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
+        sink +=
+          dv.getFloat32(0, true) +
+          dv.getFloat64(4, true) +
+          dv.getUint32(12, true) +
+          dv.getUint16(16, true) +
+          dv.getUint8(18) +
+          textDecoder.decode(new Uint8Array(recordBuffer, o + 19, 11)).length
+      }
+    }),
+    bench("struct", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const byteOffset = i * RECORD_BYTE_LENGTH
+        const r = new MixedRecord({
+          buffer: recordBuffer,
+          byteOffset,
+          byteLength: RECORD_BYTE_LENGTH,
+        })
+        sink += r.x1 + r.x2 + r.x3 + r.x4 + r.x5 + r.x6.length
+      }
+    }),
+    interleaved,
+  )
+  expectWithinRatio(results, "struct", "DataView", 2.5)
 })
 
 test("pack_record", async ({ bench }) => {
-  const ours = bench("struct", () => {
-    for (let i = 0; i < RECORD_COUNT; i++) {
-      const byteOffset = i * RECORD_BYTE_LENGTH
-      const r = new MixedRecord({
-        buffer: recordBuffer,
-        byteOffset,
-        byteLength: RECORD_BYTE_LENGTH,
-      })
-      r.x1 = 1.5
-      r.x2 = Math.PI
-      r.x3 = i
-      r.x4 = 3
-      r.x5 = 1
-      r.x6 = "Hello world"
-    }
-  })
-  const direct = bench("DataView", () => {
-    for (let i = 0; i < RECORD_COUNT; i++) {
-      const o = i * RECORD_BYTE_LENGTH
-      const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
-      dv.setFloat32(0, 1.5, true)
-      dv.setFloat64(4, Math.PI, true)
-      dv.setUint32(12, i, true)
-      dv.setUint16(16, 3, true)
-      dv.setUint8(18, 1)
-      const bytes = new Uint8Array(recordBuffer, o + 19, 11)
-      bytes.fill(0)
-      textEncoder.encodeInto("Hello world", bytes)
-    }
-  })
-  await bench.compare(direct, ours)
-  expectWithinRatio(ours, direct, 2.5)
+  const results = await bench.compare(
+    bench("DataView", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const o = i * RECORD_BYTE_LENGTH
+        const dv = new DataView(recordBuffer, o, RECORD_BYTE_LENGTH)
+        dv.setFloat32(0, 1.5, true)
+        dv.setFloat64(4, Math.PI, true)
+        dv.setUint32(12, i, true)
+        dv.setUint16(16, 3, true)
+        dv.setUint8(18, 1)
+        const bytes = new Uint8Array(recordBuffer, o + 19, 11)
+        bytes.fill(0)
+        textEncoder.encodeInto("Hello world", bytes)
+      }
+    }),
+    bench("struct", () => {
+      for (let i = 0; i < RECORD_COUNT; i++) {
+        const byteOffset = i * RECORD_BYTE_LENGTH
+        const r = new MixedRecord({
+          buffer: recordBuffer,
+          byteOffset,
+          byteLength: RECORD_BYTE_LENGTH,
+        })
+        r.x1 = 1.5
+        r.x2 = Math.PI
+        r.x3 = i
+        r.x4 = 3
+        r.x5 = 1
+        r.x6 = "Hello world"
+      }
+    }),
+    interleaved,
+  )
+  expectWithinRatio(results, "struct", "DataView", 2.5)
 })
 
 test("iterate_struct_array", async ({ bench }) => {
-  const ours = bench("defineArray for..of", () => {
-    let sum = 0
-    for (const p of particleArray) {
-      sum += p.x
-    }
-    sink += sum
-  })
-  const direct = bench("DataView", sumXWithDataView)
-  await bench.compare(
-    direct,
-    ours,
+  const results = await bench.compare(
+    bench("DataView", sumXWithDataView),
+    bench("defineArray for..of", () => {
+      let sum = 0
+      for (const p of particleArray) {
+        sum += p.x
+      }
+      sink += sum
+    }),
     // Not asserted: the same items without the iterator, to show what the iterator itself costs
     bench("defineArray item(i) (reference)", () => {
       let sum = 0
@@ -303,9 +305,10 @@ test("iterate_struct_array", async ({ bench }) => {
       }
       sink += sum
     }),
+    interleaved,
   )
   // Known to be slow: every item allocates a struct, about as costly as allocating a DataView.
   // for..of also wraps each step in a try/finally (to close the iterator on an early exit), which
   // adds about a quarter on top.
-  expectWithinRatio(ours, direct, 250)
+  expectWithinRatio(results, "defineArray for..of", "DataView", 250)
 })
