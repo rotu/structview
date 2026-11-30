@@ -24,6 +24,6 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --ignore-scripts
-      # Through npm run, so the dev dependencies' binaries (jsr) are on PATH
+      # Through node --run, so the dev dependencies' binaries (jsr) are on PATH
       - name: Publish tagged release
-        run: npm run release -- publish-tag "$GITHUB_REF_NAME"
+        run: node --run release -- publish-tag "$GITHUB_REF_NAME"

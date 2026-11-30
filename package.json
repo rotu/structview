@@ -37,7 +37,7 @@
     "prepack": "tsdown",
     "release": "./scripts/release.ts",
     "test": "vitest run",
-    "validate": "npm run check:static && vitest run && jsr publish --dry-run --allow-dirty",
+    "validate": "node --run check:static && vitest run && jsr publish --dry-run --allow-dirty",
     "fix": "oxfmt . && oxlint --fix"
   },
   "devDependencies": {

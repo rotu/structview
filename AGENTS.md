@@ -18,13 +18,13 @@ This enables the hooks in `.githooks/`.
 
 Run these after changing package metadata or CI/package validation behavior.
 
-1. `npm run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
-2. `npm run validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
+1. `node --run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
+2. `node --run validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
 3. `npm ci --ignore-scripts`: install local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
 
 ## Commands
 
-Every command is a `package.json` script, so `npm run <name>`, `bun run <name>`, and `deno task <name>` all work. Run `npm run` with no arguments to list them.
+Every command is a `package.json` script, so `node --run <name>` (built into Node 22+, no package manager needed), `npm run <name>`, `pnpm run <name>`, `bun run <name>`, and `deno task <name>` all work. Scripts call each other with `node --run`, never with a package manager. `npm run` with no arguments lists them.
 
 1. `validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
 2. `build`: emit the npm `dist/` JavaScript files with tsdown (`tsdown.config.ts`) while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
@@ -54,7 +54,7 @@ A struct is a DataView internally (`Struct` extends `DataView`, with `Struct.pro
 Releases are prepared locally and published from CI on tag push.
 
 1. Ensure `CHANGELOG.md` includes a matching `## X.Y.Z` section.
-2. Run `npm run release -- prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `npm run release -- dry-run <...>` if you only want the rehearsal.
+2. Run `node --run release -- prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `node --run release -- dry-run <...>` if you only want the rehearsal.
 3. Review `package.json`, `jsr.json`, and `package-lock.json` when present, then create the release commit and annotated tag `vX.Y.Z` manually.
 4. Push with `git push origin HEAD --follow-tags`.
 5. The tag-triggered publish workflow validates the tagged commit and publishes to npm and JSR.
