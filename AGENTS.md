@@ -68,3 +68,4 @@ Releases are prepared locally and published from CI on tag push.
 3. `.oxlintrc.json`: oxlint rules, plus its `options` (type-aware rules through `oxlint-tsgolint`, type checking, warnings as errors), so plain `oxlint` and editor integrations apply the same checks as `check:static`.
 4. `tsdown.config.ts`: the `dist/` build.
 5. `package.json` `lint-staged`: the pre-commit hook's commands.
+6. `.npmrc`: `install-strategy=linked`, so npm installs like pnpm (each package in `node_modules/.store`, linked into place) and code can only import what it declares. npm documents this as experimental; pnpm and Bun ignore it.
