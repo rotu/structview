@@ -6,13 +6,23 @@ import { defineConfig } from "vite-plus"
 import { executablePool } from "./scripts/vitest-executable-pool.ts"
 
 /**
+ * Node flags for benchmark runs (`vitest bench`). Without background compilation, V8 optimizes a
+ * function as soon as it decides to, in the same thread, rather than whenever a background thread
+ * finishes. Some benchmarks swung between two results from run to run without it, as V8 decided
+ * differently in different runs.
+ */
+const benchExecArgv = process.argv.slice(2).includes("bench")
+  ? ["--no-concurrent-recompilation"]
+  : []
+
+/**
  * One test project per Node binary listed in VITEST_NODE_EXECUTABLES, separated like PATH, each
  * named after its version. Without the variable, a single project in the Node running Vitest.
  */
 function nodeProjects() {
   const executables = (process.env.VITEST_NODE_EXECUTABLES ?? "").split(delimiter).filter(Boolean)
   if (executables.length === 0) {
-    return [{ extends: true, test: { name: "node", environment: "node" } }]
+    return [{ extends: true, test: { name: "node", environment: "node", execArgv: benchExecArgv } }]
   }
   return executables.map((execPath) => {
     const version = execFileSync(execPath, ["--version"], { encoding: "utf8" }).trim()
@@ -22,6 +32,7 @@ function nodeProjects() {
         name: `node@${version.slice(1)}`,
         environment: "node",
         pool: executablePool(execPath),
+        execArgv: benchExecArgv,
       },
     }
   })

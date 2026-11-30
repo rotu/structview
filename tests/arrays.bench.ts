@@ -23,79 +23,87 @@ let sink = 0
 test("get_at", async ({ bench }) => {
   const typed = new Uint32Array(buffer, 0, LENGTH)
   const view = new (defineArray({ of: u32 }))({ buffer, byteLength: LENGTH * 4 })
-  const results = await bench.compare(
+  const ours = bench("array item", () => {
+    let sum = 0
+    for (let i = 0; i < LENGTH; i++) sum += view.item(i)
+    sink += sum
+  })
+  const direct = bench("DataView getUint32", () => {
+    let sum = 0
+    for (let i = 0; i < LENGTH; i++) sum += dataView.getUint32(i * 4, true)
+    sink += sum
+  })
+  await bench.compare(
     bench("Uint32Array[i] (reference)", () => {
       let sum = 0
       for (let i = 0; i < LENGTH; i++) sum += typed[i]
       sink += sum
     }),
-    bench("DataView getUint32", () => {
-      let sum = 0
-      for (let i = 0; i < LENGTH; i++) sum += dataView.getUint32(i * 4, true)
-      sink += sum
-    }),
-    bench("array item", () => {
-      let sum = 0
-      for (let i = 0; i < LENGTH; i++) sum += view.item(i)
-      sink += sum
-    }),
+    direct,
+    ours,
   )
-  expectWithinRatio(results, "array item", "DataView getUint32", 15)
+  expectWithinRatio(ours, direct, 15)
 })
 
 test("set_at", async ({ bench }) => {
   const typed = new Float32Array(buffer, 0, LENGTH)
   const view = new (defineArray({ of: f32 }))({ buffer, byteLength: LENGTH * 4 })
-  const results = await bench.compare(
+  const ours = bench("array setItem", () => {
+    for (let i = 0; i < LENGTH; i++) view.setItem(i, values[i])
+  })
+  const direct = bench("DataView setFloat32", () => {
+    for (let i = 0; i < LENGTH; i++) dataView.setFloat32(i * 4, values[i], true)
+  })
+  await bench.compare(
     bench("Float32Array[i] = v (reference)", () => {
       for (let i = 0; i < LENGTH; i++) typed[i] = values[i]
     }),
-    bench("DataView setFloat32", () => {
-      for (let i = 0; i < LENGTH; i++) dataView.setFloat32(i * 4, values[i], true)
-    }),
-    bench("array setItem", () => {
-      for (let i = 0; i < LENGTH; i++) view.setItem(i, values[i])
-    }),
+    direct,
+    ours,
   )
-  expectWithinRatio(results, "array setItem", "DataView setFloat32", 20)
+  expectWithinRatio(ours, direct, 20)
 })
 
 test("set_from_array", async ({ bench }) => {
   const typed = new Float64Array(buffer, 0, LENGTH)
   const view = new (defineArray({ of: f64 }))({ buffer, byteLength: LENGTH * 8 })
-  const results = await bench.compare(
+  const ours = bench("array set", () => {
+    view.set(values)
+  })
+  const direct = bench("DataView setFloat64 loop", () => {
+    for (let i = 0; i < LENGTH; i++) dataView.setFloat64(i * 8, values[i], true)
+  })
+  await bench.compare(
     bench("Float64Array set (reference)", () => {
       typed.set(values)
     }),
-    bench("DataView setFloat64 loop", () => {
-      for (let i = 0; i < LENGTH; i++) dataView.setFloat64(i * 8, values[i], true)
-    }),
-    bench("array set", () => {
-      view.set(values)
-    }),
+    direct,
+    ours,
   )
-  expectWithinRatio(results, "array set", "DataView setFloat64 loop", 40)
+  expectWithinRatio(ours, direct, 40)
 })
 
 test("iterate", async ({ bench }) => {
   const typed = new Float64Array(buffer, 0, LENGTH)
   const view = new (defineArray({ of: f64 }))({ buffer, byteLength: LENGTH * 8 })
-  const results = await bench.compare(
+  const ours = bench("array for..of", () => {
+    let sum = 0
+    for (const value of view) sum += value
+    sink += sum
+  })
+  const direct = bench("DataView getFloat64 loop", () => {
+    let sum = 0
+    for (let i = 0; i < LENGTH; i++) sum += dataView.getFloat64(i * 8, true)
+    sink += sum
+  })
+  await bench.compare(
     bench("Float64Array for..of (reference)", () => {
       let sum = 0
       for (const value of typed) sum += value
       sink += sum
     }),
-    bench("DataView getFloat64 loop", () => {
-      let sum = 0
-      for (let i = 0; i < LENGTH; i++) sum += dataView.getFloat64(i * 8, true)
-      sink += sum
-    }),
-    bench("array for..of", () => {
-      let sum = 0
-      for (const value of view) sum += value
-      sink += sum
-    }),
+    direct,
+    ours,
   )
-  expectWithinRatio(results, "array for..of", "DataView getFloat64 loop", 22)
+  expectWithinRatio(ours, direct, 22)
 })

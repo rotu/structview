@@ -39,6 +39,10 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 `tests/struct.bench.ts` and `tests/arrays.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
 
+`expectWithinRatio` does its own timing, after `bench.compare` has run (and printed the tables for) both benchmarks: it times them in alternating batches over many rounds and asserts on the median of the per-round ratios. Don't go back to comparing the means from `bench.compare`, which runs each benchmark in one stretch: a busy machine during one of them, or a few garbage collections, moved that ratio a lot.
+
+Benchmark runs (`vitest bench`) pass `--no-concurrent-recompilation` to Node (`benchExecArgv` in `vite.config.ts`), so V8 optimizes on the main thread rather than in the background. Without it, some benchmarks swung between two results from run to run, as V8 optimized at different moments. Tests run without it.
+
 CI runs the benchmarks on Node 22, 24, and 26. A limit can be one number, or `{ default, node22: … }` when one Node major version differs a lot; prefer one number.
 
 A struct is a DataView internally (`Struct` extends `DataView`, with `Struct.prototype` cut off from `DataView.prototype`), and field accessors call saved DataView methods on the struct itself. Don't go back to storing a separate DataView in each struct: reading it is a property load on `this`, and in Node 22 (V8 12.4) that load goes megamorphic once a field getter has seen more than four struct classes, which made field access several times slower. Also don't add fields to `Struct` itself: one private field made constructing a struct up to 60% slower.
