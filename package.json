@@ -31,19 +31,31 @@
   },
   "scripts": {
     "bench": "vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose",
-    "build": "vp pack",
-    "check:static": "./scripts/sync-jsr-metadata.ts --check && vp fmt --check . && vp lint --type-aware",
+    "build": "tsdown",
+    "check:static": "./scripts/sync-jsr-metadata.ts --check && oxfmt --check . && oxlint",
     "jsr:sync": "./scripts/sync-jsr-metadata.ts",
-    "prepack": "vp pack",
+    "prepack": "tsdown",
     "release": "./scripts/release.ts",
     "test": "vitest run",
-    "validate": "vp run check:static && vitest run && jsr publish --dry-run --allow-dirty"
+    "validate": "npm run check:static && vitest run && jsr publish --dry-run --allow-dirty",
+    "fix": "oxfmt . && oxlint --fix"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
     "@types/node": "^26.6.11",
     "jsr": "^0.14.3",
-    "vite-plus": "^1.8.0",
+    "lint-staged": "^17.6.3",
+    "oxfmt": "^0.79.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tsdown": "^0.23.7",
+    "vite": "^8.4.0",
     "vitest": "^5.1.1"
+  },
+  "lint-staged": {
+    "*": [
+      "oxfmt --no-error-on-unmatched-pattern",
+      "oxlint --fix --no-error-on-unmatched-pattern"
+    ]
   }
 }

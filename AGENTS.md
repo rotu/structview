@@ -7,29 +7,29 @@ This file holds repository workflow documentation that is mainly useful for cont
 Install repository hooks with:
 
 ```sh
-git config core.hooksPath .vite-hooks
+git config core.hooksPath .githooks
 ```
 
-This enables the hooks in `.vite-hooks/`.
+This enables the hooks in `.githooks/`.
 
-1. `pre-commit`: runs `vp staged`.
+1. `pre-commit`: runs `lint-staged`, which formats staged files with oxfmt and fixes what oxlint can (configured under `lint-staged` in `package.json`).
 
 ## Fixups
 
 Run these after changing package metadata or CI/package validation behavior.
 
-1. `vp run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
-2. `vp run validate`: verify metadata sync, Vite+ static checks, the test suite, and the JSR dry-run.
-3. `vp install --ignore-scripts`: refresh local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
+1. `npm run jsr:sync`: rewrite `jsr.json` from `package.json` metadata.
+2. `npm run validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
+3. `npm ci --ignore-scripts`: install local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
 
 ## Commands
 
-Every command is a `package.json` script, so `vp run <name>`, `npm run <name>`, `bun run <name>`, and `deno task <name>` all work. Run `vp run` with no arguments to list them. Don't define tasks in `vite.config.ts` as well.
+Every command is a `package.json` script, so `npm run <name>`, `bun run <name>`, and `deno task <name>` all work. Run `npm run` with no arguments to list them.
 
-1. `validate`: verify metadata sync, Vite+ static checks, the test suite, and the JSR dry-run.
-2. `build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
-3. `check:static`: verify synced metadata, formatting, and type-aware linting. (Not named `check`, which would shadow the built-in `vp check`.)
-4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: Node and `edge-runtime`. These are test projects in `vite.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the Node projects only. To run in several Node versions, list their binaries in `VITEST_NODE_EXECUTABLES`, separated like `PATH` (for example `VITEST_NODE_EXECUTABLES="$(mise where node@22)/bin/node:$(mise where node@26)/bin/node"`): each becomes a project named after its version, such as `node@22.23.5`, whose workers run in that binary through `scripts/vitest-executable-pool.ts` and `scripts/vitest-executable-worker.js`, built on Vitest's documented custom pool API. Without it, there is one `node` project in the Node running Vitest. CI runs Node 22, 24, and 26 this way (`.github/actions/setup-node-versions`).
+1. `validate`: verify metadata sync, formatting and linting, the test suite, and the JSR dry-run.
+2. `build`: emit the npm `dist/` JavaScript files with tsdown (`tsdown.config.ts`) while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
+3. `check:static`: verify synced metadata, formatting (oxfmt), and type-aware linting with type checking (oxlint). `fix` formats and applies oxlint's fixes.
+4. `test` (or `npm test`): run the test suite once in each Vitest environment the library supports: Node and `edge-runtime`. These are test projects in `vitest.config.ts`, which is the one place to add or change environments; run a single one with `--project <name>`. Benchmarks run in the Node projects only. To run in several Node versions, list their binaries in `VITEST_NODE_EXECUTABLES`, separated like `PATH` (for example `VITEST_NODE_EXECUTABLES="$(mise where node@22)/bin/node:$(mise where node@26)/bin/node"`): each becomes a project named after its version, such as `node@22.23.5`, whose workers run in that binary through `scripts/vitest-executable-pool.ts` and `scripts/vitest-executable-worker.js`, built on Vitest's documented custom pool API. Without it, there is one `node` project in the Node running Vitest. CI runs Node 22, 24, and 26 this way (`.github/actions/setup-node-versions`).
 5. `bench`: run the benchmarks with `vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose`. Don't drop the flag: Vite's module runner turns every imported binding into a getter call, which costs more than the field accessors being measured. Without the verbose reporter, no result tables are printed when output isn't a terminal.
 6. `jsr:sync` and `release`: see Fixups and Releases.
 
@@ -54,11 +54,17 @@ A struct is a DataView internally (`Struct` extends `DataView`, with `Struct.pro
 Releases are prepared locally and published from CI on tag push.
 
 1. Ensure `CHANGELOG.md` includes a matching `## X.Y.Z` section.
-2. Run `vp run release prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `vp run release dry-run <...>` if you only want the rehearsal.
+2. Run `npm run release -- prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `npm run release -- dry-run <...>` if you only want the rehearsal.
 3. Review `package.json`, `jsr.json`, and `package-lock.json` when present, then create the release commit and annotated tag `vX.Y.Z` manually.
 4. Push with `git push origin HEAD --follow-tags`.
 5. The tag-triggered publish workflow validates the tagged commit and publishes to npm and JSR.
 
 ## Tooling
 
-`package.json` `scripts` holds every command. `vite.config.ts` holds tool settings: staged hooks, pack configuration, and the Oxc format (`fmt`) and lint (`lint`) settings. Vite+ does not read `.oxfmtrc.json` or `.oxlintrc.json`, so don't add them back.
+`package.json` `scripts` holds every command. Each tool reads its own standard config file:
+
+1. `vitest.config.ts`: test projects (one per Node binary, plus `edge-runtime`).
+2. `.oxfmtrc.json`: oxfmt formatting.
+3. `.oxlintrc.json`: oxlint rules, plus its `options` (type-aware rules through `oxlint-tsgolint`, type checking, warnings as errors), so plain `oxlint` and editor integrations apply the same checks as `check:static`.
+4. `tsdown.config.ts`: the `dist/` build.
+5. `package.json` `lint-staged`: the pre-commit hook's commands.

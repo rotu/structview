@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "ignorePatterns": ["dist", "jsr.json", "node_modules"],
+  "semi": false,
+  "sortPackageJson": true,
+  "jsdoc": true,
+  "proseWrap": "never",
+  "overrides": [
+    {
+      "files": ["**/*.jsonc", "**/*.json"],
+      "options": {
+        "trailingComma": "none"
+      }
+    }
+  ]
+}

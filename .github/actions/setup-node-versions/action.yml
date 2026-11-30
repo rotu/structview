@@ -1,6 +1,6 @@
 name: Set up Node versions
 description: >-
-  Install every Node version the tests and benchmarks run in, and list their binaries in VITEST_NODE_EXECUTABLES (see vite.config.ts). Node 24 is installed last, so it runs Vitest.
+  Install every Node version the tests and benchmarks run in, and list their binaries in VITEST_NODE_EXECUTABLES (see vitest.config.ts). Node 24 is installed last, so it runs Vitest.
 runs:
   using: composite
   steps:

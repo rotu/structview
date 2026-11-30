@@ -62,12 +62,12 @@ async function rehearseRelease(version: string): Promise<void> {
 
   try {
     await run("git", ["worktree", "add", "--detach", worktreePath, "HEAD"], { cwd: repoRoot })
-    await run("vp", ["install", "--ignore-scripts"], { cwd: worktreePath })
+    await run("npm", ["ci", "--ignore-scripts"], { cwd: worktreePath })
     await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
       cwd: worktreePath,
     })
-    await run("vp", ["run", "jsr:sync"], { cwd: worktreePath })
-    await run("vp", ["run", "validate"], { cwd: worktreePath })
+    await run("npm", ["run", "jsr:sync"], { cwd: worktreePath })
+    await run("npm", ["run", "validate"], { cwd: worktreePath })
     await publishToNpm(version, {
       cwd: worktreePath,
       dryRun: true,
@@ -87,13 +87,13 @@ async function updateReleaseMetadata(version: string): Promise<void> {
   await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
     cwd: repoRoot,
   })
-  await run("vp", ["run", "jsr:sync"], { cwd: repoRoot })
+  await run("npm", ["run", "jsr:sync"], { cwd: repoRoot })
 }
 
 async function publishTaggedRelease(tagName: string | undefined): Promise<void> {
   const version = verifyTag(tagName)
 
-  await run("vp", ["run", "validate"], { cwd: repoRoot })
+  await run("npm", ["run", "validate"], { cwd: repoRoot })
   await publishToNpm(version, {
     cwd: repoRoot,
     dryRun: false,
