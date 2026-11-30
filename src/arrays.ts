@@ -11,7 +11,6 @@ import {
   structByteLength as importedStructByteLength,
   structByteOffset as importedStructByteOffset,
   structBytes as importedStructBytes,
-  structDataView as importedStructDataView,
 } from "./core.ts"
 import { defineInspect } from "./inspect.ts"
 import type { ScalarType, StructConstructor } from "./types.ts"
@@ -21,7 +20,6 @@ const structBuffer = importedStructBuffer
 const structByteLength = importedStructByteLength
 const structByteOffset = importedStructByteOffset
 const structBytes = importedStructBytes
-const structDataView = importedStructDataView
 
 /** A struct class: a constructor of `Struct` subclass instances, such as one from `defineStruct` */
 export type StructClass<Item extends object> = StructConstructor<Item> & {
@@ -392,29 +390,18 @@ function scalarArrayClass<T>(
       }))
     }
 
-    /**
-     * A DataView with methods, over this array's memory, for `decode` and `encode`: a scalar type
-     * you write yourself may call DataView methods on it, which a struct does not have.
-     */
-    readonly #dataView: DataView
-
-    constructor(arg: StructArguments) {
-      super(arg)
-      this.#dataView = structDataView(this)
-    }
-
     get length(): number {
-      return fixedLength ?? Math.floor(this.#dataView.byteLength / byteStride)
+      return fixedLength ?? Math.floor(structByteLength(this) / byteStride)
     }
 
     item(index: number): T {
       checkIndex(index, this.length)
-      return type.decode(this.#dataView, index * byteStride)
+      return type.decode(this as unknown as DataView, index * byteStride)
     }
 
     setItem(index: number, value: T): undefined {
       checkIndex(index, this.length)
-      type.encode(this.#dataView, index * byteStride, value)
+      type.encode(this as unknown as DataView, index * byteStride, value)
     }
 
     set(source: Iterable<T> & { readonly length: number }, offset = 0): undefined {
@@ -437,10 +424,9 @@ function scalarArrayClass<T>(
       const range = subarrayRange(begin, end, this.length, byteStride)
       unsized ??=
         fixedLength === undefined ? ScalarArray : scalarArrayClass(type, byteStride, undefined)
-      const dv = this.#dataView
       return new unsized({
-        buffer: dv.buffer,
-        byteOffset: dv.byteOffset + range.byteOffset,
+        buffer: structBuffer(this),
+        byteOffset: structByteOffset(this) + range.byteOffset,
         byteLength: range.byteLength,
       })
     }
@@ -451,14 +437,15 @@ function scalarArrayClass<T>(
      * `RangeError`.
      */
     [Symbol.iterator](): IterableIterator<T> {
-      // Read everything once, and avoid a generator: both are much cheaper per item than item(i)
-      const dv = this.#dataView
+      // Read the length once, and avoid a generator. Each step calls this.item(): the property
+      // lookup tells V8 this array's hidden class, so it can inline the helpers in decode. Called
+      // directly on an array it only has from the closure, they took up to twice as long.
       const length = this.length
       let index = 0
       return {
-        next(): IteratorResult<T> {
+        next: (): IteratorResult<T> => {
           if (index < length) {
-            const value = type.decode(dv, index * byteStride)
+            const value = this.item(index)
             index++
             return { value, done: false }
           }

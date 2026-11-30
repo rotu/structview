@@ -5,6 +5,7 @@ import {
   defineStruct,
   f32,
   f64,
+  fromDataView,
   i16,
   i32,
   i8,
@@ -290,25 +291,88 @@ test("scalar array rejects non-integer indices and offsets", () => {
 test("scalar arrays reject a scalar type with a bad BYTE_LENGTH", () => {
   const withByteLength = (BYTE_LENGTH: number): ScalarType<number> => ({
     BYTE_LENGTH,
-    decode: (dv, o) => dv.getUint8(o),
-    encode: (dv, o, v) => dv.setUint8(o, v),
+    decode: (view, o) => u8.decode(view, o),
+    encode: (view, o, v) => u8.encode(view, o, v),
   })
   expect(() => defineArray({ of: withByteLength(0) })).toThrow(RangeError)
   expect(() => defineArray({ of: withByteLength(1.5) })).toThrow(RangeError)
 })
 
-test("scalar array with a custom scalar type", () => {
-  // Big-endian 24-bit unsigned integers
-  const u24be: ScalarType<number> = {
+// Big-endian 24-bit unsigned integers, through DataView methods
+const u24be = fromDataView({
+  BYTE_LENGTH: 3,
+  decode: (dv, o) => (dv.getUint16(o) << 8) | dv.getUint8(o + 2),
+  encode: (dv, o, v: number) => {
+    dv.setUint16(o, v >>> 8)
+    dv.setUint8(o + 2, v & 0xff)
+  },
+})
+
+test("scalar array with a scalar type from fromDataView", () => {
+  const buffer = new ArrayBuffer(10)
+  const view = arrayOf(u24be, { buffer, byteOffset: 1 })
+  expect(view.length).toBe(3)
+
+  view.set([0x010203, 0xabcdef, 0xffffff])
+  expect([...view]).toEqual([0x010203, 0xabcdef, 0xffffff])
+  expect([...new Uint8Array(buffer)]).toEqual([0, 1, 2, 3, 0xab, 0xcd, 0xef, 0xff, 0xff, 0xff])
+  view.setItem(1, 0x123456)
+  expect(view.item(1)).toBe(0x123456)
+})
+
+test("a scalar type from fromDataView is also a field factory", () => {
+  expect(u24be.BYTE_LENGTH).toBe(3)
+  expect(Object.isFrozen(u24be)).toBe(true)
+  class Header extends defineStruct({ tag: u8(0), size: u24be(1) }) {}
+  const bytes = new Uint8Array(4)
+  const header = new Header(bytes)
+  header.size = 0x010203
+  expect([...bytes]).toEqual([0, 1, 2, 3])
+  expect(header.size).toBe(0x010203)
+
+  // decode and encode take a plain DataView too, and give it to your functions as it is
+  const dv = new DataView(new ArrayBuffer(4))
+  u24be.encode(dv, 1, 0xabcdef)
+  expect([dv.getUint8(1), u24be.decode(dv, 1)]).toEqual([0xab, 0xabcdef])
+})
+
+test("fromDataView checks a scalar type", () => {
+  const decode = (dv: DataView, o: number) => dv.getUint8(o)
+  const encode = (dv: DataView, o: number, v: number) => dv.setUint8(o, v)
+  expect(() => fromDataView({ BYTE_LENGTH: 0, decode, encode })).toThrow(RangeError)
+  expect(() => fromDataView({ BYTE_LENGTH: 2.5, decode, encode })).toThrow(RangeError)
+  // @ts-expect-error encode is required
+  expect(() => fromDataView({ BYTE_LENGTH: 1, decode })).toThrow(TypeError)
+})
+
+test("a plain scalar type is given the array itself", () => {
+  // Without fromDataView, decode and encode get the struct: it has a DataView's internal slots but
+  // none of its methods. Built-in scalar types work on it.
+  const seen: unknown[] = []
+  const plain: ScalarType<number> = {
+    BYTE_LENGTH: 1,
+    decode: (view, o) => (seen.push(view), u8.decode(view, o)),
+    encode: (view, o, v) => u8.encode(view, o, v),
+  }
+  const array = arrayOf(plain, { byteLength: 2 })
+  array.setItem(1, 7)
+  expect(array.item(1)).toBe(7)
+  expect(seen[0]).toBe(array)
+  expect("getUint8" in array).toBe(false)
+})
+
+test("scalar array with a hand-written scalar type", () => {
+  // Big-endian 24-bit unsigned integers, built from built-in scalar types
+  const handWritten: ScalarType<number> = {
     BYTE_LENGTH: 3,
-    decode: (dv, o) => (dv.getUint16(o) << 8) | dv.getUint8(o + 2),
-    encode: (dv, o, v) => {
-      dv.setUint16(o, v >>> 8)
-      dv.setUint8(o + 2, v & 0xff)
+    decode: (view, o) => (bigendian.u16be.decode(view, o) << 8) | u8.decode(view, o + 2),
+    encode: (view, o, v) => {
+      bigendian.u16be.encode(view, o, v >>> 8)
+      u8.encode(view, o + 2, v & 0xff)
     },
   }
   const buffer = new ArrayBuffer(10)
-  const view = arrayOf(u24be, { buffer, byteOffset: 1 })
+  const view = arrayOf(handWritten, { buffer, byteOffset: 1 })
   expect(view.length).toBe(3)
 
   view.set([0x010203, 0xabcdef, 0xffffff])
