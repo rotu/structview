@@ -41,8 +41,6 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 Pass `interleaved` (from `tests/bench-ratio.ts`) to every `bench.compare` call, and keep `expectWithinRatio` comparing medians (`latency.p50`). `interleaved` is `{ concurrency: "bench" }`, which makes tinybench run the benchmarks' iterations in turn. Without it, Vitest 5 runs each benchmark in one stretch, whatever its guide says, so a busy few seconds or a few garbage collections during one of them moved the ratio a lot. Vitest's own `toBeSlowerThan` compares means, which outliers move too.
 
-Benchmark runs (`vitest bench`) pass `--no-concurrent-recompilation` to Node (`benchExecArgv` in `vite.config.ts`), so V8 optimizes on the main thread rather than in the background. Without it, some benchmarks swung between two results from run to run, as V8 optimized at different moments. Tests run without it.
-
 CI runs the benchmarks on Node 22, 24, and 26. A limit can be one number, or `{ default, node22: … }` when one Node major version differs a lot; prefer one number.
 
 A struct is a DataView internally (`Struct` extends `DataView`, with `Struct.prototype` cut off from `DataView.prototype`), and field accessors call saved DataView methods on the struct itself. Don't go back to storing a separate DataView in each struct: reading it is a property load on `this`, and in Node 22 (V8 12.4) that load goes megamorphic once a field getter has seen more than four struct classes, which made field access several times slower. Also don't add fields to `Struct` itself: one private field made constructing a struct up to 60% slower.
