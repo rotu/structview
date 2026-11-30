@@ -44,6 +44,31 @@ export type StructConstructor<T extends object> = {
   }): T
 }
 
+/**
+ * A fixed-size value type: its size in bytes, and how to read and write one value.
+ *
+ * Values are read and written through a `DataView`, so they may start at any byte offset. A scalar
+ * type decides the size and encoding of the value, including its byte order. Every built-in field
+ * factory for a fixed-size value, such as `f32` or `bigendian.u32be`, is also a scalar type, so it
+ * can be the `of` of `defineArray`. You can write your own as a plain object.
+ *
+ * @template T The JavaScript type of a value
+ */
+export interface ScalarType<T> {
+  /** Size of one value, in bytes. Must be a positive integer. */
+  readonly BYTE_LENGTH: number
+  /** Read the value that starts at `byteOffset` */
+  decode(dataView: DataView, byteOffset: number): T
+  /** Write `value` starting at `byteOffset` */
+  encode(dataView: DataView, byteOffset: number, value: T): void
+}
+
+/**
+ * A field factory for a fixed-size value that is also a scalar type: `f32(4)` is a field at byte 4,
+ * and `f32` itself is the type, as in `defineArray({ of: f32 })`.
+ */
+export type ScalarField<T> = ((fieldOffset: number) => StructPropertyDescriptor<T>) & ScalarType<T>
+
 /** Type of a TypedArray subclass constructor */
 export type TypedArraySpecies<T> = {
   new (buffer: ArrayBufferLike, byteOffset?: number, length?: number): T

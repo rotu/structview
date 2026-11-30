@@ -1,15 +1,14 @@
 /**
- * @file Benchmarks for ArrayView. Each test compares ArrayView with hand-written DataView code
- *   doing the same work (DataView has the same unaligned and endianness capabilities), and fails if
- *   ArrayView is egregiously slower. The TypedArray version is included for reference only: it is
- *   expected to be faster and is not asserted against. The limits record where we are, not where we
- *   want to be: bring them down as performance improves.
+ * @file Benchmarks for arrays of scalars, such as `defineArray({ of: u32 })`. Each test compares
+ *   one with hand-written DataView code doing the same work (DataView has the same unaligned and
+ *   endianness capabilities), and fails if the array is egregiously slower. The TypedArray version
+ *   is included for reference only: it is expected to be faster and is not asserted against. The
+ *   limits record where we are, not where we want to be: bring them down as performance improves.
  */
 
 import { test } from "vitest"
 
-import { scalars } from "#src/scalars.ts"
-import { ArrayView } from "#src/views.ts"
+import { defineArray, f32, f64, u32 } from "#src/mod.ts"
 
 import { expectWithinRatio } from "./bench-ratio.ts"
 
@@ -23,7 +22,7 @@ let sink = 0
 
 test("get_at", async ({ bench }) => {
   const typed = new Uint32Array(buffer, 0, LENGTH)
-  const view = new ArrayView(scalars.u32, { buffer, byteLength: LENGTH * 4 })
+  const view = new (defineArray({ of: u32 }))({ buffer, byteLength: LENGTH * 4 })
   const results = await bench.compare(
     bench("Uint32Array[i] (reference)", () => {
       let sum = 0
@@ -35,18 +34,18 @@ test("get_at", async ({ bench }) => {
       for (let i = 0; i < LENGTH; i++) sum += dataView.getUint32(i * 4, true)
       sink += sum
     }),
-    bench("ArrayView getAt", () => {
+    bench("array item", () => {
       let sum = 0
-      for (let i = 0; i < LENGTH; i++) sum += view.getAt(i)
+      for (let i = 0; i < LENGTH; i++) sum += view.item(i)
       sink += sum
     }),
   )
-  expectWithinRatio(results, "ArrayView getAt", "DataView getUint32", 15)
+  expectWithinRatio(results, "array item", "DataView getUint32", 15)
 })
 
 test("set_at", async ({ bench }) => {
   const typed = new Float32Array(buffer, 0, LENGTH)
-  const view = new ArrayView(scalars.f32, { buffer, byteLength: LENGTH * 4 })
+  const view = new (defineArray({ of: f32 }))({ buffer, byteLength: LENGTH * 4 })
   const results = await bench.compare(
     bench("Float32Array[i] = v (reference)", () => {
       for (let i = 0; i < LENGTH; i++) typed[i] = values[i]
@@ -54,16 +53,16 @@ test("set_at", async ({ bench }) => {
     bench("DataView setFloat32", () => {
       for (let i = 0; i < LENGTH; i++) dataView.setFloat32(i * 4, values[i], true)
     }),
-    bench("ArrayView setAt", () => {
-      for (let i = 0; i < LENGTH; i++) view.setAt(i, values[i])
+    bench("array setItem", () => {
+      for (let i = 0; i < LENGTH; i++) view.setItem(i, values[i])
     }),
   )
-  expectWithinRatio(results, "ArrayView setAt", "DataView setFloat32", 20)
+  expectWithinRatio(results, "array setItem", "DataView setFloat32", 20)
 })
 
 test("set_from_array", async ({ bench }) => {
   const typed = new Float64Array(buffer, 0, LENGTH)
-  const view = new ArrayView(scalars.f64, { buffer, byteLength: LENGTH * 8 })
+  const view = new (defineArray({ of: f64 }))({ buffer, byteLength: LENGTH * 8 })
   const results = await bench.compare(
     bench("Float64Array set (reference)", () => {
       typed.set(values)
@@ -71,16 +70,16 @@ test("set_from_array", async ({ bench }) => {
     bench("DataView setFloat64 loop", () => {
       for (let i = 0; i < LENGTH; i++) dataView.setFloat64(i * 8, values[i], true)
     }),
-    bench("ArrayView set", () => {
+    bench("array set", () => {
       view.set(values)
     }),
   )
-  expectWithinRatio(results, "ArrayView set", "DataView setFloat64 loop", 40)
+  expectWithinRatio(results, "array set", "DataView setFloat64 loop", 40)
 })
 
 test("iterate", async ({ bench }) => {
   const typed = new Float64Array(buffer, 0, LENGTH)
-  const view = new ArrayView(scalars.f64, { buffer, byteLength: LENGTH * 8 })
+  const view = new (defineArray({ of: f64 }))({ buffer, byteLength: LENGTH * 8 })
   const results = await bench.compare(
     bench("Float64Array for..of (reference)", () => {
       let sum = 0
@@ -92,11 +91,11 @@ test("iterate", async ({ bench }) => {
       for (let i = 0; i < LENGTH; i++) sum += dataView.getFloat64(i * 8, true)
       sink += sum
     }),
-    bench("ArrayView for..of", () => {
+    bench("array for..of", () => {
       let sum = 0
       for (const value of view) sum += value
       sink += sum
     }),
   )
-  expectWithinRatio(results, "ArrayView for..of", "DataView getFloat64 loop", 22)
+  expectWithinRatio(results, "array for..of", "DataView getFloat64 loop", 22)
 })

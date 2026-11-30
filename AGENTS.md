@@ -37,7 +37,7 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 ## Benchmarks
 
-`tests/struct.bench.ts` and `tests/views.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
+`tests/struct.bench.ts` and `tests/arrays.bench.ts` compare the library with hand-written DataView code doing the same work, and fail if the library takes more than a set multiple as long (`expectWithinRatio` in `tests/bench-ratio.ts`, which also prints the current ratio). The limits are deliberately loose and record where performance is now: lower one when the printed ratio has come down.
 
 CI runs the benchmarks on Node 22, 24, and 26. A limit can be one number, or `{ default, node22: … }` when one Node major version differs a lot; prefer one number.
 

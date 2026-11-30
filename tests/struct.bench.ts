@@ -49,7 +49,7 @@ const particleDataViews = Array.from(
   { length: PARTICLE_COUNT },
   (_, i) => new DataView(particleBuffer, i * PARTICLE_BYTE_LENGTH, PARTICLE_BYTE_LENGTH),
 )
-const ParticleArray = defineArray({ struct: Particle, byteStride: PARTICLE_BYTE_LENGTH })
+const ParticleArray = defineArray({ of: Particle, byteStride: PARTICLE_BYTE_LENGTH })
 const particleArray = new ParticleArray({
   buffer: particleBuffer,
   byteOffset: 0,
@@ -109,7 +109,7 @@ const textEncoder = new TextEncoder()
     for (let n = 0; n < 64; n++) {
       others.push(new Other({ byteLength: offset }) as unknown as Record<string, unknown>)
     }
-    const OtherArray = defineArray({ struct: Other, byteStride: offset })
+    const OtherArray = defineArray({ of: Other, byteStride: offset })
     const byteLength = offset * 64
     const otherArray = new OtherArray({
       buffer: new ArrayBuffer(byteLength),

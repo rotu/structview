@@ -162,7 +162,7 @@ test("structs have no string-keyed properties but their fields", () => {
     }
   }
   expect(inheritedStringKeys(T.alloc())).toEqual(["name", "norm", "x", "y"])
-  const SArray = defineArray({ struct: S, byteStride: 8 })
+  const SArray = defineArray({ of: S, byteStride: 8 })
   expect(
     inheritedStringKeys(
       new SArray({ buffer: new ArrayBuffer(16), byteOffset: 0, byteLength: 16 }).item(0),
@@ -327,7 +327,7 @@ test("bad property descriptor", () => {
 test("arrayRelative", () => {
   const bytes = new Uint8Array(Array(255).keys())
   const El = defineStruct({ x: u8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3, length: 3 })
+  const ElArray = defineArray({ of: El, byteStride: 3, length: 3 })
   const Cls = defineStruct({ els: substruct(ElArray, 5) })
   const instance = new Cls(bytes)
   expect(instance.els.item(0).x).toBe(7)
@@ -337,7 +337,7 @@ test("arrayRelative", () => {
 
 test("structArray", () => {
   const El = defineStruct({ x: u8(0), y: u8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3, length: 2 })
+  const ElArray = defineArray({ of: El, byteStride: 3, length: 2 })
   const buf = new Uint8Array(6)
   for (let i = 0; i < buf.length; ++i) {
     buf[i] = i
@@ -360,7 +360,7 @@ test("structArray", () => {
 
 test("structArray iterator", () => {
   const El = defineStruct({ x: u8(0) })
-  const ElArray = defineArray({ struct: El, byteStride: 2 })
+  const ElArray = defineArray({ of: El, byteStride: 2 })
   const buffer = new ArrayBuffer(6, { maxByteLength: 12 })
   new Uint8Array(buffer).set([10, 0, 20, 0, 30, 0])
   // Without a byteLength, the array tracks the buffer's length. defineArray's type requires one.
@@ -387,7 +387,7 @@ test("structArray iterator", () => {
 
 test("dynamicLength", () => {
   const El = defineStruct({ x: i8(0), y: i8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3 })
+  const ElArray = defineArray({ of: El, byteStride: 3 })
   const buf1 = new Uint8Array(9)
   const ar1 = new ElArray(buf1)
   const buf2 = new Uint8Array(21)
@@ -406,7 +406,7 @@ test("dynamicLength", () => {
 test("can copy", () => {
   const bytes = new Uint8Array(48)
   const Entree = defineStruct({ price: f32(0), name: string(4, 12) })
-  const Menu = defineArray({ struct: Entree, byteStride: 16, length: 3 })
+  const Menu = defineArray({ of: Entree, byteStride: 16, length: 3 })
 
   const myMenu = new Menu(bytes)
   Object.assign(myMenu.item(0), { name: "garden salad", price: 4 })

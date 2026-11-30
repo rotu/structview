@@ -1,8 +1,16 @@
 import { inspect } from "node:util"
 
-import { defineArray, defineStruct, f32, string, Struct, substruct, u32, u8 } from "#src/mod.ts"
-import { scalars } from "#src/scalars.ts"
-import { ArrayView } from "#src/views.ts"
+import {
+  defineArray,
+  defineStruct,
+  f32,
+  string,
+  Struct,
+  substruct,
+  u16,
+  u32,
+  u8,
+} from "#src/mod.ts"
 import { expect, test } from "vitest"
 
 const S = defineStruct({ x: f32(0), y: u8(4), name: string(5, 3) })
@@ -47,8 +55,8 @@ test("inspect nests structs and respects depth", () => {
   expect(inspect({ o }, { depth: 0 })).toBe("{ o: [Outer [Struct]] }")
 })
 
-test("inspect shows struct arrays and ArrayViews as lists", () => {
-  const Points = defineArray({ struct: Point, byteStride: 8 })
+test("inspect shows arrays of structs and of scalars as lists", () => {
+  const Points = defineArray({ of: Point, byteStride: 8 })
   const points = new Points({ buffer: new ArrayBuffer(16), byteOffset: 0, byteLength: 16 })
   points.item(1).x = 4
   expect(inspect(points, { breakLength: Infinity })).toBe(
@@ -56,18 +64,21 @@ test("inspect shows struct arrays and ArrayViews as lists", () => {
       "Point [Struct] { x: 4, y: 0, name: '', norm: 4 } ]",
   )
 
-  const view = new ArrayView(scalars.u16, { byteLength: 6 })
-  view.set([1, 2, 3])
-  expect(inspect(view)).toBe("ArrayView(3) [ 1, 2, 3 ]")
-  expect(inspect(view, { maxArrayLength: 1 })).toBe("ArrayView(3) [ 1, ... 2 more items ]")
-  expect(inspect(new ArrayView(scalars.u8, { byteLength: 0 }))).toBe("ArrayView(0) []")
+  class Words extends defineArray({ of: u16 }) {}
+  const words = new Words({ byteLength: 6 })
+  words.set([1, 2, 3])
+  expect(inspect(words)).toBe("Words(3) [Struct] [ 1, 2, 3 ]")
+  expect(inspect(words, { maxArrayLength: 1 })).toBe("Words(3) [Struct] [ 1, ... 2 more items ]")
+  expect(inspect(new (defineArray({ of: u8 }))({ byteLength: 0 }))).toBe(
+    "ScalarArray(0) [Struct] []",
+  )
 })
 
 test("inspect reads only the list items it shows", () => {
-  const view = new ArrayView(scalars.u8, { byteLength: 1000 })
+  const view = new (defineArray({ of: u8 }))({ byteLength: 1000 })
   let reads = 0
-  const getAt = view.getAt.bind(view)
-  view.getAt = (i: number) => (reads++, getAt(i))
+  const item = view.item.bind(view)
+  view.item = (i: number) => (reads++, item(i))
   inspect(view, { maxArrayLength: 3 })
   expect(reads).toBe(3)
 })

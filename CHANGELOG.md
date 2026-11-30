@@ -12,6 +12,15 @@
 - Iterating a `defineArray` array is about 10% faster. It reads the array's length once, when iteration starts, so items added by growing a resizable buffer during iteration are no longer visited.
 - `util.inspect()` and `console.log()` show a struct's fields, as `Point [Struct] { x: 1.5, y: 2 }`, and show struct arrays and `ArrayView`s as lists of their items. Before, Node showed every struct's `buffer`, `byteOffset`, and `byteLength` as `undefined`, and no fields.
 - `Struct.prototype[Symbol.toStringTag]` is now a data property with the value `"Struct"`, like `DataView.prototype[Symbol.toStringTag]`. It was a getter returning `Struct.name`, which changes when a bundler renames classes.
+- `defineArray` holds structs or scalar values, and its items behave like struct fields of the same type. `defineArray({ of: Particle })` gives live views of its items, as before. `defineArray({ of: f32 })`, or any other fixed-size field type, gives values: read them with `item(i)` and write them with `setItem(i, value)`. They may start at any byte offset, in either byte order, and include 64-bit integers (as bigints) and booleans.
+- Every fixed-size field factory, `u8` to `f64` and `bool` and the big-endian `u16be` to `f64be`, is also a scalar type: it has `BYTE_LENGTH`, `decode(dataView, byteOffset)`, and `encode(dataView, byteOffset, value)`. Write your own scalar type as an object with the same three members (`ScalarType<T>`).
+- `defineArray`'s `byteStride` defaults to the `BYTE_LENGTH` of `of`, so declare `static BYTE_LENGTH` on a struct class to leave it out. `defineStruct` never works out `BYTE_LENGTH` from the fields.
+- An array class with a fixed `length` has `BYTE_LENGTH` equal to `length * byteStride`, so `alloc()` needs no arguments, and the class can be the `of` of another array.
+- Every array has `set(source, offset)` and `subarray(begin, end)`, like a TypedArray's. A struct array's `set` copies from an array of the same struct class and `byteStride`. A subarray has no fixed length.
+- `substruct(ctor, offset)` without a length uses the inner class's static `BYTE_LENGTH`, if it has one. Before, it used the rest of the outer struct.
+- BREAKING: `defineArray({ struct, byteStride })` is now `defineArray({ of, byteStride })`.
+- BREAKING: An array's `item(i)` throws a `RangeError` unless `i` is an integer from 0 up to (not including) its `length`. Before, `item(-1)` read the bytes before the array without complaint.
+- BREAKING: An array without a fixed `length` holds as many whole items as fit in its bytes. Before, its `length` could be fractional, such as 2.5.
 
 ## 0.16.2 — 2026-04-05
 

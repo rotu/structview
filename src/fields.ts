@@ -1,4 +1,8 @@
-/** @file Factories for property descriptors representing fields in a binary struct */
+/**
+ * @file Factories for property descriptors representing fields in a binary struct. Each factory for
+ *   a fixed-size value (`u8` to `f64be`, and `bool`) is also a `ScalarType`, so it can be the item
+ *   type of an array: `defineArray({ of: f32 })`.
+ */
 
 import {
   structBytes as importedStructBytes,
@@ -6,6 +10,8 @@ import {
 } from "./core.ts"
 import type {
   ReadOnlyAccessorDescriptor,
+  ScalarField,
+  ScalarType,
   StructConstructor,
   StructPropertyDescriptor,
   TypedArraySpecies,
@@ -26,94 +32,164 @@ const structBytes = importedStructBytes
 const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
 
+/**
+ * Make `field` a scalar type too, by giving it `BYTE_LENGTH`, `decode`, and `encode`, then freeze
+ * it. Fields keep their own getters and setters, so field access does not go through `decode` and
+ * `encode`: those are for arrays.
+ */
+function scalarField<T>(
+  field: (fieldOffset: number) => StructPropertyDescriptor<T>,
+  byteLength: number,
+  decode: ScalarType<T>["decode"],
+  encode: ScalarType<T>["encode"],
+): ScalarField<T> {
+  return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
+}
+
 /** Field for a 8-bit unsigned integer */
-export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getUint8(this, fieldOffset)
-    },
-    set(value) {
-      DataViewFns.setUint8(this, fieldOffset, value)
-    },
-  }
-}
+export const u8: ScalarField<number> = scalarField<number>(
+  function u8(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getUint8(this, fieldOffset)
+      },
+      set(value) {
+        DataViewFns.setUint8(this, fieldOffset, value)
+      },
+    }
+  },
+  1,
+  (dv, o) => DataViewFns.getUint8(dv, o),
+  (dv, o, v) => {
+    DataViewFns.setUint8(dv, o, v)
+  },
+)
 /** Field for a little-endian 16-bit unsigned integer */
-export function u16(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getUint16(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setUint16(this, fieldOffset, value, true)
-    },
-  }
-}
+export const u16: ScalarField<number> = scalarField<number>(
+  function u16(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getUint16(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setUint16(this, fieldOffset, value, true)
+      },
+    }
+  },
+  2,
+  (dv, o) => DataViewFns.getUint16(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setUint16(dv, o, v, true)
+  },
+)
 /** Field for a little-endian 32-bit unsigned integer */
-export function u32(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getUint32(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setUint32(this, fieldOffset, value, true)
-    },
-  }
-}
+export const u32: ScalarField<number> = scalarField<number>(
+  function u32(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getUint32(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setUint32(this, fieldOffset, value, true)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getUint32(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setUint32(dv, o, v, true)
+  },
+)
 /** Field for a little-endian 64-bit unsigned integer */
-export function u64(fieldOffset: number): StructPropertyDescriptor<bigint> {
-  return {
-    get() {
-      return DataViewFns.getBigUint64(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setBigUint64(this, fieldOffset, value, true)
-    },
-  }
-}
+export const u64: ScalarField<bigint> = scalarField<bigint>(
+  function u64(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getBigUint64(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setBigUint64(this, fieldOffset, value, true)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getBigUint64(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setBigUint64(dv, o, v, true)
+  },
+)
 /** Field for a little-endian 8-bit signed integer */
-export function i8(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getInt8(this, fieldOffset)
-    },
-    set(value) {
-      DataViewFns.setInt8(this, fieldOffset, value)
-    },
-  }
-}
+export const i8: ScalarField<number> = scalarField<number>(
+  function i8(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getInt8(this, fieldOffset)
+      },
+      set(value) {
+        DataViewFns.setInt8(this, fieldOffset, value)
+      },
+    }
+  },
+  1,
+  (dv, o) => DataViewFns.getInt8(dv, o),
+  (dv, o, v) => {
+    DataViewFns.setInt8(dv, o, v)
+  },
+)
 /** Field for a little-endian 16-bit signed integer */
-export function i16(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getInt16(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setInt16(this, fieldOffset, value, true)
-    },
-  }
-}
+export const i16: ScalarField<number> = scalarField<number>(
+  function i16(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getInt16(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setInt16(this, fieldOffset, value, true)
+      },
+    }
+  },
+  2,
+  (dv, o) => DataViewFns.getInt16(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setInt16(dv, o, v, true)
+  },
+)
 /** Field for a little-endian 32-bit signed integer */
-export function i32(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getInt32(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setInt32(this, fieldOffset, value, true)
-    },
-  }
-}
+export const i32: ScalarField<number> = scalarField<number>(
+  function i32(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getInt32(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setInt32(this, fieldOffset, value, true)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getInt32(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setInt32(dv, o, v, true)
+  },
+)
 /** Field for a little-endian 64-bit signed integer */
-export function i64(fieldOffset: number): StructPropertyDescriptor<bigint> {
-  return {
-    get() {
-      return DataViewFns.getBigInt64(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setBigInt64(this, fieldOffset, value, true)
-    },
-  }
-}
+export const i64: ScalarField<bigint> = scalarField<bigint>(
+  function i64(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getBigInt64(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setBigInt64(this, fieldOffset, value, true)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getBigInt64(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setBigInt64(dv, o, v, true)
+  },
+)
 
 /** Field for a little-endian unsigned integer of arbitrary byte length */
 export function biguintle(
@@ -162,40 +238,61 @@ export function bigintle(
 }
 
 /** Field for a little-endian 16-bit binary float (float16_t) */
-export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return getFloat16(this, fieldOffset, true)
-    },
-    set(value) {
-      setFloat16(this, fieldOffset, value, true)
-    },
-  }
-}
+export const f16: ScalarField<number> = scalarField<number>(
+  function f16(fieldOffset) {
+    return {
+      get() {
+        return getFloat16(this, fieldOffset, true)
+      },
+      set(value) {
+        setFloat16(this, fieldOffset, value, true)
+      },
+    }
+  },
+  2,
+  (dv, o) => getFloat16(dv, o, true),
+  (dv, o, v) => {
+    setFloat16(dv, o, v, true)
+  },
+)
 
 /** Field for a little-endian 32-bit binary float (float32_t) */
-export function f32(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getFloat32(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setFloat32(this, fieldOffset, value, true)
-    },
-  }
-}
+export const f32: ScalarField<number> = scalarField<number>(
+  function f32(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getFloat32(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setFloat32(this, fieldOffset, value, true)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getFloat32(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setFloat32(dv, o, v, true)
+  },
+)
 
 /** Field for a little-endian 64-bit binary float (float64_t) */
-export function f64(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getFloat64(this, fieldOffset, true)
-    },
-    set(value) {
-      DataViewFns.setFloat64(this, fieldOffset, value, true)
-    },
-  }
-}
+export const f64: ScalarField<number> = scalarField<number>(
+  function f64(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getFloat64(this, fieldOffset, true)
+      },
+      set(value) {
+        DataViewFns.setFloat64(this, fieldOffset, value, true)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getFloat64(dv, o, true),
+  (dv, o, v) => {
+    DataViewFns.setFloat64(dv, o, v, true)
+  },
+)
 
 /**
  * Field for a UTF-8 string. When `byteLength` is provided, covers exactly that many bytes starting
@@ -244,16 +341,23 @@ export function bytes(
 }
 
 /** Field for a boolean stored in a byte (0 = false, nonzero = true) True will be stored as 1 */
-export function bool(fieldOffset: number): StructPropertyDescriptor<boolean> {
-  return {
-    get() {
-      return Boolean(DataViewFns.getUint8(this, fieldOffset))
-    },
-    set(value) {
-      DataViewFns.setUint8(this, fieldOffset, value ? 1 : 0)
-    },
-  }
-}
+export const bool: ScalarField<boolean> = scalarField<boolean>(
+  function bool(fieldOffset) {
+    return {
+      get() {
+        return Boolean(DataViewFns.getUint8(this, fieldOffset))
+      },
+      set(value) {
+        DataViewFns.setUint8(this, fieldOffset, value ? 1 : 0)
+      },
+    }
+  },
+  1,
+  (dv, o) => Boolean(DataViewFns.getUint8(dv, o)),
+  (dv, o, v) => {
+    DataViewFns.setUint8(dv, o, v ? 1 : 0)
+  },
+)
 
 /**
  * Define a descriptor based on a dataview of the struct
@@ -300,7 +404,8 @@ export function fromDataView<T>(
  *
  * @param ctor Constructor for the inner struct
  * @param byteOffset Where the inner struct starts relative to the outer struct
- * @param bytelength The length in bytes of the inner struct
+ * @param bytelength The length in bytes of the inner struct. Defaults to the inner struct class's
+ *   static `BYTE_LENGTH` if it has one, else to the rest of the outer struct.
  * @returns Property descriptor for a struct
  */
 export function substruct<T extends object>(
@@ -310,7 +415,10 @@ export function substruct<T extends object>(
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
   return fromDataView((dv) => {
     const offset2 = dv.byteOffset + (byteOffset ?? 0)
-    const bytelength2 = bytelength ?? dv.byteLength - (byteOffset ?? 0)
+    const bytelength2 =
+      bytelength ??
+      (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined) ??
+      dv.byteLength - (byteOffset ?? 0)
     return Reflect.construct(ctor, [
       { buffer: dv.buffer, byteOffset: offset2, byteLength: bytelength2 },
     ])
@@ -355,104 +463,167 @@ export function typedArray<T>(
 }
 
 /** Field for a big-endian 16-bit unsigned integer */
-export function u16be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getUint16(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setUint16(this, fieldOffset, value, false)
-    },
-  }
-}
+export const u16be: ScalarField<number> = scalarField<number>(
+  function u16be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getUint16(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setUint16(this, fieldOffset, value, false)
+      },
+    }
+  },
+  2,
+  (dv, o) => DataViewFns.getUint16(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setUint16(dv, o, v, false)
+  },
+)
 /** Field for a big-endian 32-bit unsigned integer */
-export function u32be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getUint32(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setUint32(this, fieldOffset, value, false)
-    },
-  }
-}
+export const u32be: ScalarField<number> = scalarField<number>(
+  function u32be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getUint32(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setUint32(this, fieldOffset, value, false)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getUint32(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setUint32(dv, o, v, false)
+  },
+)
 /** Field for a big-endian 64-bit unsigned integer */
-export function u64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
-  return {
-    get() {
-      return DataViewFns.getBigUint64(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setBigUint64(this, fieldOffset, value, false)
-    },
-  }
-}
+export const u64be: ScalarField<bigint> = scalarField<bigint>(
+  function u64be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getBigUint64(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setBigUint64(this, fieldOffset, value, false)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getBigUint64(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setBigUint64(dv, o, v, false)
+  },
+)
 /** Field for a big-endian 16-bit signed integer */
-export function i16be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getInt16(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setInt16(this, fieldOffset, value, false)
-    },
-  }
-}
+export const i16be: ScalarField<number> = scalarField<number>(
+  function i16be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getInt16(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setInt16(this, fieldOffset, value, false)
+      },
+    }
+  },
+  2,
+  (dv, o) => DataViewFns.getInt16(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setInt16(dv, o, v, false)
+  },
+)
 /** Field for a big-endian 32-bit signed integer */
-export function i32be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getInt32(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setInt32(this, fieldOffset, value, false)
-    },
-  }
-}
+export const i32be: ScalarField<number> = scalarField<number>(
+  function i32be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getInt32(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setInt32(this, fieldOffset, value, false)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getInt32(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setInt32(dv, o, v, false)
+  },
+)
 /** Field for a big-endian 64-bit signed integer */
-export function i64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
-  return {
-    get() {
-      return DataViewFns.getBigInt64(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setBigInt64(this, fieldOffset, value, false)
-    },
-  }
-}
+export const i64be: ScalarField<bigint> = scalarField<bigint>(
+  function i64be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getBigInt64(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setBigInt64(this, fieldOffset, value, false)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getBigInt64(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setBigInt64(dv, o, v, false)
+  },
+)
 
 /** Field for a big-endian 16-bit binary float (float16_t) */
-export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return getFloat16(this, fieldOffset, false)
-    },
-    set(value) {
-      setFloat16(this, fieldOffset, value, false)
-    },
-  }
-}
+export const f16be: ScalarField<number> = scalarField<number>(
+  function f16be(fieldOffset) {
+    return {
+      get() {
+        return getFloat16(this, fieldOffset, false)
+      },
+      set(value) {
+        setFloat16(this, fieldOffset, value, false)
+      },
+    }
+  },
+  2,
+  (dv, o) => getFloat16(dv, o, false),
+  (dv, o, v) => {
+    setFloat16(dv, o, v, false)
+  },
+)
 
 /** Field for a big-endian 32-bit binary float (float32_t) */
-export function f32be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getFloat32(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setFloat32(this, fieldOffset, value, false)
-    },
-  }
-}
+export const f32be: ScalarField<number> = scalarField<number>(
+  function f32be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getFloat32(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setFloat32(this, fieldOffset, value, false)
+      },
+    }
+  },
+  4,
+  (dv, o) => DataViewFns.getFloat32(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setFloat32(dv, o, v, false)
+  },
+)
 
 /** Field for a big-endian 64-bit binary float (float64_t) */
-export function f64be(fieldOffset: number): StructPropertyDescriptor<number> {
-  return {
-    get() {
-      return DataViewFns.getFloat64(this, fieldOffset, false)
-    },
-    set(value) {
-      DataViewFns.setFloat64(this, fieldOffset, value, false)
-    },
-  }
-}
+export const f64be: ScalarField<number> = scalarField<number>(
+  function f64be(fieldOffset) {
+    return {
+      get() {
+        return DataViewFns.getFloat64(this, fieldOffset, false)
+      },
+      set(value) {
+        DataViewFns.setFloat64(this, fieldOffset, value, false)
+      },
+    }
+  },
+  8,
+  (dv, o) => DataViewFns.getFloat64(dv, o, false),
+  (dv, o, v) => {
+    DataViewFns.setFloat64(dv, o, v, false)
+  },
+)

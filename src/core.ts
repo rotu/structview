@@ -1,12 +1,6 @@
 /** @file Tools for declaring a binary struct as a class with properties */
 
-import type {
-  AnyStruct,
-  Constructor,
-  MixinFromProps,
-  StructConstructor,
-  SubclassWithProperties,
-} from "./types.ts"
+import type { AnyStruct, Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
 import { DataViewGetters as importedDataViewGetters } from "./dataview-fns.ts"
 import { defineInspect, fieldValues } from "./inspect.ts"
 
@@ -97,6 +91,16 @@ export class Struct extends DataViewInternals {
 
   /** `"Struct"`, for `Object.prototype.toString`. Defined in the static block above. */
   declare readonly [Symbol.toStringTag]: string
+
+  /**
+   * Size in bytes of a struct of this class, if it has a fixed size. A subclass declares it, as in
+   * `static BYTE_LENGTH = 16`: `defineStruct` does not work it out from the fields. `alloc` uses it
+   * as the default size, `defineArray` as the default `byteStride`, and `substruct` as the default
+   * length of the field.
+   */
+  declare static readonly BYTE_LENGTH?: number
+  /** Default `maxByteLength` for `alloc`, if a subclass declares one */
+  declare static readonly MAX_BYTE_LENGTH?: number
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -212,103 +216,4 @@ export function defineStruct<const Props extends PropertyDescriptorMap>(
   const newDescriptors = Object.fromEntries(newDescriptorEntries) as Props
 
   return subclassWithProperties(Struct, newDescriptors)
-}
-
-/**
- * Create a new struct subclass for an array of structs
- *
- * @param arrayOptions
- * @returns A new class, inheriting from `Struct` whose elements are statically typed structs
- */
-export function defineArray<Item extends object>(arrayOptions: {
-  /** Constructor for an object view of each item */
-  readonly struct: StructConstructor<Item>
-  /** Number of bytes between the start of consecutive items */
-  readonly byteStride: number
-  /**
-   * Total number of items in the array (not bytes). If omitted, the array length will depend on the
-   * size of its underlying buffer
-   */
-  readonly length?: number
-}): StructConstructor<{ readonly length: number; item(i: number): Item } & Iterable<Item>> {
-  const { struct, byteStride, length } = arrayOptions
-
-  /** Class representing an array of structs. */
-  class StructArray extends Struct {
-    static {
-      defineInspect(this.prototype, (self) => ({
-        kind: "items",
-        length: self.length,
-        item: (i) => self.item(i),
-      }))
-    }
-
-    #struct = struct
-    #length = length
-    #byteStride = byteStride
-
-    /** Number of items in the array */
-    get length() {
-      if (typeof this.#length === "number") {
-        return this.#length
-      }
-      return structByteLength(this) / this.#byteStride
-    }
-
-    /**
-     * A view of the item at the given index
-     *
-     * @remarks
-     *   Items are gettable but not settable. It is assumed that you will mutate the struct in
-     *   place.
-     * @param index
-     * @returns A new struct instance viewing the item at the given index
-     */
-    item(index: number): Item {
-      const ctor = this.#struct
-      const byteStride = this.#byteStride
-      return new ctor({
-        buffer: structBuffer(this),
-        byteOffset: structByteOffset(this) + byteStride * index,
-        byteLength: byteStride,
-      })
-    }
-
-    /** @deprecated use item() instead */
-    element(index: number) {
-      return this.item(index)
-    }
-    /**
-     * Iterate over the items in the array. The length is read when iteration starts, so items added
-     * by growing a resizable buffer during iteration are not visited.
-     */
-    [Symbol.iterator](): IterableIterator<Item> {
-      // Read everything once, and avoid a generator: both are much cheaper per item than item(i).
-      // Most of what is left is the DataView constructor that every struct goes through.
-      const ctor = this.#struct
-      const byteStride = this.#byteStride
-      const buffer = structBuffer(this)
-      const byteOffset = structByteOffset(this)
-      const length = this.length
-      let index = 0
-      return {
-        next(): IteratorResult<Item> {
-          if (index < length) {
-            const value = new ctor({
-              buffer,
-              byteOffset: byteOffset + byteStride * index,
-              byteLength: byteStride,
-            })
-            index++
-            return { value, done: false }
-          }
-          return { value: undefined, done: true }
-        },
-        [Symbol.iterator]() {
-          return this
-        },
-      }
-    }
-  }
-  return StructArray
 }

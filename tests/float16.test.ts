@@ -98,7 +98,7 @@ test.skipIf(!native)("encodeFloat16 matches setFloat16 at and around every midpo
   }
 })
 
-test("f16 fields and scalars.f16 work without native float16 methods", async () => {
+test("f16 fields and f16 arrays work without native float16 methods", async () => {
   const descriptors = {
     get: Object.getOwnPropertyDescriptor(DataView.prototype, "getFloat16"),
     set: Object.getOwnPropertyDescriptor(DataView.prototype, "setFloat16"),
@@ -106,8 +106,7 @@ test("f16 fields and scalars.f16 work without native float16 methods", async () 
   for (const name of ["getFloat16", "setFloat16"]) delete (DataView.prototype as any)[name]
   try {
     vi.resetModules()
-    const { defineStruct, f16, f16be } = await import("#src/mod.ts")
-    const { scalars } = await import("#src/scalars.ts")
+    const { defineArray, defineStruct, f16, f16be } = await import("#src/mod.ts")
     const S = defineStruct({ le: f16(0), be: f16be(2) })
     const bytes = new Uint8Array(4)
     const s = new S(bytes)
@@ -119,9 +118,13 @@ test("f16 fields and scalars.f16 work without native float16 methods", async () 
     expect(s.le).toBe(0.333251953125)
 
     const dv = new DataView(new ArrayBuffer(3))
-    scalars.f16.encode(dv, 1, 1.5)
-    expect([scalars.f16.decode(dv, 1), dv.getUint16(1, true)]).toEqual([1.5, 0x3e00])
-    expect(() => scalars.f16.encode(dv, 2, 1)).toThrow(RangeError)
+    f16.encode(dv, 1, 1.5)
+    expect([f16.decode(dv, 1), dv.getUint16(1, true)]).toEqual([1.5, 0x3e00])
+    expect(() => f16.encode(dv, 2, 1)).toThrow(RangeError)
+
+    const halves = new (defineArray({ of: f16be }))({ buffer: dv.buffer, byteOffset: 1 })
+    halves.setItem(0, -2)
+    expect([halves.item(0), dv.getUint16(1)]).toEqual([-2, 0xc000])
   } finally {
     if (descriptors.get) Object.defineProperty(DataView.prototype, "getFloat16", descriptors.get)
     if (descriptors.set) Object.defineProperty(DataView.prototype, "setFloat16", descriptors.set)
