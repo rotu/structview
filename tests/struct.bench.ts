@@ -10,7 +10,19 @@
 
 import { test } from "vitest"
 
-import { bool, defineArray, defineStruct, f32, f64, i32, string, u16, u32, u8 } from "#src/mod.ts"
+import {
+  bool,
+  defineArray,
+  defineStruct,
+  f32,
+  f64,
+  i32,
+  string,
+  substruct,
+  u16,
+  u32,
+  u8,
+} from "#src/mod.ts"
 
 import { expectWithinRatio, interleaved } from "./bench-ratio.ts"
 
@@ -81,6 +93,29 @@ const RECORD_COUNT = 256
 const recordBuffer = new ArrayBuffer(RECORD_COUNT * RECORD_BYTE_LENGTH)
 const textDecoder = new TextDecoder()
 const textEncoder = new TextEncoder()
+
+// ---- a mesh as binary STL stores it: nested structs at unaligned offsets ------------------------
+
+/** A point or direction: three f32 */
+class Vec3 extends defineStruct({ x: f32(0), y: f32(4), z: f32(8) }) {
+  static BYTE_LENGTH = 12
+}
+class Vertices extends defineArray({ of: Vec3, length: 3 }) {}
+/** A binary STL triangle: a normal, three vertices, and a u16 attribute; 50 bytes, so unaligned */
+class Triangle extends defineStruct({
+  normal: substruct(Vec3, 0),
+  vertices: substruct(Vertices, 12),
+  attribute: u16(48),
+}) {
+  static BYTE_LENGTH = 50
+}
+const TRIANGLE_COUNT = 1024
+const meshBuffer = new ArrayBuffer(TRIANGLE_COUNT * Triangle.BYTE_LENGTH)
+const meshDataView = new DataView(meshBuffer)
+for (let i = 0; i < TRIANGLE_COUNT * 12; i++) {
+  meshDataView.setFloat32((i % 12) * 4 + Math.floor(i / 12) * 50, (i % 97) * 0.5, true)
+}
+const mesh = new (defineArray({ of: Triangle }))({ buffer: meshBuffer })
 
 // ---- use many other struct types, as a larger program would ------------------------------------
 
@@ -311,4 +346,36 @@ test("iterate_struct_array", async ({ bench }) => {
   // for..of also wraps each step in a try/finally (to close the iterator on an early exit), which
   // adds about a quarter on top.
   expectWithinRatio(results, "defineArray for..of", "DataView", 250)
+})
+
+test("nested_access", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", () => {
+      const dv = meshDataView
+      let sum = 0
+      for (let o = 0; o < TRIANGLE_COUNT * 50; o += 50) {
+        sum += dv.getFloat32(o + 8, true) // normal.z
+        for (let v = o + 12; v < o + 48; v += 12) {
+          sum += dv.getFloat32(v, true) + dv.getFloat32(v + 4, true) + dv.getFloat32(v + 8, true)
+        }
+      }
+      sink += sum
+    }),
+    bench("nested structs", () => {
+      let sum = 0
+      for (const t of mesh) {
+        sum += t.normal.z
+        for (const v of t.vertices) {
+          sum += v.x + v.y + v.z
+        }
+      }
+      sink += sum
+    }),
+    interleaved,
+  )
+  // Slow for the same reason as iterate_struct_array, several times over: each triangle makes six
+  // structs (itself, its normal, its vertices array, and the three vertices). About 105-200x in
+  // Node 22-26; substruct used to make each inner struct through structDataView, a second DataView
+  // kept in a WeakMap, which took it to 175-320x.
+  expectWithinRatio(results, "nested structs", "DataView", 250)
 })

@@ -19,6 +19,7 @@
 - `defineArray`'s `byteStride` defaults to the `BYTE_LENGTH` of `of`, so declare `static BYTE_LENGTH` on a struct class to leave it out. `defineStruct` never works out `BYTE_LENGTH` from the fields.
 - An array class with a fixed `length` has `BYTE_LENGTH` equal to `length * byteStride`, so `alloc()` needs no arguments, and the class can be the `of` of another array.
 - Every array has `set(source, offset)` and `subarray(begin, end)`, like a TypedArray's. A struct array's `set` copies from an array of the same struct class and `byteStride`. A subarray has no fixed length.
+- Reading a `substruct` field is faster, so nested structs are about 1.6x as fast to walk (a binary STL mesh's triangles, with a normal and three vertices each). It used to make a second, cached DataView for every outer struct.
 - `substruct(ctor, offset)` without a length uses the inner class's static `BYTE_LENGTH`, if it has one. Before, it used the rest of the outer struct.
 - BREAKING: A `string` field keeps a UTF-8 byte order mark at its start, as U+FEFF, so its bytes round-trip exactly. Before, reading it dropped the mark.
 - BREAKING: `defineArray({ struct, byteStride })` is now `defineArray({ of, byteStride })`.

@@ -5,6 +5,9 @@
  */
 
 import {
+  structBuffer as importedStructBuffer,
+  structByteLength as importedStructByteLength,
+  structByteOffset as importedStructByteOffset,
   structBytes as importedStructBytes,
   structDataView as importedStructDataView,
 } from "./core.ts"
@@ -34,6 +37,9 @@ import {
 const DataViewFns = importedDataViewFns
 const structDataView = importedStructDataView
 const structBytes = importedStructBytes
+const structBuffer = importedStructBuffer
+const structByteOffset = importedStructByteOffset
+const structByteLength = importedStructByteLength
 // Native DataView getFloat16/setFloat16 where they exist, else a pure-JS version (see float16.ts)
 const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
@@ -491,7 +497,8 @@ function dataViewScalarField<T>(type: DataViewScalarType<T>): ScalarField<T> {
  * @param ctor Constructor for the inner struct
  * @param byteOffset Where the inner struct starts relative to the outer struct
  * @param bytelength The length in bytes of the inner struct. Defaults to the inner struct class's
- *   static `BYTE_LENGTH` if it has one, else to the rest of the outer struct.
+ *   static `BYTE_LENGTH` if it has one (read when the field is defined), else to the rest of the
+ *   outer struct.
  * @returns Property descriptor for a struct
  */
 export function substruct<T extends object>(
@@ -499,16 +506,21 @@ export function substruct<T extends object>(
   byteOffset?: number,
   bytelength?: number,
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
-  return fromDataView((dv) => {
-    const offset2 = dv.byteOffset + (byteOffset ?? 0)
-    const bytelength2 =
-      bytelength ??
-      (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined) ??
-      dv.byteLength - (byteOffset ?? 0)
-    return Reflect.construct(ctor, [
-      { buffer: dv.buffer, byteOffset: offset2, byteLength: bytelength2 },
-    ])
-  })
+  const offset = byteOffset ?? 0
+  const fixedLength = bytelength ?? (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
+  return {
+    enumerable: true,
+    get() {
+      // Straight from the outer struct's internal slots, like other fields. Going through
+      // structDataView made (and kept, in a WeakMap) a second DataView for every outer struct,
+      // which made nested access up to 3 times as slow.
+      return new ctor({
+        buffer: structBuffer(this),
+        byteOffset: structByteOffset(this) + offset,
+        byteLength: fixedLength ?? structByteLength(this) - offset,
+      })
+    },
+  }
 }
 
 /**
