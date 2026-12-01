@@ -216,7 +216,16 @@ test("scalar array iterator", () => {
   expect(it.next()).toEqual({ value: 10, done: false })
   expect([...view]).toEqual([10, 20, 30, 40])
   expect([...it]).toEqual([20, 30, 40])
-  expect(it.next()).toEqual({ value: undefined, done: true })
+  // Once done, the value is what the type reads from zeroed bytes, so it is always a number here
+  expect(it.next()).toEqual({ value: 0, done: true })
+  expect(arrayOf(u64, { byteLength: 0 })[Symbol.iterator]().next()).toEqual({
+    value: 0n,
+    done: true,
+  })
+  expect(arrayOf(bool, { byteLength: 0 })[Symbol.iterator]().next()).toEqual({
+    value: false,
+    done: true,
+  })
 
   // Stopping early is fine
   for (const x of view) {

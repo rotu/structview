@@ -93,9 +93,12 @@ export interface ScalarArray<T> extends Struct, Iterable<T> {
   subarray(begin?: number, end?: number): ScalarArray<T>
   /**
    * Iterate over the values. The length is read when iteration starts, so if the array is over a
-   * resizable buffer that shrinks during iteration, the iterator throws a `RangeError`.
+   * resizable buffer that shrinks during iteration, the iterator throws a `RangeError`. Once done,
+   * `next()` returns as `value` what the type reads from zeroed bytes (0, 0n, or false) rather than
+   * `undefined`; `for..of`, spreading, and destructuring never look at it. That lets V8 avoid
+   * allocating every number the iterator returns.
    */
-  [Symbol.iterator](): IterableIterator<T>
+  [Symbol.iterator](): IterableIterator<T, T>
 }
 
 /** The instance type of an array of `Of` */
@@ -262,6 +265,15 @@ function defineLength(
   Object.defineProperty(prototype, "length", { get, configurable: true })
 }
 
+/** What `type` reads from zeroed bytes, or `undefined` if reading them throws */
+function zeroValue<T>(type: ScalarType<T>): T | undefined {
+  try {
+    return type.decode(new DataView(new ArrayBuffer(type.BYTE_LENGTH)), 0)
+  } catch {
+    return undefined
+  }
+}
+
 /** Throw a RangeError unless `index` is an integer from 0 up to (not including) `length` */
 function checkIndex(index: number, length: number): void {
   if (!(Number.isInteger(index) && index >= 0 && index < length)) {
@@ -413,8 +425,15 @@ function scalarArrayClass<T>(
   /** Makes arrays with the same items and no fixed length, for `subarray` */
   let UnsizedMaker: ReturnType<typeof viewMaker<ScalarArray>> | undefined
 
+  /**
+   * The iterator's `value` once done: what the type reads from zeroed bytes (0, 0n, false), so that
+   * `value` is always the same kind of value. Were it sometimes `undefined`, V8 would allocate
+   * every number it returns (a "heap number"), instead of keeping it in a register.
+   */
+  const doneValue = zeroValue(type)
+
   /** Iterator over the values, from `[Symbol.iterator]()`; see the one for arrays of structs */
-  class Iterator implements IterableIterator<T> {
+  class Iterator implements IterableIterator<T, T> {
     readonly dataView: DataView
     readonly start: number
     readonly length: number
@@ -426,14 +445,14 @@ function scalarArrayClass<T>(
     }
     // One `return` of one object literal, so V8 can avoid allocating the result; see the iterator
     // for arrays of structs
-    next(): IteratorResult<T, undefined> {
+    next(): IteratorResult<T, T> {
       const index = this.index
       const done = index >= this.length
       if (!done) this.index = index + 1
       return {
-        value: done ? undefined : type.decode(this.dataView, this.start + byteStride * index),
+        value: done ? doneValue : type.decode(this.dataView, this.start + byteStride * index),
         done,
-      } as IteratorResult<T, undefined>
+      } as IteratorResult<T, T>
     }
     [Symbol.iterator](): this {
       return this
@@ -473,9 +492,22 @@ function scalarArrayClass<T>(
         )
         return
       }
-      let i = offset
+      // The range is checked above, so write each value directly rather than through setItem
+      const self = this as unknown as StructInternals
+      const dataView = self[DATAVIEW]
+      const start = self[OFFSET] + offset * byteStride
+      if (Array.isArray(source)) {
+        for (let i = 0; i < sourceLength; i++) {
+          type.encode(dataView, start + i * byteStride, source[i] as T)
+        }
+        return
+      }
+      // Any other iterable: stop at its stated length, in case it yields more
+      let i = 0
       for (const value of source) {
-        this.setItem(i++, value)
+        if (i >= sourceLength) break
+        type.encode(dataView, start + i * byteStride, value)
+        i++
       }
     }
 
@@ -493,7 +525,7 @@ function scalarArrayClass<T>(
      * array is over a resizable buffer that shrinks during iteration, the iterator throws a
      * `RangeError`.
      */
-    [Symbol.iterator](): IterableIterator<T> {
+    [Symbol.iterator](): IterableIterator<T, T> {
       const self = this as unknown as StructInternals
       return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
     }

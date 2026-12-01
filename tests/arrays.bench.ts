@@ -41,7 +41,7 @@ test("get_at", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "array item", "DataView getUint32", 15)
+  expectWithinRatio(results, "array item", "DataView getUint32", 4)
 })
 
 test("set_at", async ({ bench }) => {
@@ -59,7 +59,7 @@ test("set_at", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "array setItem", "DataView setFloat32", 20)
+  expectWithinRatio(results, "array setItem", "DataView setFloat32", 5)
 })
 
 test("set_from_array", async ({ bench }) => {
@@ -77,7 +77,7 @@ test("set_from_array", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "array set", "DataView setFloat64 loop", 40)
+  expectWithinRatio(results, "array set", "DataView setFloat64 loop", 4)
 })
 
 test("iterate", async ({ bench }) => {
@@ -101,5 +101,5 @@ test("iterate", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "array for..of", "DataView getFloat64 loop", 22)
+  expectWithinRatio(results, "array for..of", "DataView getFloat64 loop", 6)
 })
