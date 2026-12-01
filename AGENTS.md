@@ -41,7 +41,7 @@ CI calls these same scripts. Run the CI workflow locally with `act -W .github/wo
 
 Pass `interleaved` (from `tests/bench-ratio.ts`) to every `bench.compare` call, and keep `expectWithinRatio` comparing medians (`latency.p50`). `interleaved` is `{ concurrency: "bench" }`, which makes tinybench run the benchmarks' iterations in turn. Without it, Vitest 5 runs each benchmark in one stretch, whatever its guide says, so a busy few seconds or a few garbage collections during one of them moved the ratio a lot. Vitest's own `toBeSlowerThan` compares means, which outliers move too.
 
-CI runs the benchmarks on Node 22, 24, and 26. A limit can be one number, or `{ default, node22: … }` when one Node major version differs a lot; prefer one number.
+CI runs the benchmarks on Node 24 and 26, not 22: struct code is known to be several times slower in Node 22 (see below), and that is accepted rather than tracked. On Node 22, `expectWithinRatio` prints ratios without checking them. A limit can be one number, or `{ default, node26: … }` when one Node major version differs a lot; prefer one number.
 
 A struct is a plain object holding the DataView of its whole buffer (one per buffer, shared by every struct over it), where it starts in that DataView, and its length, under symbol keys (`src/internals.ts`). Field accessors call the DataView's methods. Making a struct makes no DataView: creating a DataView is far slower than creating a small object, and V8 can often avoid allocating a struct at all. Some findings to keep in mind before changing this:
 

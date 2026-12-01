@@ -204,12 +204,7 @@ test("update_particles", async ({ bench }) => {
     }),
     interleaved,
   )
-  // Node 22 is the exception: a getter that has seen many struct classes is slow there to read the
-  // struct's symbol-keyed DataView and offset (about 14-20x in CI; Node 24 and later, about 1.4x)
-  expectWithinRatio(results, "struct per particle", "DataView per particle", {
-    default: 1.5,
-    node22: 30,
-  })
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("sum_field", async ({ bench }) => {
@@ -232,11 +227,7 @@ test("sum_field", async ({ bench }) => {
     }),
     interleaved,
   )
-  // Node 22: about 7-9x in CI, as in update_particles
-  expectWithinRatio(results, "struct per particle", "DataView per particle", {
-    default: 1.5,
-    node22: 15,
-  })
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
 })
 
 test("construct_views", async ({ bench }) => {
@@ -351,10 +342,10 @@ test("iterate_struct_array", async ({ bench }) => {
     }),
     interleaved,
   )
-  // About 8-13x in Node 24-26: each item is a small object, made by code that every array class
-  // shares. Node 22: about 50x, because its symbol-keyed loads and stores are slow once that code
-  // has seen more than four struct classes (the arrays of other struct types above).
-  expectWithinRatio(results, "defineArray for..of", "DataView", { default: 30, node22: 100 })
+  // About 8-12x. The iterator's next() is shared by every array class, and once it has seen more
+  // than four (the arrays of other struct types above), V8 reads the iterator's own fields the slow
+  // way. item(i) avoids that (about 1.3x).
+  expectWithinRatio(results, "defineArray for..of", "DataView", 30)
 })
 
 test("nested_access", async ({ bench }) => {
@@ -383,7 +374,7 @@ test("nested_access", async ({ bench }) => {
     interleaved,
   )
   // Each triangle makes six structs: itself, its normal, its vertices array, and the three vertices.
-  // About 13-14x in Node 24-26 and 50-60x in Node 22, for the same reasons as iterate_struct_array.
-  // When every struct was a DataView, it was 105-200x.
-  expectWithinRatio(results, "nested structs", "DataView", { default: 30, node22: 100 })
+  // About 12-15x, for the same reason as iterate_struct_array. When every struct was a DataView, it
+  // was 105-200x.
+  expectWithinRatio(results, "nested structs", "DataView", 30)
 })

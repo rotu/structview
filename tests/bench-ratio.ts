@@ -7,6 +7,13 @@ import type { BenchStorage } from "vitest"
 const nodeMajor = Number(process.versions.node.split(".")[0])
 
 /**
+ * Below this Node.js major version, ratios are printed but not checked. In Node 22 (V8 12.4), code
+ * shared by many struct classes reads a struct's symbol-keyed properties the slow way, which makes
+ * struct code several times slower there; that is accepted rather than tracked.
+ */
+const firstCheckedNodeMajor = 24
+
+/**
  * Options for every `bench.compare` call: run the benchmarks' iterations interleaved, one of each
  * in turn, rather than each benchmark in one stretch. A few seconds of a busy machine then slow
  * every benchmark in the comparison alike, instead of only the one running at the time.
@@ -20,7 +27,7 @@ export const interleaved = { concurrency: "bench" } as const
 
 /**
  * A limit on how many times as long the library may take. Either one number for every runtime, or a
- * default plus overrides for particular Node.js major versions, keyed like `node22`.
+ * default plus overrides for particular Node.js major versions, keyed like `node24`.
  */
 export type RatioLimit =
   | number
@@ -53,9 +60,14 @@ export function expectWithinRatio<Name extends string>(
   const ratio = results.get(ours).latency.p50 / results.get(direct).latency.p50
   // Printed so the current ratio is visible when deciding whether a limit can come down
   const testName = expect.getState().currentTestName ?? ""
+  const checked = nodeMajor >= firstCheckedNodeMajor
   console.log(
-    `${testName} [node${nodeMajor}]: "${ours}" / "${direct}" = ${ratio.toFixed(2)}x (limit ${maxRatio}x)`,
+    `${testName} [node${nodeMajor}]: "${ours}" / "${direct}" = ${ratio.toFixed(2)}x ` +
+      (checked ? `(limit ${maxRatio}x)` : "(not checked in this Node version)"),
   )
+  if (!checked) {
+    return
+  }
   expect(
     ratio,
     `"${ours}" should take at most ${maxRatio}x as long as "${direct}"`,

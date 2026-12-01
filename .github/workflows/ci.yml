@@ -49,7 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24, 26]
+        # Not Node 22: struct code there is known to be several times slower (see AGENTS.md)
+        node: [24, 26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
