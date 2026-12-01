@@ -344,10 +344,10 @@ test("iterate_struct_array", async ({ bench }) => {
     }),
     interleaved,
   )
-  // About 8-12x. The iterator's next() is shared by every array class, and once it has seen more
-  // than four (the arrays of other struct types above), V8 reads the iterator's own fields the slow
-  // way. item(i) avoids that (about 1.3x).
-  expectWithinRatio(results, "defineArray for..of", "DataView", 30)
+  // About 2x. Each item is a small object that V8 can avoid allocating, and every array class's
+  // iterator has the same shape, so its fields are read directly however many array types the
+  // program iterates (the arrays of other struct types above). item(i) is about 1.3x.
+  expectWithinRatio(results, "defineArray for..of", "DataView", 5)
 })
 
 test("nested_access", async ({ bench }) => {
@@ -376,7 +376,6 @@ test("nested_access", async ({ bench }) => {
     interleaved,
   )
   // Each triangle makes six structs: itself, its normal, its vertices array, and the three vertices.
-  // About 12-15x, for the same reason as iterate_struct_array. When every struct was a DataView, it
-  // was 105-200x.
-  expectWithinRatio(results, "nested structs", "DataView", 30)
+  // About 4-5x. When every struct was a DataView, it was 105-200x.
+  expectWithinRatio(results, "nested structs", "DataView", 10)
 })

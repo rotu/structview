@@ -234,6 +234,37 @@ export function defineArray(options: {
   return ArrayClass
 }
 
+/**
+ * The iterator of every array class. One class, so every iterator has the same shape, and V8 reads
+ * its fields directly however many array classes a program iterates. With a class per array class,
+ * code shared by them all would read the iterator's fields the slow way once it had seen more than
+ * four. Each array class supplies its own `next`, which `for..of` reads once, as soon as the
+ * iterator is made: V8 then knows which function it is, and the per-class values it uses (`Maker`,
+ * `byteStride`) are constants there.
+ */
+class ArrayIterator<T> implements IterableIterator<T, T> {
+  declare readonly next: (this: ArrayIterator<T>) => IteratorResult<T, T>
+  declare readonly dataView: DataView
+  /** Where the next item starts */
+  declare offset: number
+  /** Where the item after the last one starts */
+  declare readonly end: number
+  constructor(
+    next: (this: ArrayIterator<T>) => IteratorResult<T, T>,
+    dataView: DataView,
+    offset: number,
+    end: number,
+  ) {
+    this.next = next
+    this.dataView = dataView
+    this.offset = offset
+    this.end = end
+  }
+  [Symbol.iterator](): this {
+    return this
+  }
+}
+
 function isScalarType(of: unknown): of is ScalarType<unknown> {
   return (
     (typeof of === "object" || typeof of === "function") &&
@@ -328,36 +359,19 @@ function structArrayClass<Item extends object>(
   let UnsizedMaker: ReturnType<typeof viewMaker<StructArray>> | undefined
 
   /**
-   * Iterator over the items, from `[Symbol.iterator]()`. A class, not an object with a `next`
-   * closure: V8 then inlines `next` into a `for..of` loop, and can avoid allocating the items and
-   * the iterator results. A class per array class, so that `Maker` and `byteStride` are constants.
+   * The `next` of this class's iterators. One `return` of one object literal, with a struct as
+   * `value` even when `done` (the struct just past the last item): V8 avoids allocating the result
+   * and the item in a `for..of` loop only if both are always the same object. With two `return`s,
+   * or `value` sometimes `undefined`, it allocates both for every item.
    */
-  class Iterator implements IterableIterator<Item, Item> {
-    readonly dataView: DataView
-    readonly start: number
-    readonly length: number
-    index = 0
-    constructor(dataView: DataView, start: number, length: number) {
-      this.dataView = dataView
-      this.start = start
-      this.length = length
-    }
-    // One `return` of one object literal, with a struct as `value` even when `done` (the struct
-    // just past the last item). V8 avoids allocating the result and the item in a `for..of` loop
-    // only if both are always the same object: with two `return`s, or `value` sometimes
-    // `undefined`, it allocates both for every item.
-    next(): IteratorResult<Item, Item> {
-      const index = this.index
-      const done = index >= this.length
-      if (!done) this.index = index + 1
-      return {
-        value: new Maker(this.dataView, this.start + byteStride * index, byteStride),
-        done,
-      } as IteratorResult<Item, Item>
-    }
-    [Symbol.iterator](): this {
-      return this
-    }
+  const next = function (this: ArrayIterator<Item>): IteratorResult<Item, Item> {
+    const offset = this.offset
+    const done = offset >= this.end
+    if (!done) this.offset = offset + byteStride
+    return { value: new Maker(this.dataView, offset, byteStride), done } as IteratorResult<
+      Item,
+      Item
+    >
   }
 
   class StructArray extends Struct {
@@ -409,7 +423,8 @@ function structArrayClass<Item extends object>(
      */
     [Symbol.iterator](): IterableIterator<Item, Item> {
       const self = this as unknown as StructInternals
-      return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
+      const start = self[OFFSET]
+      return new ArrayIterator(next, self[DATAVIEW], start, start + byteStride * this.length)
     }
   }
   defineLength(StructArray.prototype, byteStride, fixedLength)
@@ -432,31 +447,15 @@ function scalarArrayClass<T>(
    */
   const doneValue = zeroValue(type)
 
-  /** Iterator over the values, from `[Symbol.iterator]()`; see the one for arrays of structs */
-  class Iterator implements IterableIterator<T, T> {
-    readonly dataView: DataView
-    readonly start: number
-    readonly length: number
-    index = 0
-    constructor(dataView: DataView, start: number, length: number) {
-      this.dataView = dataView
-      this.start = start
-      this.length = length
-    }
-    // One `return` of one object literal, so V8 can avoid allocating the result; see the iterator
-    // for arrays of structs
-    next(): IteratorResult<T, T> {
-      const index = this.index
-      const done = index >= this.length
-      if (!done) this.index = index + 1
-      return {
-        value: done ? doneValue : type.decode(this.dataView, this.start + byteStride * index),
-        done,
-      } as IteratorResult<T, T>
-    }
-    [Symbol.iterator](): this {
-      return this
-    }
+  /** The `next` of this class's iterators; see the one for arrays of structs */
+  const next = function (this: ArrayIterator<T>): IteratorResult<T, T> {
+    const offset = this.offset
+    const done = offset >= this.end
+    if (!done) this.offset = offset + byteStride
+    return {
+      value: done ? doneValue : type.decode(this.dataView, offset),
+      done,
+    } as IteratorResult<T, T>
   }
 
   class ScalarArray extends Struct {
@@ -527,7 +526,8 @@ function scalarArrayClass<T>(
      */
     [Symbol.iterator](): IterableIterator<T, T> {
       const self = this as unknown as StructInternals
-      return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
+      const start = self[OFFSET]
+      return new ArrayIterator(next, self[DATAVIEW], start, start + byteStride * this.length)
     }
   }
   defineLength(ScalarArray.prototype, byteStride, fixedLength)
