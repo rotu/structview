@@ -390,6 +390,26 @@ test("struct items are live views, and have no setItem", () => {
   expect(pairs.setItem).toBeUndefined()
 })
 
+test("items and substruct fields are instances of the class, made without its constructor", () => {
+  let constructed = 0
+  class Counted extends Pair {
+    static BYTE_LENGTH = 2
+    constructor(arg: ConstructorParameters<typeof Pair>[0]) {
+      super(arg)
+      constructed++
+    }
+    sum() {
+      return this.a + this.b
+    }
+  }
+  const pairs = new (defineArray({ of: Counted }))({ buffer: new Uint8Array([1, 2, 3, 4]).buffer })
+  const Holder = defineStruct({ second: substruct(Counted, 2) })
+  const views = [pairs.item(1), ...pairs, new Holder({ buffer: structBytes(pairs).buffer }).second]
+  expect(views.map((p) => p instanceof Counted)).toEqual([true, true, true, true])
+  expect(views.map((p) => p.sum())).toEqual([7, 3, 7, 7])
+  expect(constructed).toBe(0)
+})
+
 test("struct array set copies from an array with the same layout", () => {
   const Pairs = defineArray({ of: Pair })
   const all = new Pairs({ buffer: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer })

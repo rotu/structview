@@ -5,23 +5,22 @@
  *   an `f32` field does.
  */
 
-import {
-  Struct,
-  structBuffer as importedStructBuffer,
-  structByteLength as importedStructByteLength,
-  structByteOffset as importedStructByteOffset,
-  structBytes as importedStructBytes,
-  structDataView as importedStructDataView,
-} from "./core.ts"
+import { Struct, structBytes as importedStructBytes } from "./core.ts"
 import { defineInspect } from "./inspect.ts"
+import {
+  DATAVIEW as importedDATAVIEW,
+  OFFSET as importedOFFSET,
+  byteLengthOf as importedByteLengthOf,
+  viewMaker,
+  type StructInternals,
+} from "./internals.ts"
 import type { ScalarType, StructConstructor } from "./types.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts.
-const structBuffer = importedStructBuffer
-const structByteLength = importedStructByteLength
-const structByteOffset = importedStructByteOffset
+const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
+const OFFSET: typeof importedOFFSET = importedOFFSET
+const byteLengthOf = importedByteLengthOf
 const structBytes = importedStructBytes
-const structDataView = importedStructDataView
 
 /** A struct class: a constructor of `Struct` subclass instances, such as one from `defineStruct` */
 export type StructClass<Item extends object> = StructConstructor<Item> & {
@@ -37,7 +36,7 @@ export interface StructArray<Item extends object> extends Struct, Iterable<Item>
   readonly length: number
   /**
    * A view of the item at `index`, sharing the array's memory, like a `substruct` field. Change the
-   * item through it. Each call makes a new view.
+   * item through it. Each call makes a new view, without running the item class's constructor.
    *
    * @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length`
    */
@@ -240,6 +239,27 @@ function isScalarType(of: unknown): of is ScalarType<unknown> {
   )
 }
 
+/**
+ * Give an array class its `length` getter. A fixed length and a length from the array's bytes get
+ * separate functions: V8 shares what it learns about a function among every closure made from it,
+ * so in one shared getter, even arrays with a fixed length would pay for the computation.
+ */
+function defineLength(
+  prototype: object,
+  byteStride: number,
+  fixedLength: number | undefined,
+): void {
+  const get =
+    fixedLength === undefined
+      ? function (this: StructInternals): number {
+          return Math.floor(byteLengthOf(this) / byteStride)
+        }
+      : function (): number {
+          return fixedLength
+        }
+  Object.defineProperty(prototype, "length", { get, configurable: true })
+}
+
 /** Throw a RangeError unless `index` is an integer from 0 up to (not including) `length` */
 function checkIndex(index: number, length: number): void {
   if (!(Number.isInteger(index) && index >= 0 && index < length)) {
@@ -288,8 +308,41 @@ function structArrayClass<Item extends object>(
   byteStride: number,
   fixedLength: number | undefined,
 ) {
-  /** Class with the same items and no fixed length, for `subarray` */
-  let unsized: typeof StructArray | undefined
+  /** Makes items without running the item class's constructor; see internals.ts */
+  const Maker = viewMaker<Item>(struct)
+  /** Makes arrays with the same items and no fixed length, for `subarray` */
+  let UnsizedMaker: ReturnType<typeof viewMaker<StructArray>> | undefined
+
+  /**
+   * Iterator over the items, from `[Symbol.iterator]()`. A class, not an object with a `next`
+   * closure: V8 then inlines `next` into a `for..of` loop, and can avoid allocating the items and
+   * the iterator results. A class per array class, so that `Maker` and `byteStride` are constants.
+   */
+  class Iterator implements IterableIterator<Item> {
+    readonly dataView: DataView
+    readonly start: number
+    readonly length: number
+    index = 0
+    constructor(dataView: DataView, start: number, length: number) {
+      this.dataView = dataView
+      this.start = start
+      this.length = length
+    }
+    next(): IteratorResult<Item> {
+      const index = this.index
+      if (index < this.length) {
+        this.index = index + 1
+        return {
+          value: new Maker(this.dataView, this.start + byteStride * index, byteStride),
+          done: false,
+        }
+      }
+      return { value: undefined, done: true }
+    }
+    [Symbol.iterator](): this {
+      return this
+    }
+  }
 
   class StructArray extends Struct {
     static {
@@ -300,17 +353,12 @@ function structArrayClass<Item extends object>(
       }))
     }
 
-    get length(): number {
-      return fixedLength ?? Math.floor(structByteLength(this) / byteStride)
-    }
+    declare readonly length: number
 
     item(index: number): Item {
       checkIndex(index, this.length)
-      return new struct({
-        buffer: structBuffer(this),
-        byteOffset: structByteOffset(this) + byteStride * index,
-        byteLength: byteStride,
-      })
+      const self = this as unknown as StructInternals
+      return new Maker(self[DATAVIEW], self[OFFSET] + byteStride * index, byteStride)
     }
 
     /** @deprecated use item() instead */
@@ -332,13 +380,11 @@ function structArrayClass<Item extends object>(
 
     subarray(begin = 0, end?: number): StructArray {
       const range = subarrayRange(begin, end, this.length, byteStride)
-      unsized ??=
-        fixedLength === undefined ? StructArray : structArrayClass(struct, byteStride, undefined)
-      return new unsized({
-        buffer: structBuffer(this),
-        byteOffset: structByteOffset(this) + range.byteOffset,
-        byteLength: range.byteLength,
-      })
+      UnsizedMaker ??= viewMaker(
+        fixedLength === undefined ? StructArray : structArrayClass(struct, byteStride, undefined),
+      )
+      const self = this as unknown as StructInternals
+      return new UnsizedMaker(self[DATAVIEW], self[OFFSET] + range.byteOffset, range.byteLength)
     }
 
     /**
@@ -346,31 +392,11 @@ function structArrayClass<Item extends object>(
      * by growing a resizable buffer during iteration are not visited.
      */
     [Symbol.iterator](): IterableIterator<Item> {
-      // Read everything once, and avoid a generator: both are much cheaper per item than item(i).
-      // Most of what is left is the DataView constructor that every struct goes through.
-      const buffer = structBuffer(this)
-      const byteOffset = structByteOffset(this)
-      const length = this.length
-      let index = 0
-      return {
-        next(): IteratorResult<Item> {
-          if (index < length) {
-            const value = new struct({
-              buffer,
-              byteOffset: byteOffset + byteStride * index,
-              byteLength: byteStride,
-            })
-            index++
-            return { value, done: false }
-          }
-          return { value: undefined, done: true }
-        },
-        [Symbol.iterator]() {
-          return this
-        },
-      }
+      const self = this as unknown as StructInternals
+      return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
     }
   }
+  defineLength(StructArray.prototype, byteStride, fixedLength)
   layouts.set(StructArray.prototype, { of: struct, byteStride })
   return StructArray
 }
@@ -380,8 +406,32 @@ function scalarArrayClass<T>(
   byteStride: number,
   fixedLength: number | undefined,
 ) {
-  /** Class with the same items and no fixed length, for `subarray` */
-  let unsized: typeof ScalarArray | undefined
+  /** Makes arrays with the same items and no fixed length, for `subarray` */
+  let UnsizedMaker: ReturnType<typeof viewMaker<ScalarArray>> | undefined
+
+  /** Iterator over the values, from `[Symbol.iterator]()`; see the one for arrays of structs */
+  class Iterator implements IterableIterator<T> {
+    readonly dataView: DataView
+    readonly start: number
+    readonly length: number
+    index = 0
+    constructor(dataView: DataView, start: number, length: number) {
+      this.dataView = dataView
+      this.start = start
+      this.length = length
+    }
+    next(): IteratorResult<T> {
+      const index = this.index
+      if (index < this.length) {
+        this.index = index + 1
+        return { value: type.decode(this.dataView, this.start + byteStride * index), done: false }
+      }
+      return { value: undefined, done: true }
+    }
+    [Symbol.iterator](): this {
+      return this
+    }
+  }
 
   class ScalarArray extends Struct {
     static {
@@ -392,18 +442,18 @@ function scalarArrayClass<T>(
       }))
     }
 
-    get length(): number {
-      return fixedLength ?? Math.floor(structByteLength(this) / byteStride)
-    }
+    declare readonly length: number
 
     item(index: number): T {
       checkIndex(index, this.length)
-      return type.decode(this as unknown as DataView, index * byteStride)
+      const self = this as unknown as StructInternals
+      return type.decode(self[DATAVIEW], self[OFFSET] + index * byteStride)
     }
 
     setItem(index: number, value: T): undefined {
       checkIndex(index, this.length)
-      type.encode(this as unknown as DataView, index * byteStride, value)
+      const self = this as unknown as StructInternals
+      type.encode(self[DATAVIEW], self[OFFSET] + index * byteStride, value)
     }
 
     set(source: Iterable<T> & { readonly length: number }, offset = 0): undefined {
@@ -424,13 +474,11 @@ function scalarArrayClass<T>(
 
     subarray(begin = 0, end?: number): ScalarArray {
       const range = subarrayRange(begin, end, this.length, byteStride)
-      unsized ??=
-        fixedLength === undefined ? ScalarArray : scalarArrayClass(type, byteStride, undefined)
-      return new unsized({
-        buffer: structBuffer(this),
-        byteOffset: structByteOffset(this) + range.byteOffset,
-        byteLength: range.byteLength,
-      })
+      UnsizedMaker ??= viewMaker(
+        fixedLength === undefined ? ScalarArray : scalarArrayClass(type, byteStride, undefined),
+      )
+      const self = this as unknown as StructInternals
+      return new UnsizedMaker(self[DATAVIEW], self[OFFSET] + range.byteOffset, range.byteLength)
     }
 
     /**
@@ -439,28 +487,11 @@ function scalarArrayClass<T>(
      * `RangeError`.
      */
     [Symbol.iterator](): IterableIterator<T> {
-      // Read everything once, and avoid a generator. Decode through a real DataView, not through
-      // the array: this code is shared by every scalar array class, so V8 cannot tell which class
-      // of array it has here, and the built-in decode is only fast on a struct whose class V8 knows.
-      // Every DataView has the same class.
-      const dv = structDataView(this)
-      const length = this.length
-      let index = 0
-      return {
-        next(): IteratorResult<T> {
-          if (index < length) {
-            const value = type.decode(dv, index * byteStride)
-            index++
-            return { value, done: false }
-          }
-          return { value: undefined, done: true }
-        },
-        [Symbol.iterator]() {
-          return this
-        },
-      }
+      const self = this as unknown as StructInternals
+      return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
     }
   }
+  defineLength(ScalarArray.prototype, byteStride, fixedLength)
   layouts.set(ScalarArray.prototype, { of: type, byteStride })
   return ScalarArray
 }

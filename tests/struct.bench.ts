@@ -204,7 +204,12 @@ test("update_particles", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
+  // Node 22 is the exception: a getter that has seen many struct classes is slow there to read the
+  // struct's symbol-keyed DataView and offset (about 14x; Node 24 and later, about 1.4x)
+  expectWithinRatio(results, "struct per particle", "DataView per particle", {
+    default: 1.5,
+    node22: 20,
+  })
 })
 
 test("sum_field", async ({ bench }) => {
@@ -227,7 +232,11 @@ test("sum_field", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
+  // Node 22: about 7.5x, as in update_particles
+  expectWithinRatio(results, "struct per particle", "DataView per particle", {
+    default: 1.5,
+    node22: 10,
+  })
 })
 
 test("construct_views", async ({ bench }) => {
@@ -342,10 +351,10 @@ test("iterate_struct_array", async ({ bench }) => {
     }),
     interleaved,
   )
-  // Known to be slow: every item allocates a struct, about as costly as allocating a DataView.
-  // for..of also wraps each step in a try/finally (to close the iterator on an early exit), which
-  // adds about a quarter on top.
-  expectWithinRatio(results, "defineArray for..of", "DataView", 250)
+  // About 45x in Node 22-26. Items are small objects, and V8 avoids allocating them where it can see
+  // the whole loop. Here it cannot: the iteration code is shared by every array class, and the
+  // arrays of other struct types used above take it past the few classes V8 tracks.
+  expectWithinRatio(results, "defineArray for..of", "DataView", 100)
 })
 
 test("nested_access", async ({ bench }) => {
@@ -373,9 +382,8 @@ test("nested_access", async ({ bench }) => {
     }),
     interleaved,
   )
-  // Slow for the same reason as iterate_struct_array, several times over: each triangle makes six
-  // structs (itself, its normal, its vertices array, and the three vertices). About 105-200x in
-  // Node 22-26; substruct used to make each inner struct through structDataView, a second DataView
-  // kept in a WeakMap, which took it to 175-320x.
-  expectWithinRatio(results, "nested structs", "DataView", 250)
+  // Each triangle makes six structs: itself, its normal, its vertices array, and the three vertices.
+  // About 40-50x in Node 22-26, for the same reason as iterate_struct_array; without other array
+  // types in the program, about 8-11x. When every struct was a DataView, it was 105-200x.
+  expectWithinRatio(results, "nested structs", "DataView", 100)
 })

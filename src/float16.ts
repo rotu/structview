@@ -4,38 +4,32 @@
  *   they don't (Node 22, for example).
  */
 
-import { DataViewFns as importedDataViewFns } from "./dataview-fns.ts"
+const hasNative = typeof DataView.prototype.getFloat16 === "function"
 
-// A module-local alias, not the import itself: see the note on imported bindings in fields.ts
-const DataViewFns = importedDataViewFns
+/** Like `dataView.getFloat16(byteOffset, littleEndian)`. Native where it exists. */
+export const getFloat16: (
+  dataView: DataView,
+  byteOffset: number,
+  littleEndian?: boolean,
+) => number = hasNative
+  ? (dataView, byteOffset, littleEndian) => dataView.getFloat16(byteOffset, littleEndian)
+  : (dataView, byteOffset, littleEndian) =>
+      decodeFloat16(dataView.getUint16(byteOffset, littleEndian))
 
-/** Like `getFloat16`, in software: reads the 16 bits and converts them in JS */
-function softGetFloat16(dataView: unknown, byteOffset: number, littleEndian?: boolean): number {
-  return decodeFloat16(DataViewFns.getUint16(dataView, byteOffset, littleEndian))
-}
-
-/** Like `setFloat16`, in software: converts in JS and writes the 16 bits */
-function softSetFloat16(
-  dataView: unknown,
+/** Like `dataView.setFloat16(byteOffset, value, littleEndian)`. Native where it exists. */
+export const setFloat16: (
+  dataView: DataView,
   byteOffset: number,
   value: number,
   littleEndian?: boolean,
-): void {
-  // Unary plus, like setFloat16's ToNumber: it throws for a bigint
-  DataViewFns.setUint16(dataView, byteOffset, encodeFloat16(+value), littleEndian)
-}
-
-/**
- * Like `dataView.getFloat16(byteOffset, littleEndian)`, called as a function. Native where it
- * exists.
- */
-export const getFloat16: typeof softGetFloat16 = DataViewFns.getFloat16 ?? softGetFloat16
-
-/**
- * Like `dataView.setFloat16(byteOffset, value, littleEndian)`, called as a function. Native where
- * it exists.
- */
-export const setFloat16: typeof softSetFloat16 = DataViewFns.setFloat16 ?? softSetFloat16
+) => void = hasNative
+  ? (dataView, byteOffset, value, littleEndian) => {
+      dataView.setFloat16(byteOffset, value, littleEndian)
+    }
+  : (dataView, byteOffset, value, littleEndian) => {
+      // Unary plus, like setFloat16's ToNumber: it throws for a bigint
+      dataView.setUint16(byteOffset, encodeFloat16(+value), littleEndian)
+    }
 
 // Conversions go through the bits of a float32: one scratch value, seen as both a float and its bits
 const scratchFloat = new Float32Array(1)

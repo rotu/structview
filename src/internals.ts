@@ -1,0 +1,87 @@
+/**
+ * @file Internal: what a struct holds, and how the library makes structs without their constructor.
+ *   A struct is a plain object with three symbol-keyed properties: a DataView of its whole buffer
+ *   (one per buffer, shared by every struct over it), where the struct starts in that DataView, and
+ *   its length in bytes (`undefined` when it runs to the end of the buffer, so it follows a
+ *   resizable buffer). Field accessors read these and call the DataView's methods. Not re-exported
+ *   from mod.ts: none of this is public API.
+ */
+
+/** The DataView of the struct's whole buffer */
+export const DATAVIEW: unique symbol = Symbol("structview.dataView")
+/** Where the struct starts in that DataView, which is also where it starts in the buffer */
+export const OFFSET: unique symbol = Symbol("structview.offset")
+/** The struct's length in bytes, or `undefined` if it runs to the end of the buffer */
+export const LENGTH: unique symbol = Symbol("structview.length")
+
+/** A struct, seen from inside the library */
+export interface StructInternals {
+  [DATAVIEW]: DataView
+  [OFFSET]: number
+  [LENGTH]: number | undefined
+}
+
+/** Makes a struct of a given class without running the class's constructor; see `viewMaker` */
+export type ViewMaker<T> = new (dataView: DataView, offset: number, length: number | undefined) => T
+
+const makers = new WeakMap<object, ViewMaker<unknown>>()
+
+/**
+ * A constructor for structs of class `ctor` that skips the class's own constructor. `item()`,
+ * `substruct` fields, and iteration make their structs with it.
+ *
+ * It is a plain function whose `prototype` is `ctor.prototype`, so what it makes is an instance of
+ * `ctor`. V8 can then avoid allocating a struct that does not outlive the loop it is made in. With
+ * `new ctor(...)` it cannot: V8 never does that for a class that `extends` another, which every
+ * struct class does. `Object.create(ctor.prototype)` works only where the call always sees the same
+ * prototype, which is not the case in a method shared by many array classes.
+ */
+export function viewMaker<T>(ctor: { readonly prototype: unknown }): ViewMaker<T> {
+  let maker = makers.get(ctor)
+  if (maker === undefined) {
+    maker = function (
+      this: StructInternals,
+      dataView: DataView,
+      offset: number,
+      length: number | undefined,
+    ) {
+      this[DATAVIEW] = dataView
+      this[OFFSET] = offset
+      this[LENGTH] = length
+    } as unknown as ViewMaker<unknown>
+    maker.prototype = ctor.prototype
+    makers.set(ctor, maker)
+  }
+  return maker as ViewMaker<T>
+}
+
+/** The shared DataView of each buffer, made on first use */
+const bufferDataViews = new WeakMap<ArrayBufferLike, DataView>()
+
+/**
+ * The DataView of `buffer` that every struct over it shares. Over a resizable or growable buffer,
+ * it follows the buffer's length.
+ *
+ * @throws {TypeError} If `buffer` is not an ArrayBuffer or SharedArrayBuffer
+ */
+export function bufferDataView(buffer: ArrayBufferLike): DataView {
+  let dataView = bufferDataViews.get(buffer)
+  if (dataView === undefined) {
+    dataView = new DataView(buffer)
+    bufferDataViews.set(buffer, dataView)
+  }
+  return dataView
+}
+
+/**
+ * The struct's length in bytes. One without a fixed length runs to the end of its buffer.
+ *
+ * @throws {TypeError} If the buffer is detached, or has shrunk to end before the struct starts
+ */
+export function byteLengthOf(struct: StructInternals): number {
+  const length = struct[LENGTH]
+  if (length !== undefined) return length
+  const rest = struct[DATAVIEW].byteLength - struct[OFFSET]
+  if (rest < 0) throw new TypeError("The struct is out of bounds of its buffer")
+  return rest
+}

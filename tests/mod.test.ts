@@ -115,6 +115,20 @@ test("constructor", () => {
   }).toThrow(TypeError)
 })
 
+test("constructor checks the range like the DataView constructor", () => {
+  const buffer = new ArrayBuffer(8)
+  expect(() => new Struct({ buffer, byteOffset: 9 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: -1 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: 0.5 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: 4, byteLength: 5 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteLength: -1 })).toThrow(RangeError)
+  // @ts-expect-error not a buffer
+  expect(() => new Struct({ buffer: "bytes" })).toThrow(TypeError)
+  // Up to and including the end of the buffer is fine
+  expect(structDataView(new Struct({ buffer, byteOffset: 8 })).byteLength).toBe(0)
+  expect(structDataView(new Struct({ buffer, byteOffset: 4, byteLength: 4 })).byteLength).toBe(4)
+})
+
 test("field accessors reject objects that are not structs", () => {
   const S = defineStruct({ x: f32(0), name: string(4, 4) })
   // Run each field getter with a plain object as `this`

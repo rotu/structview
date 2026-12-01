@@ -49,34 +49,20 @@ export type StructConstructor<T extends object> = {
  *
  * A scalar type decides the size and encoding of the value, including its byte order, and values
  * may start at any byte offset. Every built-in field factory for a fixed-size value, such as `f32`
- * or `bigendian.u32be`, is also a scalar type, so it can be the `of` of `defineArray`.
- *
- * `decode` and `encode` are given a struct (an array passes itself) or a `DataView`. A struct has a
- * DataView's internal slots but none of its methods, so `view.getUint8(...)` does not work on it.
- * To write your own scalar type with DataView methods, use `fromDataView({ BYTE_LENGTH, decode,
- * encode })`, which always gives your functions a real `DataView`.
+ * or `bigendian.u32be`, is also a scalar type, so it can be the `of` of `defineArray`. To use a
+ * scalar type of your own as a field too, pass it to `fromDataView`.
  *
  * @template T The JavaScript type of a value
  */
 export interface ScalarType<T> {
   /** Size of one value, in bytes. Must be a positive integer. */
   readonly BYTE_LENGTH: number
-  /** Read the value that starts at `byteOffset` */
-  decode(view: AnyStruct | DataView, byteOffset: number): T
-  /** Write `value` starting at `byteOffset` */
-  encode(view: AnyStruct | DataView, byteOffset: number, value: T): void
-}
-
-/**
- * A scalar type whose `decode` and `encode` take a real `DataView`, for `fromDataView`. The
- * `DataView` covers the whole struct or array the value is in, and `byteOffset` is relative to it.
- */
-export interface DataViewScalarType<T> {
-  /** Size of one value, in bytes. Must be a positive integer. */
-  readonly BYTE_LENGTH: number
-  /** Read the value that starts at `byteOffset` */
+  /**
+   * Read the value that starts at `byteOffset`. For a field or array item, `dataView` covers the
+   * struct's whole buffer, and `byteOffset` is where the value is in it.
+   */
   decode(dataView: DataView, byteOffset: number): T
-  /** Write `value` starting at `byteOffset` */
+  /** Write `value` starting at `byteOffset`, as `decode` reads it */
   encode(dataView: DataView, byteOffset: number, value: T): void
 }
 
