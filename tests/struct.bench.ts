@@ -351,10 +351,10 @@ test("iterate_struct_array", async ({ bench }) => {
     }),
     interleaved,
   )
-  // About 45x in Node 22-26. Items are small objects, and V8 avoids allocating them where it can see
-  // the whole loop. Here it cannot: the iteration code is shared by every array class, and the
-  // arrays of other struct types used above take it past the few classes V8 tracks.
-  expectWithinRatio(results, "defineArray for..of", "DataView", 100)
+  // About 8-13x in Node 24-26: each item is a small object, made by code that every array class
+  // shares. Node 22: about 50x, because its symbol-keyed loads and stores are slow once that code
+  // has seen more than four struct classes (the arrays of other struct types above).
+  expectWithinRatio(results, "defineArray for..of", "DataView", { default: 30, node22: 100 })
 })
 
 test("nested_access", async ({ bench }) => {
@@ -383,7 +383,7 @@ test("nested_access", async ({ bench }) => {
     interleaved,
   )
   // Each triangle makes six structs: itself, its normal, its vertices array, and the three vertices.
-  // About 40-50x in Node 22-26, for the same reason as iterate_struct_array; without other array
-  // types in the program, about 8-11x. When every struct was a DataView, it was 105-200x.
-  expectWithinRatio(results, "nested structs", "DataView", 100)
+  // About 13-14x in Node 24-26 and 50-60x in Node 22, for the same reasons as iterate_struct_array.
+  // When every struct was a DataView, it was 105-200x.
+  expectWithinRatio(results, "nested structs", "DataView", { default: 30, node22: 100 })
 })
