@@ -12,6 +12,7 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   viewMaker,
+  type ViewMaker,
   type StructInternals,
 } from "./internals.ts"
 import type { ScalarType, StructConstructor } from "./types.ts"
@@ -305,11 +306,36 @@ function zeroValue<T>(type: ScalarType<T>): T | undefined {
   }
 }
 
-/** Throw a RangeError unless `index` is an integer from 0 up to (not including) `length` */
-function checkIndex(index: number, length: number): void {
-  if (!(Number.isInteger(index) && index >= 0 && index < length)) {
-    throw new RangeError(`Index ${index} is out of range`)
-  }
+/**
+ * A function that throws a RangeError unless `index` is an integer from 0 up to (not including) the
+ * array's length. Separate functions for a fixed length and one from the array's bytes, which
+ * compares bytes rather than working out the length. Both are kept small, with the `throw` in
+ * another function: V8 inlines code only within a budget of bytecode per optimized function, and
+ * every byte here is spent on each `item()` a loop calls.
+ */
+function indexChecker(
+  byteStride: number,
+  fixedLength: number | undefined,
+): (array: StructInternals, index: number) => void {
+  return fixedLength === undefined
+    ? function (array, index) {
+        if (
+          !(
+            Number.isInteger(index) &&
+            index >= 0 &&
+            (index + 1) * byteStride <= byteLengthOf(array)
+          )
+        )
+          throwIndexError(index)
+      }
+    : function (_array, index) {
+        if (!(Number.isInteger(index) && index >= 0 && index < fixedLength)) throwIndexError(index)
+      }
+}
+
+/** Throw the error for an index out of range; see `indexChecker` for why it is separate */
+function throwIndexError(index: number): never {
+  throw new RangeError(`Index ${index} is out of range`)
 }
 
 /** Throw a RangeError unless `source.length` items fit in `length` items from `offset` */
@@ -353,8 +379,31 @@ function structArrayClass<Item extends object>(
   byteStride: number,
   fixedLength: number | undefined,
 ) {
-  /** Makes items without running the item class's constructor; see internals.ts */
-  const Maker = viewMaker<Item>(struct)
+  return structArrayClassWith(
+    struct,
+    byteStride,
+    fixedLength,
+    viewMaker<Item>(struct),
+    indexChecker(byteStride, fixedLength),
+    DATAVIEW,
+    OFFSET,
+  )
+}
+
+/**
+ * `structArrayClass`, with what its methods use as parameters rather than `const`s, for the reason
+ * in `newMaker` (internals.ts): `Maker` makes items without running the item class's constructor,
+ * and `checkItem` checks an index.
+ */
+function structArrayClassWith<Item extends object>(
+  struct: StructClass<Item>,
+  byteStride: number,
+  fixedLength: number | undefined,
+  Maker: ViewMaker<Item>,
+  checkItem: (array: StructInternals, index: number) => void,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+) {
   /** Makes arrays with the same items and no fixed length, for `subarray` */
   let UnsizedMaker: ReturnType<typeof viewMaker<StructArray>> | undefined
 
@@ -386,8 +435,8 @@ function structArrayClass<Item extends object>(
     declare readonly length: number
 
     item(index: number): Item {
-      checkIndex(index, this.length)
       const self = this as unknown as StructInternals
+      checkItem(self, index)
       return new Maker(self[DATAVIEW], self[OFFSET] + byteStride * index, byteStride)
     }
 
@@ -437,15 +486,34 @@ function scalarArrayClass<T>(
   byteStride: number,
   fixedLength: number | undefined,
 ) {
+  return scalarArrayClassWith(
+    type,
+    byteStride,
+    fixedLength,
+    zeroValue(type),
+    indexChecker(byteStride, fixedLength),
+    DATAVIEW,
+    OFFSET,
+  )
+}
+
+/**
+ * `scalarArrayClass`, with what its methods use as parameters, as for `structArrayClassWith`.
+ * `doneValue` is the iterator's `value` once done: what the type reads from zeroed bytes (0, 0n,
+ * false), so that `value` is always the same kind of value. Were it sometimes `undefined`, V8 would
+ * allocate every number it returns (a "heap number"), instead of keeping it in a register.
+ */
+function scalarArrayClassWith<T>(
+  type: ScalarType<T>,
+  byteStride: number,
+  fixedLength: number | undefined,
+  doneValue: T | undefined,
+  checkItem: (array: StructInternals, index: number) => void,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+) {
   /** Makes arrays with the same items and no fixed length, for `subarray` */
   let UnsizedMaker: ReturnType<typeof viewMaker<ScalarArray>> | undefined
-
-  /**
-   * The iterator's `value` once done: what the type reads from zeroed bytes (0, 0n, false), so that
-   * `value` is always the same kind of value. Were it sometimes `undefined`, V8 would allocate
-   * every number it returns (a "heap number"), instead of keeping it in a register.
-   */
-  const doneValue = zeroValue(type)
 
   /** The `next` of this class's iterators; see the one for arrays of structs */
   const next = function (this: ArrayIterator<T>): IteratorResult<T, T> {
@@ -470,14 +538,14 @@ function scalarArrayClass<T>(
     declare readonly length: number
 
     item(index: number): T {
-      checkIndex(index, this.length)
       const self = this as unknown as StructInternals
+      checkItem(self, index)
       return type.decode(self[DATAVIEW], self[OFFSET] + index * byteStride)
     }
 
     setItem(index: number, value: T): undefined {
-      checkIndex(index, this.length)
       const self = this as unknown as StructInternals
+      checkItem(self, index)
       type.encode(self[DATAVIEW], self[OFFSET] + index * byteStride, value)
     }
 

@@ -13,6 +13,7 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   viewMaker,
+  type ViewMaker,
   type StructInternals,
 } from "./internals.ts"
 import type {
@@ -502,19 +503,32 @@ export function substruct<T extends object>(
   byteOffset?: number,
   bytelength?: number,
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
-  const offset = byteOffset ?? 0
   const fixedLength = bytelength ?? (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
-  const Maker = viewMaker<T>(ctor)
   return accessors({
     enumerable: true,
-    get() {
-      return new Maker(
-        this[DATAVIEW],
-        this[OFFSET] + offset,
-        fixedLength ?? byteLengthOf(this) - offset,
-      )
-    },
+    get: substructGetter(viewMaker<T>(ctor), byteOffset ?? 0, fixedLength, DATAVIEW, OFFSET),
   }) as StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T>
+}
+
+/**
+ * The getter of a `substruct` field. Separate functions for a fixed length and one from the outer
+ * struct's bytes, made from parameters rather than `const`s, for the reason in `newMaker`
+ * (internals.ts).
+ */
+function substructGetter<T>(
+  Maker: ViewMaker<T>,
+  offset: number,
+  fixedLength: number | undefined,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+): (this: StructInternals) => T {
+  return fixedLength === undefined
+    ? function () {
+        return new Maker(this[DATAVIEW], this[OFFSET] + offset, byteLengthOf(this) - offset)
+      }
+    : function () {
+        return new Maker(this[DATAVIEW], this[OFFSET] + offset, fixedLength)
+      }
 }
 
 /**

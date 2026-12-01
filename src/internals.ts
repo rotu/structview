@@ -48,20 +48,35 @@ const makers = new WeakMap<object, ViewMaker<unknown>>()
 export function viewMaker<T>(ctor: { readonly prototype: unknown }): ViewMaker<T> {
   let maker = makers.get(ctor)
   if (maker === undefined) {
-    maker = function (
-      this: StructInternals,
-      dataView: DataView,
-      offset: number,
-      length: number | undefined,
-    ) {
-      this[dataViewKey] = dataView
-      this[offsetKey] = offset
-      this[lengthKey] = length
-    } as unknown as ViewMaker<unknown>
+    maker = newMaker(dataViewKey, offsetKey, lengthKey)
     maker.prototype = ctor.prototype
     makers.set(ctor, maker)
   }
   return maker as ViewMaker<T>
+}
+
+/**
+ * A new constructor function that stores a struct's DataView, offset, and length. It reads the keys
+ * from parameters rather than from this module's `const`s, which keeps it small: V8 checks before
+ * each read of a `const` from an enclosing scope that it has been initialized, and those checks
+ * count towards the budget of bytecode V8 will inline into one optimized function. Parameters that
+ * are never reassigned have no such check, and V8 still treats them as constants.
+ */
+function newMaker(
+  dataViewKey: typeof DATAVIEW,
+  offsetKey: typeof OFFSET,
+  lengthKey: typeof LENGTH,
+): ViewMaker<unknown> {
+  return function (
+    this: StructInternals,
+    dataView: DataView,
+    offset: number,
+    length: number | undefined,
+  ) {
+    this[dataViewKey] = dataView
+    this[offsetKey] = offset
+    this[lengthKey] = length
+  } as unknown as ViewMaker<unknown>
 }
 
 /** The shared DataView of each buffer, made on first use */
@@ -87,10 +102,31 @@ export function bufferDataView(buffer: ArrayBufferLike): DataView {
  *
  * @throws {TypeError} If the buffer is detached, or has shrunk to end before the struct starts
  */
-export function byteLengthOf(struct: StructInternals): number {
-  const length = struct[lengthKey]
-  if (length !== undefined) return length
-  const rest = struct[dataViewKey].byteLength - struct[offsetKey]
-  if (rest < 0) throw new TypeError("The struct is out of bounds of its buffer")
-  return rest
+export const byteLengthOf: (struct: StructInternals) => number = byteLengthOfWith(
+  dataViewKey,
+  offsetKey,
+  lengthKey,
+)
+
+/** `byteLengthOf`, with the keys as parameters for the reason in `newMaker` */
+function byteLengthOfWith(
+  dataViewKey: typeof DATAVIEW,
+  offsetKey: typeof OFFSET,
+  lengthKey: typeof LENGTH,
+): (struct: StructInternals) => number {
+  return function byteLengthOf(struct) {
+    const length = struct[lengthKey]
+    if (length !== undefined) return length
+    const rest = struct[dataViewKey].byteLength - struct[offsetKey]
+    return rest < 0 ? throwOutOfBounds() : rest
+  }
+}
+
+/**
+ * Throw the error for a struct past the end of its buffer. A separate function so that the code
+ * that checks stays small: V8 inlines a function only within a budget of bytecode, and a `throw`
+ * with its message would spend that budget on a path that hardly ever runs.
+ */
+function throwOutOfBounds(): never {
+  throw new TypeError("The struct is out of bounds of its buffer")
 }

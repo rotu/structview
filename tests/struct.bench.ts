@@ -379,3 +379,36 @@ test("nested_access", async ({ bench }) => {
   // About 4-5x. When every struct was a DataView, it was 105-200x.
   expectWithinRatio(results, "nested structs", "DataView", 10)
 })
+
+test("nested_access_repeated", async ({ bench }) => {
+  const results = await bench.compare(
+    bench("DataView", () => {
+      const dv = meshDataView
+      let sum = 0
+      for (let o = 0; o < TRIANGLE_COUNT * 50; o += 50) {
+        sum += dv.getFloat32(o, true) + dv.getFloat32(o + 4, true) + dv.getFloat32(o + 8, true)
+        for (let v = o + 12; v < o + 48; v += 12) {
+          sum += dv.getFloat32(v, true) + dv.getFloat32(v + 4, true) + dv.getFloat32(v + 8, true)
+        }
+      }
+      sink += sum
+    }),
+    bench("nested structs, reached again for each field", () => {
+      let sum = 0
+      for (let i = 0; i < mesh.length; i++) {
+        const t = mesh.item(i)
+        sum += t.normal.x + t.normal.y + t.normal.z
+        for (let j = 0; j < 3; j++) {
+          sum += t.vertices.item(j).x + t.vertices.item(j).y + t.vertices.item(j).z
+        }
+      }
+      sink += sum
+    }),
+    interleaved,
+  )
+  // Many struct accesses in one function. V8 inlines only so much bytecode into one optimized
+  // function (920 bytes in Node 22-26), and past that, item() and substruct getters are calls and
+  // the structs they make are allocated: this was about 40x before item(), Maker, and the
+  // substruct getters were made smaller. Keep the code on this path small.
+  expectWithinRatio(results, "nested structs, reached again for each field", "DataView", 10)
+})
