@@ -7,12 +7,21 @@
  *   from mod.ts: none of this is public API.
  */
 
+// Code in this file uses the non-exported constants below, as other modules use local copies of
+// the imports. V8 does not treat a module's exported (or imported) bindings as constants, so in a
+// function shared by many struct classes, `this[DATAVIEW]` with the export would be a generic
+// lookup: in the shared `Maker`, that made creating structs 10-40x slower once 4 or more array
+// classes had used it.
+
 /** The DataView of the struct's whole buffer */
-export const DATAVIEW: unique symbol = Symbol("structview.dataView")
+const dataViewKey: unique symbol = Symbol("structview.dataView")
+export const DATAVIEW: typeof dataViewKey = dataViewKey
 /** Where the struct starts in that DataView, which is also where it starts in the buffer */
-export const OFFSET: unique symbol = Symbol("structview.offset")
+const offsetKey: unique symbol = Symbol("structview.offset")
+export const OFFSET: typeof offsetKey = offsetKey
 /** The struct's length in bytes, or `undefined` if it runs to the end of the buffer */
-export const LENGTH: unique symbol = Symbol("structview.length")
+const lengthKey: unique symbol = Symbol("structview.length")
+export const LENGTH: typeof lengthKey = lengthKey
 
 /** A struct, seen from inside the library */
 export interface StructInternals {
@@ -45,9 +54,9 @@ export function viewMaker<T>(ctor: { readonly prototype: unknown }): ViewMaker<T
       offset: number,
       length: number | undefined,
     ) {
-      this[DATAVIEW] = dataView
-      this[OFFSET] = offset
-      this[LENGTH] = length
+      this[dataViewKey] = dataView
+      this[offsetKey] = offset
+      this[lengthKey] = length
     } as unknown as ViewMaker<unknown>
     maker.prototype = ctor.prototype
     makers.set(ctor, maker)
@@ -79,9 +88,9 @@ export function bufferDataView(buffer: ArrayBufferLike): DataView {
  * @throws {TypeError} If the buffer is detached, or has shrunk to end before the struct starts
  */
 export function byteLengthOf(struct: StructInternals): number {
-  const length = struct[LENGTH]
+  const length = struct[lengthKey]
   if (length !== undefined) return length
-  const rest = struct[DATAVIEW].byteLength - struct[OFFSET]
+  const rest = struct[dataViewKey].byteLength - struct[offsetKey]
   if (rest < 0) throw new TypeError("The struct is out of bounds of its buffer")
   return rest
 }
