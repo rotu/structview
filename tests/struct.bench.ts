@@ -205,10 +205,10 @@ test("update_particles", async ({ bench }) => {
     interleaved,
   )
   // Node 22 is the exception: a getter that has seen many struct classes is slow there to read the
-  // struct's symbol-keyed DataView and offset (about 14x; Node 24 and later, about 1.4x)
+  // struct's symbol-keyed DataView and offset (about 14-20x in CI; Node 24 and later, about 1.4x)
   expectWithinRatio(results, "struct per particle", "DataView per particle", {
     default: 1.5,
-    node22: 20,
+    node22: 30,
   })
 })
 
@@ -232,10 +232,10 @@ test("sum_field", async ({ bench }) => {
     }),
     interleaved,
   )
-  // Node 22: about 7.5x, as in update_particles
+  // Node 22: about 7-9x in CI, as in update_particles
   expectWithinRatio(results, "struct per particle", "DataView per particle", {
     default: 1.5,
-    node22: 10,
+    node22: 15,
   })
 })
 
