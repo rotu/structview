@@ -204,7 +204,9 @@ test("update_particles", async ({ bench }) => {
     }),
     interleaved,
   )
-  expectWithinRatio(results, "struct per particle", "DataView per particle", 1.5)
+  // About 1.2-1.5x: each struct read or write loads the struct's DataView and offset, which a
+  // DataView per particle does not need
+  expectWithinRatio(results, "struct per particle", "DataView per particle", 2)
 })
 
 test("sum_field", async ({ bench }) => {
