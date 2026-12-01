@@ -11,6 +11,7 @@ import {
   i8,
   type ScalarType,
   Struct,
+  structByteOffset,
   structBytes,
   substruct,
   u16,
@@ -479,7 +480,11 @@ test("struct array iterator", () => {
   expect(it.next().value?.x).toBe(10)
   expect([...ar].map((el) => el.x)).toEqual([10, 20, 30])
   expect([...it].map((el) => el.x)).toEqual([20, 30])
-  expect(it.next()).toEqual({ value: undefined, done: true })
+  // Once done, the value is a view just past the last item (so V8 can avoid allocating items)
+  const end = it.next()
+  expect(end.done).toBe(true)
+  expect(end.value).toBeInstanceOf(El)
+  expect(structByteOffset(end.value)).toBe(6)
 
   // The length is read when iteration starts: items added by growing the buffer are not visited
   const seen = []

@@ -56,9 +56,11 @@ export interface StructArray<Item extends object> extends Struct, Iterable<Item>
   subarray(begin?: number, end?: number): StructArray<Item>
   /**
    * Iterate over views of the items. The length is read when iteration starts, so items added by
-   * growing a resizable buffer during iteration are not visited.
+   * growing a resizable buffer during iteration are not visited. Once done, `next()` returns a view
+   * just past the last item as `value` rather than `undefined`; `for..of`, spreading, and
+   * destructuring never look at it. That lets V8 avoid allocating the items in a `for..of` loop.
    */
-  [Symbol.iterator](): IterableIterator<Item>
+  [Symbol.iterator](): IterableIterator<Item, Item>
 }
 
 /** An array of scalar values, such as `defineArray({ of: f32 })` */
@@ -318,7 +320,7 @@ function structArrayClass<Item extends object>(
    * closure: V8 then inlines `next` into a `for..of` loop, and can avoid allocating the items and
    * the iterator results. A class per array class, so that `Maker` and `byteStride` are constants.
    */
-  class Iterator implements IterableIterator<Item> {
+  class Iterator implements IterableIterator<Item, Item> {
     readonly dataView: DataView
     readonly start: number
     readonly length: number
@@ -328,16 +330,18 @@ function structArrayClass<Item extends object>(
       this.start = start
       this.length = length
     }
-    next(): IteratorResult<Item> {
+    // One `return` of one object literal, with a struct as `value` even when `done` (the struct
+    // just past the last item). V8 avoids allocating the result and the item in a `for..of` loop
+    // only if both are always the same object: with two `return`s, or `value` sometimes
+    // `undefined`, it allocates both for every item.
+    next(): IteratorResult<Item, Item> {
       const index = this.index
-      if (index < this.length) {
-        this.index = index + 1
-        return {
-          value: new Maker(this.dataView, this.start + byteStride * index, byteStride),
-          done: false,
-        }
-      }
-      return { value: undefined, done: true }
+      const done = index >= this.length
+      if (!done) this.index = index + 1
+      return {
+        value: new Maker(this.dataView, this.start + byteStride * index, byteStride),
+        done,
+      } as IteratorResult<Item, Item>
     }
     [Symbol.iterator](): this {
       return this
@@ -391,7 +395,7 @@ function structArrayClass<Item extends object>(
      * Iterate over the items in the array. The length is read when iteration starts, so items added
      * by growing a resizable buffer during iteration are not visited.
      */
-    [Symbol.iterator](): IterableIterator<Item> {
+    [Symbol.iterator](): IterableIterator<Item, Item> {
       const self = this as unknown as StructInternals
       return new Iterator(self[DATAVIEW], self[OFFSET], this.length)
     }
@@ -420,13 +424,16 @@ function scalarArrayClass<T>(
       this.start = start
       this.length = length
     }
-    next(): IteratorResult<T> {
+    // One `return` of one object literal, so V8 can avoid allocating the result; see the iterator
+    // for arrays of structs
+    next(): IteratorResult<T, undefined> {
       const index = this.index
-      if (index < this.length) {
-        this.index = index + 1
-        return { value: type.decode(this.dataView, this.start + byteStride * index), done: false }
-      }
-      return { value: undefined, done: true }
+      const done = index >= this.length
+      if (!done) this.index = index + 1
+      return {
+        value: done ? undefined : type.decode(this.dataView, this.start + byteStride * index),
+        done,
+      } as IteratorResult<T, undefined>
     }
     [Symbol.iterator](): this {
       return this
