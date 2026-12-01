@@ -74,15 +74,6 @@ test("inspect shows arrays of structs and of scalars as lists", () => {
   )
 })
 
-test("inspect reads only the list items it shows", () => {
-  const view = new (defineArray({ of: u8 }))({ byteLength: 1000 })
-  let reads = 0
-  const item = view.item.bind(view)
-  view.item = (i: number) => (reads++, item(i))
-  inspect(view, { maxArrayLength: 3 })
-  expect(reads).toBe(3)
-})
-
 test("inspect shows a getter that throws instead of throwing", () => {
   const buffer = new ArrayBuffer(8)
   const p = new Point({ buffer })

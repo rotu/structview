@@ -1,4 +1,5 @@
-import { decodeUtf8, encodeUtf8Into, softDecodeUtf8, softEncodeUtf8Into } from "#src/utf8.ts"
+import { softDecodeUtf8 as decode, softEncodeUtf8Into as encodeInto } from "#src/utf8.ts"
+import { defineStruct, string } from "#src/mod.ts"
 import { describe, expect, test, vi } from "vitest"
 
 const R = "�" // U+FFFD REPLACEMENT CHARACTER
@@ -84,12 +85,9 @@ const ENCODE_INTO_CASES: [text: string, size: number, bytes: number[]][] = [
   ["\ud800", 2, [0x00, 0x00]],
 ]
 
-const implementations = {
-  "pure-JS": { decode: softDecodeUtf8, encodeInto: softEncodeUtf8Into },
-  "the one in use": { decode: decodeUtf8, encodeInto: encodeUtf8Into },
-}
-
-describe.each(Object.entries(implementations))("UTF-8, %s", (_, { decode, encodeInto }) => {
+// The pure-JS decoder and encoder, which string fields use where TextDecoder and TextEncoder are
+// missing
+describe("pure-JS UTF-8", () => {
   test.each(DECODE_CASES)("decodes %j", (bytes, text) => {
     expect(decode(Uint8Array.from(bytes))).toBe(text)
   })
@@ -114,6 +112,19 @@ describe.each(Object.entries(implementations))("UTF-8, %s", (_, { decode, encode
     const written = dest.indexOf(0)
     expect(decode(dest.subarray(0, written))).toBe(text)
   })
+})
+
+test("string fields keep a leading byte order mark, and stop at a character boundary", () => {
+  // With whichever decoder and encoder are in use (TextDecoder and TextEncoder under Node)
+  const S = defineStruct({ text: string(0, 6) })
+  const bytes = new Uint8Array(6)
+  const s = new S(bytes)
+  bytes.set([0xef, 0xbb, 0xbf, 0x41])
+  expect(s.text).toBe("\ufeffA")
+  s.text = "ab€c" // exactly 6 bytes
+  expect([...bytes]).toEqual([0x61, 0x62, 0xe2, 0x82, 0xac, 0x63])
+  s.text = "abcd€" // the € would need bytes 5 to 7: left out
+  expect([...bytes]).toEqual([0x61, 0x62, 0x63, 0x64, 0x00, 0x00])
 })
 
 test("string fields work without TextDecoder and TextEncoder", async () => {

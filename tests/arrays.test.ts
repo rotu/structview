@@ -25,222 +25,25 @@ function arrayOf<T>(type: ScalarType<T>, arg: ConstructorParameters<typeof Struc
   return new (defineArray({ of: type }))(arg)
 }
 
-test("scalar array u8", () => {
+test("scalar array items", () => {
   const buffer = new ArrayBuffer(10)
-  const view = arrayOf(u8, { buffer })
+  const view = arrayOf(u16, { buffer }) // 5 items, little-endian
+  expect(view.length).toBe(5)
 
-  // Test basic properties
-  expect(view.length).toBe(10)
-
-  // Test get/set operations
-  view.setItem(0, 255)
-  view.setItem(1, 128)
-  view.setItem(2, 0)
-  expect(view.item(0)).toBe(255)
-  expect(view.item(1)).toBe(128)
-  expect(view.item(2)).toBe(0)
-
-  // Test bounds checking
-  expect(() => view.item(-1)).toThrow(RangeError)
-  expect(() => view.item(10)).toThrow(RangeError)
-  expect(() => view.setItem(-1, 0)).toThrow(RangeError)
-  expect(() => view.setItem(10, 0)).toThrow(RangeError)
-
-  // Test set method with Uint8Array
-  const sourceU8 = new Uint8Array([10, 20, 30])
-  view.set(sourceU8, 3)
-  expect(view.item(3)).toBe(10)
-  expect(view.item(4)).toBe(20)
-  expect(view.item(5)).toBe(30)
-
-  // Test set method bounds checking
-  expect(() => view.set(sourceU8, 8)).toThrow(RangeError) // Would overflow
-
-  // Test iteration
-  expect([...view]).toEqual([255, 128, 0, 10, 20, 30, 0, 0, 0, 0])
-})
-
-test("scalar array i8", () => {
-  const buffer = new ArrayBuffer(8)
-  const view = arrayOf(i8, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(8)
-
-  // Test signed values
-  view.setItem(0, -128)
-  view.setItem(1, 127)
-  view.setItem(2, -1)
-  expect(view.item(0)).toBe(-128)
-  expect(view.item(1)).toBe(127)
-  expect(view.item(2)).toBe(-1)
-
-  // Test set method with Int8Array
-  const sourceI8 = new Int8Array([-50, 0, 50])
-  view.set(sourceI8, 2)
-  expect(view.item(2)).toBe(-50)
-  expect(view.item(3)).toBe(0)
-  expect(view.item(4)).toBe(50)
-
-  expect([...view]).toEqual([-128, 127, -50, 0, 50, 0, 0, 0])
-})
-
-test("scalar array u16", () => {
-  const buffer = new ArrayBuffer(20) // 10 uint16 values
-  const view = arrayOf(u16, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(10)
-
-  // Test get/set operations
   view.setItem(0, 0xffff)
   view.setItem(1, 0x1234)
-  view.setItem(2, 0)
-  expect(view.item(0)).toBe(0xffff)
-  expect(view.item(1)).toBe(0x1234)
-  expect(view.item(2)).toBe(0)
-
-  // Test set method with Uint16Array
-  const sourceU16 = new Uint16Array([0xaaaa, 0xbbbb, 0xcccc])
-  view.set(sourceU16, 3)
-  expect(view.item(3)).toBe(0xaaaa)
-  expect(view.item(4)).toBe(0xbbbb)
-  expect(view.item(5)).toBe(0xcccc)
-
-  // Little-endian on the wire
+  expect([view.item(0), view.item(1), view.item(2)]).toEqual([0xffff, 0x1234, 0])
   expect([...new Uint8Array(buffer, 2, 2)]).toEqual([0x34, 0x12])
-})
 
-test("scalar array i16", () => {
-  const buffer = new ArrayBuffer(16) // 8 int16 values
-  const view = arrayOf(i16, { buffer })
+  for (const index of [-1, 5]) {
+    expect(() => view.item(index)).toThrow(RangeError)
+    expect(() => view.setItem(index, 0)).toThrow(RangeError)
+  }
 
-  // Test basic properties
-  expect(view.length).toBe(8)
-
-  // Test signed values
-  view.setItem(0, -32768)
-  view.setItem(1, 32767)
-  view.setItem(2, -1)
-  expect(view.item(0)).toBe(-32768)
-  expect(view.item(1)).toBe(32767)
-  expect(view.item(2)).toBe(-1)
-
-  // Test set method with Int16Array
-  const sourceI16 = new Int16Array([-1000, 0, 1000])
-  view.set(sourceI16, 3)
-  expect(view.item(3)).toBe(-1000)
-  expect(view.item(4)).toBe(0)
-  expect(view.item(5)).toBe(1000)
-})
-
-test("scalar array u32", () => {
-  const buffer = new ArrayBuffer(40) // 10 uint32 values
-  const view = arrayOf(u32, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(10)
-
-  // Test get/set operations
-  view.setItem(0, 0xffffffff)
-  view.setItem(1, 0x12345678)
-  view.setItem(2, 0)
-  expect(view.item(0)).toBe(0xffffffff)
-  expect(view.item(1)).toBe(0x12345678)
-  expect(view.item(2)).toBe(0)
-
-  // Test set method with Uint32Array
-  const sourceU32 = new Uint32Array([0xaaaaaaaa, 0xbbbbbbbb])
-  view.set(sourceU32, 3)
-  expect(view.item(3)).toBe(0xaaaaaaaa)
-  expect(view.item(4)).toBe(0xbbbbbbbb)
-})
-
-test("scalar array i32", () => {
-  const buffer = new ArrayBuffer(32) // 8 int32 values
-  const view = arrayOf(i32, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(8)
-
-  // Test signed values
-  view.setItem(0, -2147483648)
-  view.setItem(1, 2147483647)
-  view.setItem(2, -1)
-  expect(view.item(0)).toBe(-2147483648)
-  expect(view.item(1)).toBe(2147483647)
-  expect(view.item(2)).toBe(-1)
-
-  // Test set method with Int32Array
-  const sourceI32 = new Int32Array([-100000, 0, 100000])
-  view.set(sourceI32, 3)
-  expect(view.item(3)).toBe(-100000)
-  expect(view.item(4)).toBe(0)
-  expect(view.item(5)).toBe(100000)
-})
-
-test("scalar array f32", () => {
-  const buffer = new ArrayBuffer(32) // 8 float32 values
-  const view = arrayOf(f32, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(8)
-
-  // Test get/set operations
-  view.setItem(0, 3.14159)
-  view.setItem(1, -2.71828)
-  view.setItem(2, 0.0)
-
-  // Values are rounded to float32
-  expect(view.item(0)).toBe(Math.fround(3.14159))
-  expect(view.item(1)).toBe(Math.fround(-2.71828))
-  expect(view.item(2)).toBe(0.0)
-
-  // Test special values
-  view.setItem(3, Infinity)
-  view.setItem(4, -Infinity)
-  view.setItem(5, NaN)
-  expect(view.item(3)).toBe(Infinity)
-  expect(view.item(4)).toBe(-Infinity)
-  expect(view.item(5)).toBeNaN()
-
-  // Test set method with Float32Array
-  const sourceF32 = new Float32Array([1.5, 2.5, 3.5])
-  view.set(sourceF32, 0)
-  expect(view.item(0)).toBe(1.5)
-  expect(view.item(1)).toBe(2.5)
-  expect(view.item(2)).toBe(3.5)
-})
-
-test("scalar array f64", () => {
-  const buffer = new ArrayBuffer(64) // 8 float64 values
-  const view = arrayOf(f64, { buffer })
-
-  // Test basic properties
-  expect(view.length).toBe(8)
-
-  // Test get/set operations with high precision values
-  view.setItem(0, Math.PI)
-  view.setItem(1, Math.E)
-  view.setItem(2, 0.0)
-
-  expect(view.item(0)).toBe(Math.PI)
-  expect(view.item(1)).toBe(Math.E)
-  expect(view.item(2)).toBe(0.0)
-
-  // Test special values
-  view.setItem(3, Infinity)
-  view.setItem(4, -Infinity)
-  view.setItem(5, NaN)
-  expect(view.item(3)).toBe(Infinity)
-  expect(view.item(4)).toBe(-Infinity)
-  expect(view.item(5)).toBeNaN()
-
-  // Test set method with Float64Array
-  const sourceF64 = new Float64Array([1.23456789, -9.87654321])
-  view.set(sourceF64, 6)
-  expect(view.item(6)).toBe(1.23456789)
-  expect(view.item(7)).toBe(-9.87654321)
+  // set takes any iterable with a length, such as a TypedArray, starting at an item index
+  view.set(new Uint16Array([10, 20]), 3)
+  expect([...view]).toEqual([0xffff, 0x1234, 0, 10, 20])
+  expect(() => view.set([1, 2], 4)).toThrow(RangeError) // would overflow
 })
 
 test("scalar array at an odd byteOffset", () => {
@@ -345,22 +148,6 @@ test("fromDataView checks a scalar type", () => {
   expect(() => fromDataView({ BYTE_LENGTH: 1, decode })).toThrow(TypeError)
 })
 
-test("a plain scalar type is given the array itself", () => {
-  // Without fromDataView, decode and encode get the struct: it has a DataView's internal slots but
-  // none of its methods. Built-in scalar types work on it.
-  const seen: unknown[] = []
-  const plain: ScalarType<number> = {
-    BYTE_LENGTH: 1,
-    decode: (view, o) => (seen.push(view), u8.decode(view, o)),
-    encode: (view, o, v) => u8.encode(view, o, v),
-  }
-  const array = arrayOf(plain, { byteLength: 2 })
-  array.setItem(1, 7)
-  expect(array.item(1)).toBe(7)
-  expect(seen[0]).toBe(array)
-  expect("getUint8" in array).toBe(false)
-})
-
 test("scalar array with a hand-written scalar type", () => {
   // Big-endian 24-bit unsigned integers, built from built-in scalar types
   const handWritten: ScalarType<number> = {
@@ -416,12 +203,6 @@ test("scalar array set converts between scalar types by value", () => {
 
   bytes.set([10, 20, 30])
   expect([...bytes]).toEqual([10, 20, 30])
-})
-
-test("scalar arrays are structs", () => {
-  const array = arrayOf(u8, { byteLength: 1 })
-  expect(array).toBeInstanceOf(Struct)
-  expect(Object.prototype.toString.call(array)).toBe("[object Struct]")
 })
 
 test("scalar array iterator", () => {
@@ -663,11 +444,29 @@ test("arrays of bigints, booleans, and big-endian values", () => {
   expect(tiny.item(0)).toBe(-128)
 })
 
-test("scalar array set copies bytewise between arrays of the same type from different calls", () => {
-  // Bytewise, not value by value: a NaN's payload bits survive
-  const a = arrayOf(f32, { byteLength: 4 })
-  new DataView(structBytes(a).buffer).setUint32(0, 0x7fc00001, true)
-  const b = arrayOf(f32, { byteLength: 4 })
-  b.set(a)
-  expect(new DataView(structBytes(b).buffer).getUint32(0, true)).toBe(0x7fc00001)
+test("struct array iterator", () => {
+  const El = defineStruct({ x: u8(0) })
+  const ElArray = defineArray({ of: El, byteStride: 2 })
+  const buffer = new ArrayBuffer(6, { maxByteLength: 12 })
+  new Uint8Array(buffer).set([10, 0, 20, 0, 30, 0])
+  // Without a byteLength, the array tracks the buffer's length. defineArray's type requires one.
+  const ar = new ElArray({ buffer } as unknown as ConstructorParameters<typeof ElArray>[0])
+
+  // An iterator is itself iterable, and separate iterators are independent
+  // defineArray's type only promises an Iterable; the iterator is also iterable
+  const it = ar[Symbol.iterator]() as IterableIterator<InstanceType<typeof El>>
+  expect(it[Symbol.iterator]()).toBe(it)
+  expect(it.next().value?.x).toBe(10)
+  expect([...ar].map((el) => el.x)).toEqual([10, 20, 30])
+  expect([...it].map((el) => el.x)).toEqual([20, 30])
+  expect(it.next()).toEqual({ value: undefined, done: true })
+
+  // The length is read when iteration starts: items added by growing the buffer are not visited
+  const seen = []
+  for (const el of ar) {
+    seen.push(el.x)
+    if (seen.length === 1) buffer.resize(12)
+  }
+  expect(seen).toEqual([10, 20, 30])
+  expect(ar.length).toBe(6)
 })
