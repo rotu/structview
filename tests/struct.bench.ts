@@ -409,6 +409,12 @@ test("nested_access_repeated", async ({ bench }) => {
   // Many struct accesses in one function. V8 inlines only so much bytecode into one optimized
   // function (920 bytes in Node 22-26), and past that, item() and substruct getters are calls and
   // the structs they make are allocated: this was about 40x before item(), Maker, and the
-  // substruct getters were made smaller. Keep the code on this path small.
-  expectWithinRatio(results, "nested structs, reached again for each field", "DataView", 10)
+  // substruct getters were made smaller. Keep the code on this path small. About 2x in Node 26,
+  // which needs about 700 bytes for this loop. Node 24 needs about 1200 (65-90x): it charges
+  // functions over 27 bytes to the budget, where Node 26 inlines up to 30 bytes for free, and Maker
+  // is 29 (three symbol-keyed stores, which cannot be written smaller).
+  expectWithinRatio(results, "nested structs, reached again for each field", "DataView", {
+    default: 10,
+    node24: 150,
+  })
 })
