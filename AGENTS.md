@@ -43,6 +43,8 @@ Pass `interleaved` (from `tests/bench-ratio.ts`) to every `bench.compare` call, 
 
 CI runs the benchmarks on Node 24 and 26, not 22: struct code is known to be several times slower in Node 22 (see below), and that is accepted rather than tracked. On Node 22, `expectWithinRatio` prints ratios without checking them. A limit can be one number, or `{ default, node26: … }` when one Node major version differs a lot; prefer one number.
 
+`docs/performance.md` lists the V8 optimization pitfalls found so far, with how to detect and avoid each. Read it before changing code on a hot path (field accessors, `Maker`, array methods, iterators).
+
 A struct is a plain object holding the DataView of its whole buffer (one per buffer, shared by every struct over it), where it starts in that DataView, and its length, under symbol keys (`src/internals.ts`). Field accessors call the DataView's methods. Making a struct makes no DataView: creating a DataView is far slower than creating a small object, and V8 can often avoid allocating a struct at all. Some findings to keep in mind before changing this:
 
 - V8 avoids allocating a short-lived object only where it can see where the object is made and used, and never for an instance of a class that `extends` another (every struct class does). So `item(i)`, iteration, and `substruct` fields make structs with `viewMaker`: a plain function whose `prototype` is the struct class's. `Object.create`, `Reflect.construct`, `Object.setPrototypeOf` and `__proto__` in a literal were all slower, most of them much slower.
