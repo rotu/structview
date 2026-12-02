@@ -63,31 +63,52 @@ function accessors<T>(
 }
 
 /**
- * Make `field` a scalar type too, by giving it `BYTE_LENGTH`, `decode`, and `encode`, then freeze
- * it. Fields keep their own getters and setters, so field access does not go through `decode` and
- * `encode`: those are for arrays.
+ * A built-in scalar type: a field factory that is also a scalar type, with `BYTE_LENGTH`, `decode`,
+ * and `encode`. The field's accessors call `decode` and `encode` too, so each type is written
+ * once.
  */
 function scalarField<T>(
-  field: (fieldOffset: number) => StructPropertyDescriptor<T>,
+  name: string,
   byteLength: number,
   decode: ScalarType<T>["decode"],
   encode: ScalarType<T>["encode"],
 ): ScalarField<T> {
+  // A method of an object literal, so that the function is named after the type (`u8.name`)
+  const field = {
+    [name](fieldOffset: number): StructPropertyDescriptor<T> {
+      return scalarAccessors(decode, encode, fieldOffset, DATAVIEW, OFFSET)
+    },
+  }[name]
   return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
+}
+
+/**
+ * The accessors of a scalar field. One getter and setter for every built-in type, given that type's
+ * `decode` and `encode`: once V8 inlines the getter where a field is read, `decode` is a constant
+ * there and is inlined too. Everything they use comes in as a parameter, so neither has a check
+ * that a `const` has been initialized, and both stay small enough for V8 to inline without counting
+ * them against its budget (see docs/performance.md).
+ */
+function scalarAccessors<T>(
+  decode: ScalarType<T>["decode"],
+  encode: ScalarType<T>["encode"],
+  fieldOffset: number,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+): StructPropertyDescriptor<T> {
+  return accessors({
+    get() {
+      return decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
+    },
+    set(value) {
+      encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
+    },
+  })
 }
 
 /** Field for a 8-bit unsigned integer */
 export const u8: ScalarField<number> = scalarField<number>(
-  function u8(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getUint8(this[OFFSET] + fieldOffset)
-      },
-      set(value) {
-        this[DATAVIEW].setUint8(this[OFFSET] + fieldOffset, value)
-      },
-    })
-  },
+  "u8",
   1,
   (dv, o) => dv.getUint8(o),
   (dv, o, v) => {
@@ -96,16 +117,7 @@ export const u8: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 16-bit unsigned integer */
 export const u16: ScalarField<number> = scalarField<number>(
-  function u16(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getUint16(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setUint16(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "u16",
   2,
   (dv, o) => dv.getUint16(o, true),
   (dv, o, v) => {
@@ -114,16 +126,7 @@ export const u16: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 32-bit unsigned integer */
 export const u32: ScalarField<number> = scalarField<number>(
-  function u32(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getUint32(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setUint32(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "u32",
   4,
   (dv, o) => dv.getUint32(o, true),
   (dv, o, v) => {
@@ -132,16 +135,7 @@ export const u32: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 64-bit unsigned integer */
 export const u64: ScalarField<bigint> = scalarField<bigint>(
-  function u64(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getBigUint64(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setBigUint64(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "u64",
   8,
   (dv, o) => dv.getBigUint64(o, true),
   (dv, o, v) => {
@@ -150,16 +144,7 @@ export const u64: ScalarField<bigint> = scalarField<bigint>(
 )
 /** Field for a little-endian 8-bit signed integer */
 export const i8: ScalarField<number> = scalarField<number>(
-  function i8(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getInt8(this[OFFSET] + fieldOffset)
-      },
-      set(value) {
-        this[DATAVIEW].setInt8(this[OFFSET] + fieldOffset, value)
-      },
-    })
-  },
+  "i8",
   1,
   (dv, o) => dv.getInt8(o),
   (dv, o, v) => {
@@ -168,16 +153,7 @@ export const i8: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 16-bit signed integer */
 export const i16: ScalarField<number> = scalarField<number>(
-  function i16(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getInt16(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setInt16(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "i16",
   2,
   (dv, o) => dv.getInt16(o, true),
   (dv, o, v) => {
@@ -186,16 +162,7 @@ export const i16: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 32-bit signed integer */
 export const i32: ScalarField<number> = scalarField<number>(
-  function i32(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getInt32(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setInt32(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "i32",
   4,
   (dv, o) => dv.getInt32(o, true),
   (dv, o, v) => {
@@ -204,16 +171,7 @@ export const i32: ScalarField<number> = scalarField<number>(
 )
 /** Field for a little-endian 64-bit signed integer */
 export const i64: ScalarField<bigint> = scalarField<bigint>(
-  function i64(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getBigInt64(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setBigInt64(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "i64",
   8,
   (dv, o) => dv.getBigInt64(o, true),
   (dv, o, v) => {
@@ -277,16 +235,7 @@ export function bigintle(
 
 /** Field for a little-endian 16-bit binary float (float16_t) */
 export const f16: ScalarField<number> = scalarField<number>(
-  function f16(fieldOffset) {
-    return accessors({
-      get() {
-        return getFloat16(this[DATAVIEW], this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        setFloat16(this[DATAVIEW], this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "f16",
   2,
   (dv, o) => getFloat16(dv, o, true),
   (dv, o, v) => {
@@ -296,16 +245,7 @@ export const f16: ScalarField<number> = scalarField<number>(
 
 /** Field for a little-endian 32-bit binary float (float32_t) */
 export const f32: ScalarField<number> = scalarField<number>(
-  function f32(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getFloat32(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setFloat32(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "f32",
   4,
   (dv, o) => dv.getFloat32(o, true),
   (dv, o, v) => {
@@ -315,16 +255,7 @@ export const f32: ScalarField<number> = scalarField<number>(
 
 /** Field for a little-endian 64-bit binary float (float64_t) */
 export const f64: ScalarField<number> = scalarField<number>(
-  function f64(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getFloat64(this[OFFSET] + fieldOffset, true)
-      },
-      set(value) {
-        this[DATAVIEW].setFloat64(this[OFFSET] + fieldOffset, value, true)
-      },
-    })
-  },
+  "f64",
   8,
   (dv, o) => dv.getFloat64(o, true),
   (dv, o, v) => {
@@ -378,16 +309,7 @@ export function bytes(
 
 /** Field for a boolean stored in a byte (0 = false, nonzero = true) True will be stored as 1 */
 export const bool: ScalarField<boolean> = scalarField<boolean>(
-  function bool(fieldOffset) {
-    return accessors({
-      get() {
-        return Boolean(this[DATAVIEW].getUint8(this[OFFSET] + fieldOffset))
-      },
-      set(value) {
-        this[DATAVIEW].setUint8(this[OFFSET] + fieldOffset, value ? 1 : 0)
-      },
-    })
-  },
+  "bool",
   1,
   (dv, o) => Boolean(dv.getUint8(o)),
   (dv, o, v) => {
@@ -465,24 +387,23 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   if (typeof type.decode !== "function" || typeof type.encode !== "function") {
     throw new TypeError("decode and encode must be functions")
   }
-  return scalarField<T>(
-    function (fieldOffset) {
-      return accessors({
-        enumerable: true,
-        get() {
-          return type.decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
-        },
-        set(value) {
-          type.encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
-        },
-      })
-    },
-    byteLength,
-    (dv, o) => type.decode(dv, o),
-    (dv, o, v) => {
-      type.encode(dv, o, v)
-    },
-  )
+  // Accessors of its own, which call `decode` and `encode` as methods of `type`, as it may expect
+  const field = function (fieldOffset: number): StructPropertyDescriptor<T> {
+    return accessors({
+      enumerable: true,
+      get() {
+        return type.decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
+      },
+      set(value) {
+        type.encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
+      },
+    })
+  }
+  const decode: ScalarType<T>["decode"] = (dv, o) => type.decode(dv, o)
+  const encode: ScalarType<T>["encode"] = (dv, o, v) => {
+    type.encode(dv, o, v)
+  }
+  return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
 }
 
 /**
@@ -569,16 +490,7 @@ export function typedArray<T>(
 
 /** Field for a big-endian 16-bit unsigned integer */
 export const u16be: ScalarField<number> = scalarField<number>(
-  function u16be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getUint16(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setUint16(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "u16be",
   2,
   (dv, o) => dv.getUint16(o, false),
   (dv, o, v) => {
@@ -587,16 +499,7 @@ export const u16be: ScalarField<number> = scalarField<number>(
 )
 /** Field for a big-endian 32-bit unsigned integer */
 export const u32be: ScalarField<number> = scalarField<number>(
-  function u32be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getUint32(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setUint32(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "u32be",
   4,
   (dv, o) => dv.getUint32(o, false),
   (dv, o, v) => {
@@ -605,16 +508,7 @@ export const u32be: ScalarField<number> = scalarField<number>(
 )
 /** Field for a big-endian 64-bit unsigned integer */
 export const u64be: ScalarField<bigint> = scalarField<bigint>(
-  function u64be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getBigUint64(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setBigUint64(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "u64be",
   8,
   (dv, o) => dv.getBigUint64(o, false),
   (dv, o, v) => {
@@ -623,16 +517,7 @@ export const u64be: ScalarField<bigint> = scalarField<bigint>(
 )
 /** Field for a big-endian 16-bit signed integer */
 export const i16be: ScalarField<number> = scalarField<number>(
-  function i16be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getInt16(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setInt16(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "i16be",
   2,
   (dv, o) => dv.getInt16(o, false),
   (dv, o, v) => {
@@ -641,16 +526,7 @@ export const i16be: ScalarField<number> = scalarField<number>(
 )
 /** Field for a big-endian 32-bit signed integer */
 export const i32be: ScalarField<number> = scalarField<number>(
-  function i32be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getInt32(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setInt32(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "i32be",
   4,
   (dv, o) => dv.getInt32(o, false),
   (dv, o, v) => {
@@ -659,16 +535,7 @@ export const i32be: ScalarField<number> = scalarField<number>(
 )
 /** Field for a big-endian 64-bit signed integer */
 export const i64be: ScalarField<bigint> = scalarField<bigint>(
-  function i64be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getBigInt64(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setBigInt64(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "i64be",
   8,
   (dv, o) => dv.getBigInt64(o, false),
   (dv, o, v) => {
@@ -678,16 +545,7 @@ export const i64be: ScalarField<bigint> = scalarField<bigint>(
 
 /** Field for a big-endian 16-bit binary float (float16_t) */
 export const f16be: ScalarField<number> = scalarField<number>(
-  function f16be(fieldOffset) {
-    return accessors({
-      get() {
-        return getFloat16(this[DATAVIEW], this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        setFloat16(this[DATAVIEW], this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "f16be",
   2,
   (dv, o) => getFloat16(dv, o, false),
   (dv, o, v) => {
@@ -697,16 +555,7 @@ export const f16be: ScalarField<number> = scalarField<number>(
 
 /** Field for a big-endian 32-bit binary float (float32_t) */
 export const f32be: ScalarField<number> = scalarField<number>(
-  function f32be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getFloat32(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setFloat32(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "f32be",
   4,
   (dv, o) => dv.getFloat32(o, false),
   (dv, o, v) => {
@@ -716,16 +565,7 @@ export const f32be: ScalarField<number> = scalarField<number>(
 
 /** Field for a big-endian 64-bit binary float (float64_t) */
 export const f64be: ScalarField<number> = scalarField<number>(
-  function f64be(fieldOffset) {
-    return accessors({
-      get() {
-        return this[DATAVIEW].getFloat64(this[OFFSET] + fieldOffset, false)
-      },
-      set(value) {
-        this[DATAVIEW].setFloat64(this[OFFSET] + fieldOffset, value, false)
-      },
-    })
-  },
+  "f64be",
   8,
   (dv, o) => dv.getFloat64(o, false),
   (dv, o, v) => {
