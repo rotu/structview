@@ -62,12 +62,12 @@ async function rehearseRelease(version: string): Promise<void> {
 
   try {
     await run("git", ["worktree", "add", "--detach", worktreePath, "HEAD"], { cwd: repoRoot })
-    await run("vp", ["install", "--ignore-scripts"], { cwd: worktreePath })
+    await run("npm", ["ci", "--ignore-scripts"], { cwd: worktreePath })
     await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
       cwd: worktreePath,
     })
-    await run("vp", ["run", "jsr:sync"], { cwd: worktreePath })
-    await run("vp", ["run", "validate"], { cwd: worktreePath })
+    await runScript("jsr:sync", { cwd: worktreePath })
+    await runScript("validate", { cwd: worktreePath })
     await publishToNpm(version, {
       cwd: worktreePath,
       dryRun: true,
@@ -87,13 +87,13 @@ async function updateReleaseMetadata(version: string): Promise<void> {
   await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
     cwd: repoRoot,
   })
-  await run("vp", ["run", "jsr:sync"], { cwd: repoRoot })
+  await runScript("jsr:sync", { cwd: repoRoot })
 }
 
 async function publishTaggedRelease(tagName: string | undefined): Promise<void> {
   const version = verifyTag(tagName)
 
-  await run("vp", ["run", "validate"], { cwd: repoRoot })
+  await runScript("validate", { cwd: repoRoot })
   await publishToNpm(version, {
     cwd: repoRoot,
     dryRun: false,
@@ -267,6 +267,14 @@ function requiredString(value: string | undefined, label: string): string {
   }
 
   return value
+}
+
+/**
+ * Run a package.json script with `node --run`, in the Node running this script: no package manager
+ * needed, and `node_modules/.bin` is on the PATH as with `npm run`.
+ */
+async function runScript(name: string, options: { cwd: string }): Promise<void> {
+  await run(process.execPath, ["--run", name], options)
 }
 
 async function run(command: string, args: string[], options: { cwd: string }): Promise<void> {

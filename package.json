@@ -30,28 +30,35 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "prepack": "vp run build",
+    "bench": "vitest bench --run --experimental.viteModuleRunner=false --reporter=verbose",
+    "build": "tsdown",
+    "check:static": "./scripts/sync-jsr-metadata.ts --check && oxfmt --check . && oxlint",
+    "jsr:sync": "./scripts/sync-jsr-metadata.ts",
+    "prepack": "tsdown",
+    "release": "./scripts/release.ts",
     "test": "vitest run",
-    "test:bun": "bun run ./node_modules/vitest/vitest.mjs run",
-    "test:deno": "deno run -A ./node_modules/vitest/vitest.mjs run",
-    "test:node": "node ./node_modules/vitest/vitest.mjs run",
-    "test:workers": "node ./node_modules/vitest/vitest.mjs run --config ./vitest.workers.config.ts"
+    "validate": "node --run check:static && vitest run && jsr publish --dry-run --allow-dirty",
+    "fix": "oxfmt . && oxlint --fix"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.14.3",
-    "@types/node": "*",
-    "jsr": "*",
-    "vite-plus": "*",
-    "vitest": "^4.1.4"
+    "@edge-runtime/vm": "^5.0.0",
+    "@types/node": "^26.6.11",
+    "jsr": "^0.14.3",
+    "lint-staged": "^17.6.3",
+    "oxfmt": "^0.79.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tsdown": "^0.23.7",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.1"
   },
-  "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@latest"
+  "lint-staged": {
+    "*": [
+      "oxfmt --no-error-on-unmatched-pattern",
+      "oxlint --fix --no-error-on-unmatched-pattern"
+    ]
   },
   "engines": {
-    "bun": ">=1",
-    "deno": ">=2",
-    "node": ">=22.18.0",
-    "workerd": ">=1.20260409.1"
-  },
-  "packageManager": "npm@11.12.1"
+    "node": ">=22"
+  }
 }
