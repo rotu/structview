@@ -111,72 +111,56 @@ export const u8: ScalarField<number> = scalarField<number>(
   "u8",
   1,
   (dv, o) => dv.getUint8(o),
-  (dv, o, v) => {
-    dv.setUint8(o, v)
-  },
+  (dv, o, v) => dv.setUint8(o, v),
 )
 /** Field for a little-endian 16-bit unsigned integer */
 export const u16: ScalarField<number> = scalarField<number>(
   "u16",
   2,
   (dv, o) => dv.getUint16(o, true),
-  (dv, o, v) => {
-    dv.setUint16(o, v, true)
-  },
+  (dv, o, v) => dv.setUint16(o, v, true),
 )
 /** Field for a little-endian 32-bit unsigned integer */
 export const u32: ScalarField<number> = scalarField<number>(
   "u32",
   4,
   (dv, o) => dv.getUint32(o, true),
-  (dv, o, v) => {
-    dv.setUint32(o, v, true)
-  },
+  (dv, o, v) => dv.setUint32(o, v, true),
 )
 /** Field for a little-endian 64-bit unsigned integer */
 export const u64: ScalarField<bigint> = scalarField<bigint>(
   "u64",
   8,
   (dv, o) => dv.getBigUint64(o, true),
-  (dv, o, v) => {
-    dv.setBigUint64(o, v, true)
-  },
+  (dv, o, v) => dv.setBigUint64(o, v, true),
 )
 /** Field for a little-endian 8-bit signed integer */
 export const i8: ScalarField<number> = scalarField<number>(
   "i8",
   1,
   (dv, o) => dv.getInt8(o),
-  (dv, o, v) => {
-    dv.setInt8(o, v)
-  },
+  (dv, o, v) => dv.setInt8(o, v),
 )
 /** Field for a little-endian 16-bit signed integer */
 export const i16: ScalarField<number> = scalarField<number>(
   "i16",
   2,
   (dv, o) => dv.getInt16(o, true),
-  (dv, o, v) => {
-    dv.setInt16(o, v, true)
-  },
+  (dv, o, v) => dv.setInt16(o, v, true),
 )
 /** Field for a little-endian 32-bit signed integer */
 export const i32: ScalarField<number> = scalarField<number>(
   "i32",
   4,
   (dv, o) => dv.getInt32(o, true),
-  (dv, o, v) => {
-    dv.setInt32(o, v, true)
-  },
+  (dv, o, v) => dv.setInt32(o, v, true),
 )
 /** Field for a little-endian 64-bit signed integer */
 export const i64: ScalarField<bigint> = scalarField<bigint>(
   "i64",
   8,
   (dv, o) => dv.getBigInt64(o, true),
-  (dv, o, v) => {
-    dv.setBigInt64(o, v, true)
-  },
+  (dv, o, v) => dv.setBigInt64(o, v, true),
 )
 
 /** Field for a little-endian unsigned integer of arbitrary byte length */
@@ -238,9 +222,7 @@ export const f16: ScalarField<number> = scalarField<number>(
   "f16",
   2,
   (dv, o) => getFloat16(dv, o, true),
-  (dv, o, v) => {
-    setFloat16(dv, o, v, true)
-  },
+  (dv, o, v) => setFloat16(dv, o, v, true),
 )
 
 /** Field for a little-endian 32-bit binary float (float32_t) */
@@ -248,9 +230,7 @@ export const f32: ScalarField<number> = scalarField<number>(
   "f32",
   4,
   (dv, o) => dv.getFloat32(o, true),
-  (dv, o, v) => {
-    dv.setFloat32(o, v, true)
-  },
+  (dv, o, v) => dv.setFloat32(o, v, true),
 )
 
 /** Field for a little-endian 64-bit binary float (float64_t) */
@@ -258,9 +238,7 @@ export const f64: ScalarField<number> = scalarField<number>(
   "f64",
   8,
   (dv, o) => dv.getFloat64(o, true),
-  (dv, o, v) => {
-    dv.setFloat64(o, v, true)
-  },
+  (dv, o, v) => dv.setFloat64(o, v, true),
 )
 
 /**
@@ -312,9 +290,7 @@ export const bool: ScalarField<boolean> = scalarField<boolean>(
   "bool",
   1,
   (dv, o) => Boolean(dv.getUint8(o)),
-  (dv, o, v) => {
-    dv.setUint8(o, v ? 1 : 0)
-  },
+  (dv, o, v) => dv.setUint8(o, v ? 1 : 0),
 )
 
 /**
@@ -400,9 +376,7 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
     })
   }
   const decode: ScalarType<T>["decode"] = (dv, o) => type.decode(dv, o)
-  const encode: ScalarType<T>["encode"] = (dv, o, v) => {
-    type.encode(dv, o, v)
-  }
+  const encode: ScalarType<T>["encode"] = (dv, o, v) => type.encode(dv, o, v)
   return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
 }
 
@@ -493,54 +467,42 @@ export const u16be: ScalarField<number> = scalarField<number>(
   "u16be",
   2,
   (dv, o) => dv.getUint16(o, false),
-  (dv, o, v) => {
-    dv.setUint16(o, v, false)
-  },
+  (dv, o, v) => dv.setUint16(o, v, false),
 )
 /** Field for a big-endian 32-bit unsigned integer */
 export const u32be: ScalarField<number> = scalarField<number>(
   "u32be",
   4,
   (dv, o) => dv.getUint32(o, false),
-  (dv, o, v) => {
-    dv.setUint32(o, v, false)
-  },
+  (dv, o, v) => dv.setUint32(o, v, false),
 )
 /** Field for a big-endian 64-bit unsigned integer */
 export const u64be: ScalarField<bigint> = scalarField<bigint>(
   "u64be",
   8,
   (dv, o) => dv.getBigUint64(o, false),
-  (dv, o, v) => {
-    dv.setBigUint64(o, v, false)
-  },
+  (dv, o, v) => dv.setBigUint64(o, v, false),
 )
 /** Field for a big-endian 16-bit signed integer */
 export const i16be: ScalarField<number> = scalarField<number>(
   "i16be",
   2,
   (dv, o) => dv.getInt16(o, false),
-  (dv, o, v) => {
-    dv.setInt16(o, v, false)
-  },
+  (dv, o, v) => dv.setInt16(o, v, false),
 )
 /** Field for a big-endian 32-bit signed integer */
 export const i32be: ScalarField<number> = scalarField<number>(
   "i32be",
   4,
   (dv, o) => dv.getInt32(o, false),
-  (dv, o, v) => {
-    dv.setInt32(o, v, false)
-  },
+  (dv, o, v) => dv.setInt32(o, v, false),
 )
 /** Field for a big-endian 64-bit signed integer */
 export const i64be: ScalarField<bigint> = scalarField<bigint>(
   "i64be",
   8,
   (dv, o) => dv.getBigInt64(o, false),
-  (dv, o, v) => {
-    dv.setBigInt64(o, v, false)
-  },
+  (dv, o, v) => dv.setBigInt64(o, v, false),
 )
 
 /** Field for a big-endian 16-bit binary float (float16_t) */
@@ -548,9 +510,7 @@ export const f16be: ScalarField<number> = scalarField<number>(
   "f16be",
   2,
   (dv, o) => getFloat16(dv, o, false),
-  (dv, o, v) => {
-    setFloat16(dv, o, v, false)
-  },
+  (dv, o, v) => setFloat16(dv, o, v, false),
 )
 
 /** Field for a big-endian 32-bit binary float (float32_t) */
@@ -558,9 +518,7 @@ export const f32be: ScalarField<number> = scalarField<number>(
   "f32be",
   4,
   (dv, o) => dv.getFloat32(o, false),
-  (dv, o, v) => {
-    dv.setFloat32(o, v, false)
-  },
+  (dv, o, v) => dv.setFloat32(o, v, false),
 )
 
 /** Field for a big-endian 64-bit binary float (float64_t) */
@@ -568,7 +526,5 @@ export const f64be: ScalarField<number> = scalarField<number>(
   "f64be",
   8,
   (dv, o) => dv.getFloat64(o, false),
-  (dv, o, v) => {
-    dv.setFloat64(o, v, false)
-  },
+  (dv, o, v) => dv.setFloat64(o, v, false),
 )
