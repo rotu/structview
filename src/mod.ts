@@ -20,6 +20,11 @@ type BigendianNamespace = Readonly<{
   [Symbol.toStringTag]: "Module"
 }>
 
+/**
+ * The big-endian fields, together in one object.
+ *
+ * @deprecated Import `u16be`, `f32be`, and the other big-endian fields directly instead
+ */
 export const bigendian = Object.preventExtensions(
   Object.create(null, {
     f16be: { enumerable: true, value: f16be },

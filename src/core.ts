@@ -1,6 +1,6 @@
 /** @file Tools for declaring a binary struct as a class with properties */
 
-import type { AnyStruct, Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
+import type { Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
 import { defineInspect, fieldValues } from "./inspect.ts"
 import {
   DATAVIEW as importedDATAVIEW,
@@ -26,20 +26,20 @@ const byteLengthOf = importedByteLengthOf
 // for fields; the library's own properties have symbol keys.
 
 /** The buffer of a struct, like `DataView.prototype.buffer` */
-export function structBuffer(struct: AnyStruct): ArrayBufferLike {
+export function structBuffer(struct: Struct): ArrayBufferLike {
   return (struct as unknown as StructInternals)[DATAVIEW].buffer
 }
 /** Where a struct starts in its buffer, like `DataView.prototype.byteOffset` */
-export function structByteOffset(struct: AnyStruct): number {
+export function structByteOffset(struct: Struct): number {
   return (struct as unknown as StructInternals)[OFFSET]
 }
 /** The length in bytes of a struct, like `DataView.prototype.byteLength` */
-export function structByteLength(struct: AnyStruct): number {
+export function structByteLength(struct: Struct): number {
   return byteLengthOf(struct as unknown as StructInternals)
 }
 
 /** DataViews of exactly each struct's memory, for `structDataView` */
-const dataViews = new WeakMap<AnyStruct, DataView>()
+const dataViews = new WeakMap<Struct, DataView>()
 
 /**
  * Get a DataView of exactly a struct's memory: offset 0 of the DataView is the start of the struct.
@@ -49,7 +49,7 @@ const dataViews = new WeakMap<AnyStruct, DataView>()
  * @param struct
  * @returns
  */
-export function structDataView(struct: AnyStruct): DataView {
+export function structDataView(struct: Struct): DataView {
   let dv = dataViews.get(struct)
   if (dv === undefined) {
     const s = struct as unknown as StructInternals
@@ -67,7 +67,7 @@ export function structDataView(struct: AnyStruct): DataView {
  * @param end Byte offset of the end of the subrange
  * @returns Region of the given struct.
  */
-export function structBytes(struct: AnyStruct, start?: number, end?: number): Uint8Array {
+export function structBytes(struct: Struct, start?: number, end?: number): Uint8Array {
   const s = struct as unknown as StructInternals
   start ??= 0
   end ??= byteLengthOf(s)
