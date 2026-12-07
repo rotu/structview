@@ -244,7 +244,8 @@ export const f64: ScalarField<number> = scalarField<number>(
  * (variable-length).
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
-  const TEXT_DECODER = new TextDecoder()
+  // ignoreBOM: keep a leading byte order mark (U+FEFF), so a field's bytes round-trip exactly
+  const TEXT_DECODER = new TextDecoder("utf-8", { ignoreBOM: true })
   const TEXT_ENCODER = new TextEncoder()
   return {
     get() {
