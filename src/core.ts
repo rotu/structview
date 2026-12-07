@@ -1,6 +1,7 @@
 /** @file Tools for declaring a binary struct as a class with properties */
 
 import type { Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
+import { defineInspect, fieldValues } from "./inspect.ts"
 import {
   DATAVIEW as importedDATAVIEW,
   LENGTH as importedLENGTH,
@@ -86,6 +87,9 @@ export class Struct {
       value: "Struct",
       configurable: true,
     })
+    // `util.inspect(struct)` and `console.log(struct)` show its fields, which are getters on the
+    // prototype. Without this, Node's inspect would show only the library's symbol-keyed properties.
+    defineInspect(this.prototype, (self) => ({ kind: "fields", fields: fieldValues(self) }))
   }
 
   /** `"Struct"`, for `Object.prototype.toString`. Defined in the static block above. */
