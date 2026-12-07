@@ -6,6 +6,7 @@
  */
 
 import { Struct, structBytes as importedStructBytes } from "./core.ts"
+import { defineInspect } from "./inspect.ts"
 import {
   COUNT as importedCOUNT,
   DATAVIEW as importedDATAVIEW,
@@ -654,6 +655,14 @@ function structArrayClassWith<Item extends object>(
   }
 
   class StructArray extends Struct {
+    static {
+      defineInspect(this.prototype, (self) => ({
+        kind: "items",
+        length: self.length,
+        item: (i) => self.item(i),
+      }))
+    }
+
     declare readonly length: number
 
     item(index: number): Item {
@@ -745,6 +754,14 @@ function scalarArrayClassWith<T>(
   }
 
   class ScalarArray extends Struct {
+    static {
+      defineInspect(this.prototype, (self) => ({
+        kind: "items",
+        length: self.length,
+        item: (i) => self.item(i),
+      }))
+    }
+
     declare readonly length: number
 
     item(index: number): T {
