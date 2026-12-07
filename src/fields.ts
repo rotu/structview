@@ -45,7 +45,10 @@ const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
 // `lib`: declared here, as much of them as this file uses
-declare const TextDecoder: new () => { decode(bytes: Uint8Array): string }
+declare const TextDecoder: new (
+  label: "utf-8",
+  options: { ignoreBOM: boolean },
+) => { decode(bytes: Uint8Array): string }
 declare const TextEncoder: new () => { encodeInto(value: string, bytes: Uint8Array): unknown }
 
 /**
@@ -244,7 +247,8 @@ export const f64: ScalarField<number> = scalarField<number>(
  * (variable-length).
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
-  const TEXT_DECODER = new TextDecoder()
+  // ignoreBOM: keep a leading byte order mark (U+FEFF), so a field's bytes round-trip exactly
+  const TEXT_DECODER = new TextDecoder("utf-8", { ignoreBOM: true })
   const TEXT_ENCODER = new TextEncoder()
   return {
     get() {

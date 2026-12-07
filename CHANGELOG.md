@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- BREAKING: A `string` field keeps a UTF-8 byte order mark at its start, as U+FEFF, so its bytes round-trip exactly. Before, reading it dropped the mark.
+
 ## 0.17.0 — 2026-12-08
 
 - Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct.

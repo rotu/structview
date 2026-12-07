@@ -90,7 +90,8 @@ const RECORD_BYTE_LENGTH = 30
 const RECORD_COUNT = 256
 /** Where pack_record writes its records */
 const recordBuffer = new ArrayBuffer(RECORD_COUNT * RECORD_BYTE_LENGTH)
-const textDecoder = new TextDecoder()
+// ignoreBOM: keep a leading byte order mark, as the library's string fields do
+const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true })
 const textEncoder = new TextEncoder()
 /**
  * The records unpack_record reads: varied numbers, and names of 8 to 10 bytes (one character takes
