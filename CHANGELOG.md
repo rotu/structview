@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `string` fields work where there is no `TextDecoder` or `TextEncoder` (QuickJS, for example), using a pure-JS UTF-8 decoder and encoder that read and write the same bytes the same way: malformed input decodes to U+FFFD, a lone surrogate encodes as U+FFFD, and a value too long for the field stops before the first character that does not fit. Before, defining a `string` field there threw a `ReferenceError`.
 - BREAKING: A `string` field keeps a UTF-8 byte order mark at its start, as U+FEFF, so its bytes round-trip exactly. Before, reading it dropped the mark.
 
 ## 0.17.0 — 2026-12-08
