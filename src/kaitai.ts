@@ -43,7 +43,7 @@ import { decodeUtf8 } from "./utf8.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The spec, as JSON gives it. Strings are `string` rather than literal unions, so that a spec
-// imported from a JSON file without literal types (see `KaitaiModule`) is still accepted.
+// without literal types, such as one imported from a JSON file, is still accepted.
 
 /** A `switch-on` type */
 export interface KsySwitch {
@@ -86,8 +86,8 @@ export interface KsySpec extends KsyType {
 
 // ---------------------------------------------------------------------------------------------
 // The types of what `fromKaitai` makes, worked out from the spec's type. They need a spec with
-// literal types: `as const` on an object literal, or a declaration for a JSON file (see
-// scripts/json-const-types.ts). From a spec without them, fields are `unknown`.
+// literal types, such as an object literal with `as const` (see tests/kaitai/gltf_binary.ts). From
+// a spec without them, fields are `unknown`.
 
 type Primitives = {
   u1: number

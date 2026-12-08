@@ -5,9 +5,6 @@
     "moduleDetection": "force",
     "allowImportingTsExtensions": true,
     "allowJs": true,
-    // JSON imports, and declarations of their exact types (`x.d.json.ts`, from scripts/json-const-types.ts)
-    "resolveJsonModule": true,
-    "allowArbitraryExtensions": true,
     "lib": ["es2024"],
     "noEmit": true,
     "erasableSyntaxOnly": true,
