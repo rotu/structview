@@ -5,6 +5,7 @@
 - `string` fields work where there is no `TextDecoder` or `TextEncoder` (QuickJS, for example), using a pure-JS UTF-8 decoder and encoder that read and write the same bytes the same way: malformed input decodes to U+FFFD, a lone surrogate encodes as U+FFFD, and a value too long for the field stops before the first character that does not fit. Before, defining a `string` field there threw a `ReferenceError`.
 - BREAKING: A `string` field keeps a UTF-8 byte order mark at its start, as U+FEFF, so its bytes round-trip exactly. Before, reading it dropped the mark.
 - `util.inspect()` and `console.log()` show a struct's fields, as `Point [Struct] { x: 1.5, y: 2 }`, and show arrays as lists of their items. Before, Node showed only the library's internal properties (the buffer's DataView, the offset, and the length), and no fields.
+- `defineFraming({ header, tag, length, types })` cuts a stream of bytes into packets and writes packets back as bytes. Each frame is an optional delimiter, a fixed-size header struct, a payload struct whose class the header's `tag` field chooses and whose length its `length` field gives, and an optional checksum. `unframe` and `unframer()` read packets as views of the bytes (copying only frames split across chunks) and, by default, resync to the next delimiter after a bad frame; `frame` and `build` write them. `unframeTransformer()` and `frameTransformer()` work with `TransformStream`.
 
 ## 0.17.0 — 2026-12-08
 

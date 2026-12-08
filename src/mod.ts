@@ -6,6 +6,7 @@ export * from "./types.ts"
 export * from "./core.ts"
 export * from "./arrays.ts"
 export * from "./fields.ts"
+export * from "./framing.ts"
 
 type BigendianNamespace = Readonly<{
   f16be: typeof f16be
