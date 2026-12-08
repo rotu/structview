@@ -7,6 +7,7 @@ export * from "./core.ts"
 export * from "./arrays.ts"
 export * from "./fields.ts"
 export * from "./framing.ts"
+export * from "./slip.ts"
 
 type BigendianNamespace = Readonly<{
   f16be: typeof f16be
