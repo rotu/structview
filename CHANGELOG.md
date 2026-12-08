@@ -2,7 +2,7 @@
 
 ## 0.17.0-pre — 2026-04-12
 
-- Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct's buffer.
+- Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct.
 - Add `bytes` field: returns a live `Uint8Array` view into the struct's buffer, with optional fixed or variable length.
 - Making a struct no longer makes a DataView. Every struct over a buffer shares one DataView of the whole buffer, and holds where it starts in it and its length, under symbol keys. `new` on a struct class takes about 0.6x as long as `new DataView` in Node 24 and later, and 0.7–0.9x in Node 22; in 0.16 it took about 1.6x.
 - An array's `item(i)`, its iterator, and `substruct` fields make structs without running the struct class's constructor: each is an instance of the class over the right bytes, and nothing more. V8 can then often avoid allocating them at all. Walking a binary STL mesh (each triangle a normal and an array of three vertices) takes about 1.5x as long as hand-written DataView code with index loops, and about 2x with `for..of`, however many other array types the program iterates (Node 22 is slower, see below); in 0.16 it took 300–450x.

@@ -240,7 +240,7 @@ export const f64: ScalarField<number> = scalarField<number>(
 
 /**
  * Field for a UTF-8 string. When `byteLength` is provided, covers exactly that many bytes starting
- * at `fieldOffset`. When omitted, extends from `fieldOffset` to the end of the struct's buffer
+ * at `fieldOffset`. When omitted, extends from `fieldOffset` to the end of the struct
  * (variable-length).
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
@@ -269,8 +269,8 @@ export function string(fieldOffset: number, byteLength?: number): StructProperty
 /**
  * Field for a live `Uint8Array` view into the struct's buffer. When `byteLength` is provided,
  * covers exactly that many bytes starting at `fieldOffset`. When omitted, extends from
- * `fieldOffset` to the end of the struct's buffer (variable-length). The field is read-only;
- * mutations happen through the returned `Uint8Array` directly.
+ * `fieldOffset` to the end of the struct (variable-length). The field is read-only; mutations
+ * happen through the returned `Uint8Array` directly.
  */
 export function bytes(
   fieldOffset: number,
