@@ -68,6 +68,7 @@ Generators (each step resumes separately and allocates its result), closures tha
 Turbofan inlines at most about 920 bytes of bytecode into one optimized function (`--max-inlined-bytecode-size-cumulative`). Functions at or under a "small" size (27 bytes in Node 22/24, 30 in Node 26) are inlined regardless of the budget; in Node 22 and 24 their size still counts against it, in Node 26 it does not. Past the budget, calls stay calls and objects are allocated, which can make a loop an order of magnitude slower.
 
 - **Detect:** `Budget used: …/920` in `--trace-turbo-inlining` (Node 26); a big speedup with a larger budget.
+- **The budget is spent by the caller too.** In the GLB benchmark (`tests/glb.bench.ts`), one function that read the file, transformed the vertices, and wrote the result inlined the struct constructors and accessors of all three steps, and the vertex loops got what was left: the setters were not inlined, and structview took about 3x as long as DataView code. Split into a function per step, as real code usually is, it took the same time. Code that uses structs in a hot loop should keep that loop in a function of its own.
 - **Avoid:** keep hot functions small. Move `throw` and message building into a separate function. Split functions by case instead of branching on a closure constant. Check sizes with `--print-bytecode`.
 
 ### 9. Initialization checks on `const` and `let`

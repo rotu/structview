@@ -26,6 +26,10 @@ import type {
   TypedArraySpecies,
 } from "./types.ts"
 import { getFloat16 as importedGetFloat16, setFloat16 as importedSetFloat16 } from "./float16.ts"
+import {
+  decodeUtf8 as importedDecodeUtf8,
+  encodeUtf8Into as importedEncodeUtf8Into,
+} from "./utf8.ts"
 
 // Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
 // constants, so using an import directly in the field getters below costs measurably more per
@@ -43,10 +47,9 @@ const structBytes = importedStructBytes
 // Native DataView getFloat16/setFloat16 where they exist, else a pure-JS version (see float16.ts)
 const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
-// TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
-// `lib`: declared here, as much of them as this file uses
-declare const TextDecoder: new () => { decode(bytes: Uint8Array): string }
-declare const TextEncoder: new () => { encodeInto(value: string, bytes: Uint8Array): unknown }
+// TextDecoder and TextEncoder where they exist, else a pure-JS version (see utf8.ts)
+const decodeUtf8 = importedDecodeUtf8
+const encodeUtf8Into = importedEncodeUtf8Into
 
 /**
  * A field's accessors, written against what a struct holds (see internals.ts): `this[DATAVIEW]` is
@@ -244,12 +247,10 @@ export const f64: ScalarField<number> = scalarField<number>(
  * (variable-length).
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
-  const TEXT_DECODER = new TextDecoder()
-  const TEXT_ENCODER = new TextEncoder()
   return {
     get() {
       const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
-      const str = TEXT_DECODER.decode(structBytes(this, fieldOffset, end))
+      const str = decodeUtf8(structBytes(this, fieldOffset, end))
       let trimmedLength = str.length
       while (trimmedLength > 0 && str.charCodeAt(trimmedLength - 1) === 0) {
         trimmedLength -= 1
@@ -261,7 +262,7 @@ export function string(fieldOffset: number, byteLength?: number): StructProperty
       const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
       const bytes = structBytes(this, fieldOffset, end)
       bytes.fill(0)
-      TEXT_ENCODER.encodeInto(value, bytes)
+      encodeUtf8Into(value, bytes)
     },
   }
 }
