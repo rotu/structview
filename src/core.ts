@@ -1,27 +1,62 @@
 /** @file Tools for declaring a binary struct as a class with properties */
 
-import type {
-  AnyStruct,
-  Constructor,
-  MixinFromProps,
-  StructConstructor,
-  SubclassWithProperties,
-} from "./types.ts"
+import type { AnyStruct, Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
+import {
+  DATAVIEW as importedDATAVIEW,
+  LENGTH as importedLENGTH,
+  OFFSET as importedOFFSET,
+  bufferDataView as importedBufferDataView,
+  byteLengthOf as importedByteLengthOf,
+  type StructInternals,
+} from "./internals.ts"
 
-export const dataViewSymbol = Symbol.for("Struct.dataview")
+// Module-local aliases on purpose; see the note in fields.ts
+const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
+const OFFSET: typeof importedOFFSET = importedOFFSET
+const LENGTH: typeof importedLENGTH = importedLENGTH
+const bufferDataView = importedBufferDataView
+const byteLengthOf = importedByteLengthOf
+
+// A struct is a plain object holding a DataView of its whole buffer, where it starts in that
+// DataView, and its length (see internals.ts). Field accessors call the DataView's methods. The
+// DataView is shared by every struct over the same buffer, so making a struct makes no DataView:
+// creating a DataView is far slower than creating a small object, and V8 can often skip creating
+// a struct altogether. `Struct.prototype` inherits from nothing, so every property name stays free
+// for fields; the library's own properties have symbol keys.
+
+/** The buffer of a struct, like `DataView.prototype.buffer` */
+export function structBuffer(struct: AnyStruct): ArrayBufferLike {
+  return (struct as unknown as StructInternals)[DATAVIEW].buffer
+}
+/** Where a struct starts in its buffer, like `DataView.prototype.byteOffset` */
+export function structByteOffset(struct: AnyStruct): number {
+  return (struct as unknown as StructInternals)[OFFSET]
+}
+/** The length in bytes of a struct, like `DataView.prototype.byteLength` */
+export function structByteLength(struct: AnyStruct): number {
+  return byteLengthOf(struct as unknown as StructInternals)
+}
+
+/** DataViews of exactly each struct's memory, for `structDataView` */
+const dataViews = new WeakMap<AnyStruct, DataView>()
 
 /**
- * Get the underlying DataView of a struct
+ * Get a DataView of exactly a struct's memory: offset 0 of the DataView is the start of the struct.
+ * It is created on first use and then reused. Without a fixed length, over a resizable buffer, it
+ * follows the buffer's length, as the struct does.
  *
  * @param struct
  * @returns
  */
 export function structDataView(struct: AnyStruct): DataView {
-  const result = struct[dataViewSymbol]
-  if (!(result instanceof DataView)) {
-    throw new TypeError("not a struct")
+  let dv = dataViews.get(struct)
+  if (dv === undefined) {
+    const s = struct as unknown as StructInternals
+    // Throws a TypeError if `struct` is not a struct
+    dv = new DataView(s[DATAVIEW].buffer, s[OFFSET], s[LENGTH])
+    dataViews.set(struct, dv)
   }
-  return struct[dataViewSymbol]
+  return dv
 }
 /**
  * Helper method to create a view of a contiguous subregion of a Struct's memory
@@ -32,10 +67,10 @@ export function structDataView(struct: AnyStruct): DataView {
  * @returns Region of the given struct.
  */
 export function structBytes(struct: AnyStruct, start?: number, end?: number): Uint8Array {
-  const dv = structDataView(struct)
+  const s = struct as unknown as StructInternals
   start ??= 0
-  end ??= dv.byteLength
-  return new Uint8Array(dv.buffer, dv.byteOffset + start, end - start)
+  end ??= byteLengthOf(s)
+  return new Uint8Array(s[DATAVIEW].buffer, s[OFFSET] + start, end - start)
 }
 
 /**
@@ -43,7 +78,28 @@ export function structBytes(struct: AnyStruct, start?: number, end?: number): Ui
  * all property names are reserved for user-defined fields
  */
 export class Struct {
-  [dataViewSymbol]: DataView
+  static {
+    Object.setPrototypeOf(this.prototype, null)
+    // A data property, like `DataView.prototype[Symbol.toStringTag]`. A string literal, not
+    // `Struct.name`, which changes when an app's bundler renames classes.
+    Object.defineProperty(this.prototype, Symbol.toStringTag, {
+      value: "Struct",
+      configurable: true,
+    })
+  }
+
+  /** `"Struct"`, for `Object.prototype.toString`. Defined in the static block above. */
+  declare readonly [Symbol.toStringTag]: string
+
+  /**
+   * Size in bytes of a struct of this class, if it has a fixed size. A subclass declares it, as in
+   * `static BYTE_LENGTH = 16`: `defineStruct` does not work it out from the fields. `alloc` uses it
+   * as the default size, `defineArray` as the default `byteStride`, and `substruct` as the default
+   * length of the field.
+   */
+  declare static readonly BYTE_LENGTH?: number
+  /** Default `maxByteLength` for `alloc`, if a subclass declares one */
+  declare static readonly MAX_BYTE_LENGTH?: number
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -68,16 +124,8 @@ export class Struct {
     return new this({ buffer })
   }
 
-  get [Symbol.toStringTag](): string {
-    return Struct.name
-  }
-
   static toDataView(o: Struct): DataView {
-    return o[dataViewSymbol]
-  }
-
-  static [Symbol.hasInstance](instance: unknown): boolean {
-    return typeof instance === "object" && instance !== null && dataViewSymbol in instance
+    return structDataView(o)
   }
 
   /**
@@ -105,19 +153,47 @@ export class Struct {
     if (typeof arg !== "object" || arg === null) {
       throw new TypeError("Expected argument to be an object")
     }
-
+    const { byteOffset, byteLength } = arg
+    let buffer: ArrayBufferLike
     if (arg.buffer) {
-      this[dataViewSymbol] = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
-    } else if (typeof arg.byteLength === "number") {
-      this[dataViewSymbol] = new DataView(
-        new ArrayBuffer(arg.byteLength + (arg.byteOffset ?? 0)),
-        arg.byteOffset,
-        arg.byteLength,
-      )
+      buffer = arg.buffer
+    } else if (typeof byteLength === "number") {
+      buffer = new ArrayBuffer(byteLength + (byteOffset ?? 0))
     } else {
       throw new TypeError("Must provide either {buffer} or {byteLength}")
     }
+    // Throws a TypeError if `buffer` is not an ArrayBuffer or SharedArrayBuffer
+    const dataView = bufferDataView(buffer)
+    const offset = byteOffset ?? 0
+    // The same checks as the DataView constructor
+    if (!(Number.isSafeInteger(offset) && offset >= 0)) {
+      throw new RangeError("byteOffset must be a non-negative integer")
+    }
+    const bufferLength = dataView.byteLength
+    if (offset > bufferLength) {
+      throw new RangeError("byteOffset is past the end of the buffer")
+    }
+    if (byteLength !== undefined) {
+      if (!(Number.isSafeInteger(byteLength) && byteLength >= 0)) {
+        throw new RangeError("byteLength must be a non-negative integer")
+      }
+      if (offset + byteLength > bufferLength) {
+        throw new RangeError("byteOffset + byteLength is past the end of the buffer")
+      }
+    }
+    const self = this as unknown as StructInternals
+    self[DATAVIEW] = dataView
+    self[OFFSET] = offset
+    // Without a byteLength, the struct runs to the end of the buffer. Only a resizable or growable
+    // buffer can change length, so only there is the length left to be read on each use.
+    self[LENGTH] = byteLength ?? (isResizable(buffer) ? undefined : bufferLength - offset)
   }
+}
+
+function isResizable(buffer: ArrayBufferLike): boolean {
+  return Boolean(
+    (buffer as { resizable?: boolean }).resizable || (buffer as { growable?: boolean }).growable,
+  )
 }
 
 /**
@@ -158,65 +234,4 @@ export function defineStruct<const Props extends PropertyDescriptorMap>(
   const newDescriptors = Object.fromEntries(newDescriptorEntries) as Props
 
   return subclassWithProperties(Struct, newDescriptors)
-}
-
-/**
- * Create a new struct subclass for an array of structs
- *
- * @param arrayOptions
- * @returns A new class, inheriting from `Struct` whose elements are statically typed structs
- */
-export function defineArray<Item extends object>(arrayOptions: {
-  /** Constructor for an object view of each item */
-  readonly struct: StructConstructor<Item>
-  /** Number of bytes between the start of consecutive items */
-  readonly byteStride: number
-  /**
-   * Total number of items in the array (not bytes). If omitted, the array length will depend on the
-   * size of its underlying buffer
-   */
-  readonly length?: number
-}): StructConstructor<{ readonly length: number; item(i: number): Item } & Iterable<Item>> {
-  const { struct, byteStride, length } = arrayOptions
-
-  /** Class representing an array of structs. */
-  class StructArray extends Struct {
-    #struct = struct
-    #length = length
-    #byteStride = byteStride
-
-    /** Number of items in the array */
-    get length() {
-      if (typeof this.#length === "number") {
-        return this.#length
-      }
-      return structDataView(this).byteLength / this.#byteStride
-    }
-
-    /**
-     * A view of the item at the given index
-     *
-     * @remarks
-     *   Items are gettable but not settable. It is assumed that you will mutate the struct in
-     *   place.
-     * @param index
-     * @returns A new struct instance viewing the item at the given index
-     */
-    item(index: number): Item {
-      const ctor = this.#struct
-      return new ctor(structBytes(this, this.#byteStride * index, this.#byteStride * (index + 1)))
-    }
-
-    /** @deprecated use item() instead */
-    element(index: number) {
-      return this.item(index)
-    }
-    /** Iterate over the items in the array */
-    *[Symbol.iterator]() {
-      for (let i = 0; i < this.length; ++i) {
-        yield this.item(i)
-      }
-    }
-  }
-  return StructArray
 }

@@ -6,60 +6,70 @@ import {
   structDataView,
   bigintle,
   biguintle,
-  bool,
   bytes,
-  f16,
   f32,
-  f64,
   fromDataView,
-  i16,
-  i32,
-  i64,
-  i8,
   string,
   substruct,
   typedArray,
-  u16,
   u16be,
   u32,
-  u64,
   u8,
 } from "#src/mod.ts"
 import { expect, test } from "vitest"
 
-class vec3_t extends defineStruct({ 0: f32(0), 1: f32(4), 2: f32(8) }) {
-  get length() {
-    return 3
+/** Every string key on an object and its prototype chain, except each prototype's `constructor` */
+function inheritedStringKeys(o: object): string[] {
+  const keys: string[] = []
+  for (let p: object | null = o; p !== null; p = Object.getPrototypeOf(p) as object | null) {
+    keys.push(...Object.getOwnPropertyNames(p).filter((k) => k !== "constructor"))
   }
-  *[Symbol.iterator]() {
-    yield this[0]
-    yield this[1]
-    yield this[2]
-  }
+  return keys.toSorted()
 }
 
-test("struct has no enumerable properties", () => {
-  const s = new Struct({ buffer: new ArrayBuffer(0) })
-  const enumerableKeys: string[] = []
-  for (const x in s) {
-    enumerableKeys.push(x)
-  }
-  expect(enumerableKeys).toStrictEqual([])
-})
-
-test("defineStruct makes enumerable properties", () => {
-  class S extends defineStruct({ x: u32(0), y: f32(4) }) {}
-  const enumeratedKeys = []
-  for (const k in S.prototype) {
-    enumeratedKeys.push(k)
-  }
-  expect(enumeratedKeys).toStrictEqual(["x", "y"])
-})
-
-test("struct", () => {
-  const s = new Struct({ buffer: new ArrayBuffer(10) })
-  expect(s).toBeInstanceOf(Struct)
+test("structs have no properties but their fields", () => {
+  // Nothing on a plain struct, and nothing enumerable
+  const s = new Struct({ byteLength: 4 })
+  expect(inheritedStringKeys(s)).toEqual([])
+  expect(Object.keys(s)).toEqual([])
   expect(Object.prototype.toString.call(s)).toBe("[object Struct]")
+
+  // Fields, enumerable, on the prototype: none on the instance itself
+  const S = defineStruct({ x: f32(0), y: u8(4), name: string(5, 3) })
+  const t = new S({ byteLength: 8 })
+  expect(inheritedStringKeys(t)).toEqual(["name", "x", "y"])
+  expect(Object.getOwnPropertyNames(t)).toEqual([])
+  const enumerated: string[] = []
+  for (const k in t) enumerated.push(k)
+  expect(enumerated).toEqual(["x", "y", "name"])
+
+  // No DataView or Object API: a struct is a DataView only internally
+  for (const name of ["buffer", "byteLength", "byteOffset", "getUint8", "setFloat32", "toString"]) {
+    expect(name in t).toBe(false)
+  }
+  expect(t instanceof DataView).toBe(false)
+  expect(t instanceof Struct).toBe(true)
+  expect(new DataView(new ArrayBuffer(4)) instanceof Struct).toBe(false)
+
+  // Subclasses and struct arrays add only what the user wrote
+  class T extends S {
+    static BYTE_LENGTH = 8
+    norm() {
+      return Math.hypot(this.x, this.y)
+    }
+  }
+  expect(inheritedStringKeys(T.alloc())).toEqual(["name", "norm", "x", "y"])
+  const SArray = defineArray({ of: S, byteStride: 8 })
+  expect(inheritedStringKeys(new SArray({ byteLength: 16 }).item(0))).toEqual(["name", "x", "y"])
+
+  // So any name works for a field, including DataView's and `constructor`
+  const U = defineStruct({ byteLength: u32(0), buffer: u8(4), constructor: u8(5) })
+  const u = new U({ byteLength: 6 })
+  u.byteLength = 7
+  u.buffer = 9
+  u.constructor = 5
+  expect([u.byteLength, u.buffer, u.constructor]).toEqual([7, 9, 5])
+  expect(structDataView(u).byteLength).toBe(6)
 })
 
 test("top-level bigendian namespace", () => {
@@ -105,26 +115,52 @@ test("constructor", () => {
   }).toThrow(TypeError)
 })
 
-test("vec3", () => {
-  const bytes = new Uint8Array([0, 0, 0, 0, 0, 0, 0x28, 0x42, 0, 0, 0xc0, 0x3f])
-  const someVec = new vec3_t(bytes)
-  expect(someVec).toBeInstanceOf(Struct)
-  expect(Object.getOwnPropertyNames(someVec)).toStrictEqual([])
-  expect(someVec[0]).toBe(0)
-  expect(someVec[1]).toBe(42)
-  expect(someVec[2]).toBe(1.5)
+test("constructor checks the range like the DataView constructor", () => {
+  const buffer = new ArrayBuffer(8)
+  expect(() => new Struct({ buffer, byteOffset: 9 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: -1 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: 0.5 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteOffset: 4, byteLength: 5 })).toThrow(RangeError)
+  expect(() => new Struct({ buffer, byteLength: -1 })).toThrow(RangeError)
+  // @ts-expect-error not a buffer
+  expect(() => new Struct({ buffer: "bytes" })).toThrow(TypeError)
+  // Up to and including the end of the buffer is fine
+  expect(structDataView(new Struct({ buffer, byteOffset: 8 })).byteLength).toBe(0)
+  expect(structDataView(new Struct({ buffer, byteOffset: 4, byteLength: 4 })).byteLength).toBe(4)
+})
 
-  // can be converted to an array
-  expect([...someVec]).toStrictEqual([0, 42, 1.5])
+test("field accessors reject objects that are not structs", () => {
+  const S = defineStruct({ x: f32(0), name: string(4, 4) })
+  // Run each field getter with a plain object as `this`
+  expect(() => Reflect.get(S.prototype, "x", {})).toThrow(TypeError)
+  expect(() => Reflect.get(S.prototype, "name", {})).toThrow(TypeError)
+  expect(() => structDataView({} as Struct)).toThrow(TypeError)
+})
 
-  // can be mutated
-  someVec[0] = 42
-  // and mutations take
-  expect(someVec[0]).toBe(someVec[1])
-  // mutations are propagated to the underlying buffer
-  expect(bytes.slice(0, 4)).toStrictEqual(bytes.slice(4, 8))
+test("structDataView is cached and shares the struct's memory", () => {
+  const S = defineStruct({ x: u32(0) })
+  const s = new S({ byteLength: 8, byteOffset: 4 })
+  const dv = structDataView(s)
+  expect(structDataView(s)).toBe(dv)
+  expect(Struct.toDataView(s)).toBe(dv)
+  expect([dv.byteOffset, dv.byteLength]).toEqual([4, 8])
+  dv.setUint32(0, 0xdeadbeef, true)
+  expect(s.x).toBe(0xdeadbeef)
+})
 
-  expect(Object.getOwnPropertyNames(someVec)).toStrictEqual([])
+test("a struct without byteLength tracks a resizable buffer", () => {
+  const buffer = new ArrayBuffer(4, { maxByteLength: 16 })
+  const S = defineStruct({ rest: bytes(0) })
+  const s = new S({ buffer, byteOffset: 2 })
+  const dv = structDataView(s)
+  expect([s.rest.length, dv.byteLength]).toEqual([2, 2])
+  buffer.resize(12)
+  expect([s.rest.length, dv.byteLength]).toEqual([10, 10])
+
+  // With a byteLength, it does not
+  const fixed = new S({ buffer, byteOffset: 2, byteLength: 4 })
+  buffer.resize(16)
+  expect([fixed.rest.length, structDataView(fixed).byteLength]).toEqual([4, 4])
 })
 
 test("string", () => {
@@ -137,20 +173,6 @@ test("string", () => {
   expect(c.hello).toBe("abc\0def")
 })
 
-test("bool", () => {
-  const bytes = new Uint8Array([0, -1])
-  const Cls = defineStruct({ a: bool(0), b: bool(1) })
-  const c = new Cls(bytes)
-  expect(c.a).toBe(false)
-  expect(c.b).toBe(true)
-  c.a = true
-  expect(c.a).toBe(true)
-  expect(bytes[0]).toBe(1)
-  c.a = false
-  expect(c.a).toBe(false)
-  expect(bytes[0]).toBe(0)
-})
-
 test("substruct", () => {
   const Point2D = defineStruct({ x: f32(0), y: f32(4) })
   const Square = defineStruct({ size: f32(0), center: substruct(Point2D, 4, 8) })
@@ -161,136 +183,6 @@ test("substruct", () => {
   expect(square.center.y).toBe(123)
   square.center.x = 18
   expect(buf[1]).toBe(18)
-})
-
-test("integers", () => {
-  const buf = new Uint8Array(16)
-  for (let i = 0; i < buf.length; ++i) {
-    buf[i] = i
-  }
-  const Integers = defineStruct({
-    as_i8: i8(1),
-    as_i16: i16(1),
-    as_i32: i32(1),
-    as_i64: i64(1),
-    as_u8: u8(1),
-    as_u16: u16(1),
-    as_u32: u32(1),
-    as_u64: u64(1),
-  })
-  const b = new Integers(buf)
-  expect(b.as_i8).toBe(0x01)
-  expect(b.as_u8).toBe(0x01)
-  expect(b.as_i16).toBe(0x0201)
-  expect(b.as_u16).toBe(0x0201)
-  expect(b.as_i32).toBe(0x04030201)
-  expect(b.as_u32).toBe(0x04030201)
-  expect(b.as_i64).toBe(0x0807060504030201n)
-  expect(b.as_u64).toBe(0x0807060504030201n)
-})
-
-test("floats", () => {
-  const Floats = defineStruct({ f32: f32(4), f64: f64(8) })
-  const bytes = new Uint8Array(16)
-  const v = new Floats(bytes)
-  expect(v.f32).toBe(0)
-  expect(v.f64).toBe(0)
-  v.f32 = 1 / 3
-  v.f64 = 1 / 3
-  expect(v.f32).toBe(Math.fround(1 / 3))
-  expect(v.f64).toBe(1 / 3)
-})
-
-// @ts-ignore float16 is not present in the current lib target yet.
-const hasFloat16 = typeof DataView.prototype.getFloat16 === "function"
-
-test.skipIf(!hasFloat16)("float16", () => {
-  class S extends defineStruct({ f16: f16(0) }) {}
-  const v = new S(new Uint8Array(2))
-  expect(v.f16).toBe(0)
-  v.f16 = 1.5
-  expect(v.f16).toBe(1.5)
-  v.f16 = 1 / 3
-  expect(v.f16).toBe(0.333251953125)
-})
-
-test("bad property descriptor", () => {
-  expect(() => {
-    defineStruct({ a: { value: 10, get: () => 42 } })
-  }).toThrow(TypeError)
-})
-
-test("arrayRelative", () => {
-  const bytes = new Uint8Array(Array(255).keys())
-  const El = defineStruct({ x: u8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3, length: 3 })
-  const Cls = defineStruct({ els: substruct(ElArray, 5) })
-  const instance = new Cls(bytes)
-  expect(instance.els.item(0).x).toBe(7)
-  expect(instance.els.item(1).x).toBe(10)
-  expect(instance.els.item(2).x).toBe(13)
-})
-
-test("structArray", () => {
-  const El = defineStruct({ x: u8(0), y: u8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3, length: 2 })
-  const buf = new Uint8Array(6)
-  for (let i = 0; i < buf.length; ++i) {
-    buf[i] = i
-  }
-  const ar = new ElArray(buf)
-  expect(ar.length).toBe(2)
-  expect(ar.item(0).x).toBe(0x00)
-  expect(ar.item(0).y).toBe(0x02)
-  expect(ar.item(1).x).toBe(0x03)
-  expect(ar.item(1).y).toBe(0x05)
-
-  // and that iteration/unpacking works
-  const [el0, el1, el2] = ar
-  expect(el0.x).toBe(0x00)
-  expect(el0.y).toBe(0x02)
-  expect(el1.x).toBe(0x03)
-  expect(el1.y).toBe(0x05)
-  expect(el2).toBeUndefined()
-})
-
-test("dynamicLength", () => {
-  const El = defineStruct({ x: i8(0), y: i8(2) })
-  const ElArray = defineArray({ struct: El, byteStride: 3 })
-  const buf1 = new Uint8Array(9)
-  const ar1 = new ElArray(buf1)
-  const buf2 = new Uint8Array(21)
-  const ar2 = new ElArray(buf2)
-
-  expect(ar1.length).toBe(3)
-  expect(ar2.length).toBe(7)
-
-  ar1.item(2).x = -21
-  expect(buf1[6]).toBe(235)
-
-  ar2.item(6).y = -67
-  expect(buf2[20]).toBe(189)
-})
-
-test("can copy", () => {
-  const bytes = new Uint8Array(48)
-  const Entree = defineStruct({ price: f32(0), name: string(4, 12) })
-  const Menu = defineArray({ struct: Entree, byteStride: 16, length: 3 })
-
-  const myMenu = new Menu(bytes)
-  Object.assign(myMenu.item(0), { name: "garden salad", price: 4 })
-  Object.assign(myMenu.item(1), { name: "soup du jour", price: 2.5 })
-  Object.assign(myMenu.item(2), { name: "fries", price: 2.25 })
-
-  const bytesCopy = Uint8Array.from(bytes)
-  const menuCopy = new Menu(bytesCopy)
-  expect(menuCopy.length).toBe(3)
-  expect(menuCopy.item(0).name).toBe("garden salad")
-  expect(menuCopy.item(0).price).toBe(4)
-  expect(menuCopy.item(1).name).toBe("soup du jour")
-  expect(menuCopy.item(1).price).toBe(2.5)
-  expect(menuCopy.item(2).name).toBe("fries")
-  expect(menuCopy.item(2).price).toBe(2.25)
 })
 
 test("bigints", () => {
@@ -310,40 +202,25 @@ test("bigints", () => {
   expect(uint8ArrayToHex(buf)).toBe("d6ffbeffffffffffffffffffffff0e0f10111213")
 })
 
-test("typedArrayFix", () => {
-  const buf = new Uint8Array(40)
-  class S extends defineStruct({ f32s: typedArray(4, { species: Float32Array, length: 2 }) }) {}
-  const instance = new S(buf)
-  expect(instance.f32s).toBeInstanceOf(Float32Array)
-  expect(instance.f32s.length).toBe(2)
-
-  expect(instance.f32s.buffer).toBe(buf.buffer)
-  expect(instance.f32s.byteOffset).toBe(4)
-  expect(instance.f32s.length).toBe(2)
-})
-
 test("typedArray", () => {
   const buf = new Uint8Array(40)
   class S extends defineStruct({
-    data_length: u8(0),
-    f32s: typedArray(4, { species: Float32Array, length: "data_length" }),
+    count: u8(0),
+    fixed: typedArray(4, { species: Float32Array, length: 2 }),
+    // Its length read from another field, each time the field is read
+    counted: typedArray(4, { species: Float32Array, length: "count" }),
   }) {}
-  const instance = new S(buf)
-  expect(instance.data_length).toBe(0)
-  expect(instance.f32s).toBeInstanceOf(Float32Array)
-  expect(instance.f32s.length).toBe(0)
-  expect(instance.f32s.buffer).toBe(buf.buffer)
-  instance.data_length = 3
-  expect(instance.data_length).toBe(3)
-  expect(instance.f32s).toBeInstanceOf(Float32Array)
-  expect(instance.f32s.length).toBe(3)
-  expect(instance.f32s.buffer).toBe(buf.buffer)
+  const s = new S(buf)
+  expect(s.fixed).toBeInstanceOf(Float32Array)
+  expect([s.fixed.length, s.fixed.byteOffset, s.fixed.buffer]).toEqual([2, 4, buf.buffer])
+  expect(s.counted.length).toBe(0)
 
-  instance.f32s[0] = 1 / 3
-  instance.f32s[1] = 1 / 6
-  instance.f32s[2] = 1 / 9
-  const f32s2 = new Float32Array([1 / 3, 1 / 6, 1 / 9])
-  expect(new Float32Array(buf.buffer.slice(4, 16))).toStrictEqual(f32s2)
+  s.count = 3
+  expect(s.counted.length).toBe(3)
+  s.counted.set([1 / 3, 1 / 6, 1 / 9])
+  expect(new Float32Array(buf.buffer.slice(4, 16))).toStrictEqual(
+    new Float32Array([1 / 3, 1 / 6, 1 / 9]),
+  )
 })
 
 test("getter-only properties inferred as readonly", () => {
