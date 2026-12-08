@@ -7,6 +7,7 @@ import type {
   StructPropertyDescriptor,
   TypedArraySpecies,
 } from "./types.ts"
+import { getFloat16, setFloat16 } from "./float16.ts"
 
 /** Field for a 8-bit unsigned integer */
 export function u8(fieldOffset: number): StructPropertyDescriptor<number> {
@@ -149,18 +150,12 @@ export function bigintle(
 
 /** Field for a little-endian 16-bit binary float (float16_t) */
 export function f16(fieldOffset: number): StructPropertyDescriptor<number> {
-  if (
-    typeof DataView.prototype.getFloat16 !== "function" ||
-    typeof DataView.prototype.setFloat16 !== "function"
-  ) {
-    throw new TypeError("float16 is not supported in this environment")
-  }
   return {
     get() {
-      return structDataView(this).getFloat16(fieldOffset, true)
+      return getFloat16(structDataView(this), fieldOffset, true)
     },
     set(value) {
-      structDataView(this).setFloat16(fieldOffset, value, true)
+      setFloat16(structDataView(this), fieldOffset, value, true)
     },
   }
 }
@@ -415,18 +410,12 @@ export function i64be(fieldOffset: number): StructPropertyDescriptor<bigint> {
 
 /** Field for a big-endian 16-bit binary float (float16_t) */
 export function f16be(fieldOffset: number): StructPropertyDescriptor<number> {
-  if (
-    typeof DataView.prototype.getFloat16 !== "function" ||
-    typeof DataView.prototype.setFloat16 !== "function"
-  ) {
-    throw new TypeError("float16 is not supported in this environment")
-  }
   return {
     get() {
-      return structDataView(this).getFloat16(fieldOffset, false)
+      return getFloat16(structDataView(this), fieldOffset, false)
     },
     set(value) {
-      structDataView(this).setFloat16(fieldOffset, value, false)
+      setFloat16(structDataView(this), fieldOffset, value, false)
     },
   }
 }
