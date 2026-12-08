@@ -9,7 +9,8 @@
   },
   "plugins": ["typescript", "unicorn", "oxc", "import"],
   "rules": {
-    "import/no-relative-parent-imports": "warn"
+    "import/no-relative-parent-imports": "warn",
+    "no-console": "error"
   },
   "overrides": [
     {
@@ -17,12 +18,18 @@
       "env": {
         "node": true
       },
-      "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"]
+      "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
+      "rules": {
+        "no-console": "off"
+      }
     },
     {
       "files": ["scripts/**/*.ts"],
       "env": {
         "node": true
+      },
+      "rules": {
+        "no-console": "off"
       }
     }
   ]
