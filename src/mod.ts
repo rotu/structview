@@ -4,6 +4,7 @@ import { f16be, f32be, f64be, i16be, i32be, i64be, u16be, u32be, u64be } from ".
 
 export * from "./types.ts"
 export * from "./core.ts"
+export * from "./arrays.ts"
 export * from "./fields.ts"
 
 type BigendianNamespace = Readonly<{
@@ -19,6 +20,11 @@ type BigendianNamespace = Readonly<{
   [Symbol.toStringTag]: "Module"
 }>
 
+/**
+ * The big-endian fields, together in one object.
+ *
+ * @deprecated Import `u16be`, `f32be`, and the other big-endian fields directly instead
+ */
 export const bigendian = Object.preventExtensions(
   Object.create(null, {
     f16be: { enumerable: true, value: f16be },

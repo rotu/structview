@@ -48,9 +48,7 @@ async function prepareRelease(version: string): Promise<void> {
   await updateReleaseMetadata(version)
 
   console.log(`Prepared release ${releaseTag(version)}`)
-  console.log(
-    "Next step: review package.json, jsr.json, and package-lock.json, then commit and tag",
-  )
+  console.log("Next step: review package.json and package-lock.json, then commit and tag")
 }
 
 async function rehearseRelease(version: string): Promise<void> {
@@ -62,12 +60,11 @@ async function rehearseRelease(version: string): Promise<void> {
 
   try {
     await run("git", ["worktree", "add", "--detach", worktreePath, "HEAD"], { cwd: repoRoot })
-    await run("vp", ["install", "--ignore-scripts"], { cwd: worktreePath })
+    await run("npm", ["ci", "--ignore-scripts"], { cwd: worktreePath })
     await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
       cwd: worktreePath,
     })
-    await run("vp", ["run", "jsr:sync"], { cwd: worktreePath })
-    await run("vp", ["run", "validate"], { cwd: worktreePath })
+    await runScript("validate", { cwd: worktreePath })
     await publishToNpm(version, {
       cwd: worktreePath,
       dryRun: true,
@@ -87,20 +84,18 @@ async function updateReleaseMetadata(version: string): Promise<void> {
   await run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], {
     cwd: repoRoot,
   })
-  await run("vp", ["run", "jsr:sync"], { cwd: repoRoot })
 }
 
 async function publishTaggedRelease(tagName: string | undefined): Promise<void> {
   const version = verifyTag(tagName)
 
-  await run("vp", ["run", "validate"], { cwd: repoRoot })
+  await runScript("validate", { cwd: repoRoot })
   await publishToNpm(version, {
     cwd: repoRoot,
     dryRun: false,
     provenance: true,
     skipExisting: true,
   })
-  await publishToJsr(version, { cwd: repoRoot, skipExisting: true })
 
   console.log(`Published tagged release ${releaseTag(version)}`)
 }
@@ -153,18 +148,6 @@ async function publishToNpm(
   }
 
   await run("npm", npmPublishArgs(version, options), { cwd: options.cwd })
-}
-
-async function publishToJsr(
-  version: string,
-  options: { cwd: string; skipExisting: boolean },
-): Promise<void> {
-  if (options.skipExisting && (await jsrVersionExists(version))) {
-    console.log(`JSR already has ${packageName()}@${version}; skipping JSR publish`)
-    return
-  }
-
-  await run("jsr", ["publish"], { cwd: options.cwd })
 }
 
 function verifyTag(tagName: string | undefined): string {
@@ -232,23 +215,6 @@ async function npmVersionExists(version: string, cwd: string): Promise<boolean> 
   return succeeds("npm", ["view", `${packageName()}@${version}`, "version"], { cwd })
 }
 
-async function jsrVersionExists(version: string): Promise<boolean> {
-  const response = await fetch(new URL(`${packageName()}/meta.json`, "https://jsr.io/"))
-
-  if (response.status === 404) {
-    return false
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to query JSR package metadata: ${response.status} ${response.statusText}`,
-    )
-  }
-
-  const packageMeta = (await response.json()) as { versions?: Record<string, unknown> }
-  return Object.hasOwn(packageMeta.versions ?? {}, version)
-}
-
 function packageName(): string {
   return requiredString(packageJsonData.name, "package.json name")
 }
@@ -267,6 +233,14 @@ function requiredString(value: string | undefined, label: string): string {
   }
 
   return value
+}
+
+/**
+ * Run a package.json script with `node --run`, in the Node running this script: no package manager
+ * needed, and `node_modules/.bin` is on the PATH as with `npm run`.
+ */
+async function runScript(name: string, options: { cwd: string }): Promise<void> {
+  await run(process.execPath, ["--run", name], options)
 }
 
 async function run(command: string, args: string[], options: { cwd: string }): Promise<void> {

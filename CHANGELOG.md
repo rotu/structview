@@ -1,9 +1,40 @@
 # Changelog
 
-## 0.17.0-pre — 2026-04-12
+## 0.17.0 — 2026-12-08
 
-- Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct's buffer.
+- Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct.
 - Add `bytes` field: returns a live `Uint8Array` view into the struct's buffer, with optional fixed or variable length.
+- Making a struct no longer makes a DataView. Every struct over a buffer shares one DataView of the whole buffer, and holds where it starts in it and its length, under symbol keys. `new` on a struct class takes about 0.6x as long as `new DataView` in Node 24 and later, and 0.7–0.9x in Node 22; in 0.16 it took about 1.6x.
+- An array's `item(i)`, its iterator, and `substruct` fields make structs without running the struct class's constructor: each is an instance of the class over the right bytes, and nothing more. V8 can then often avoid allocating them at all. Walking a binary STL mesh (each triangle a normal and an array of three vertices) takes about 1.5x as long as hand-written DataView code with index loops, and about 2x with `for..of`, however many other array types the program iterates (Node 22 is slower, see below); in 0.16 it took 300–450x.
+- Code that reaches many structs in one function, such as `t.vertices.item(j).x` for every field, takes about 1.6x as long as hand-written DataView code in Node 26, against 700–1100x in 0.16: the library's code on that path is small enough for V8 to inline all of it. Node 24 inlines less of it, and takes 45–80x.
+- Once an iterator over an array of structs is done, `next()` returns `{ done: true, value }` with `value` a struct just past the last item, not `undefined`. `for..of`, spreading, and destructuring never read it, and it lets V8 avoid allocating the items of a `for..of` loop.
+- Once an iterator over an array of scalars is done, `next()` returns `{ done: true, value }` with `value` what the type reads from zeroed bytes (0, 0n, or false), not `undefined`. As with arrays of structs, `for..of` and the like never read it; it lets V8 avoid allocating each number. `for..of` over an `f64` array takes about 3x as long as a DataView loop.
+- An array of scalars' `set(source)` reads an Array source by index, as `TypedArray.prototype.set` does, and writes each value directly: about 1.3x as long as a DataView loop. Any other iterable is read through its iterator, stopping at its `length`.
+- BREAKING: A struct subclass's constructor no longer runs for the structs that `item(i)`, iteration, and `substruct` fields give.
+- BREAKING: Field reads and writes are bounds-checked against the struct's buffer, not the struct itself: a field that lies past the end of its struct, but within the buffer, reads and writes the bytes there.
+- In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (about 5–14x as long as hand-written DataView code, against 0.9–1.2x), about as slow as in 0.16. In Node 24 and later it is 20–25x as fast as in 0.16.
+- `Struct.prototype` has a null prototype, so structs inherit no `Object.prototype` methods: every property name is free for fields, and `String(struct)` throws.
+- Deprecate the `bigendian` namespace object: import `u16be`, `f32be`, and the other big-endian fields directly. Deprecate `AnyStruct`: use `Struct`. `element()` on arrays of structs stays deprecated: use `item()`.
+- BREAKING: Remove `dataViewSymbol`. `AnyStruct` is now `Struct`, and `instanceof Struct` checks the prototype chain instead of looking for that symbol key.
+- `structDataView()` and `Struct.toDataView()` make a DataView of exactly the struct's memory the first time they are called on a struct, and return the same one after that.
+- No longer published to JSR: install `@rotu/structview` from npm. 0.16.2 is the last version on JSR.
+- The npm package no longer includes the TypeScript source (`src/`). Its JavaScript has source maps instead, which embed the source, so debuggers and stack traces (in Node, with `--enable-source-maps`) show the original files and lines.
+- The npm package's exports point every runtime and bundler at the built JavaScript in `dist/`, with a declaration file (`.d.ts`) next to each entry point. Before, Node got JavaScript without types, and everything else, including TypeScript with `bundler` resolution, got the TypeScript source, which browsers cannot run and TypeScript checked under the user's compiler options.
+- `f16` and `f16be` fields and arrays work where DataView has no `getFloat16` and `setFloat16` (Node 22, for example), using a pure-JS conversion that rounds the same way. Before, defining an `f16` or `f16be` field there threw a `TypeError`.
+- Iterating a `defineArray` array of structs takes under 1 ns per item in Node 24 and later, and about 17 ns in Node 22, against about 350 ns in 0.16. It reads the array's length once, when iteration starts, so items added by growing a resizable buffer during iteration are no longer visited.
+- `Struct.prototype[Symbol.toStringTag]` is now a data property with the value `"Struct"`, like `DataView.prototype[Symbol.toStringTag]`. It was a getter returning `Struct.name`, which changes when a bundler renames classes.
+- `defineArray` holds structs or scalar values, and its items behave like struct fields of the same type. `defineArray({ of: Particle })` gives live views of its items, as before. `defineArray({ of: f32 })`, or any other fixed-size field type, gives values: read them with `item(i)` and write them with `setItem(i, value)`. They may start at any byte offset, in either byte order, and include 64-bit integers (as bigints) and booleans.
+- Every fixed-size field factory, `u8` to `f64` and `bool` and the big-endian `u16be` to `f64be`, is also a scalar type (`ScalarType<T>`): it has `BYTE_LENGTH`, `decode(dataView, byteOffset)`, and `encode(dataView, byteOffset, value)`. Arrays and fields pass the DataView of the whole buffer, and the value's offset in it.
+- `array(of, byteOffset, { length })` is a field for an array whose length the struct gives: `length` (a number of items) or `byteLength` (a size in bytes) is a number or a numeric field, such as `u32(0)`; with neither, the array runs to the end of the struct. Reading the field gives an array with the length read at that time, and throws a `RangeError` if the length is invalid or the array does not fit. Unlike a `defineArray` array, the last item needs only its own size, not a whole `byteStride`, so items interleaved with other data can end the struct.
+- `fromStruct(get, set?)` is a field computed from the struct's other fields, for example an array field's `length` when no single field holds it.
+- `fromDataView({ BYTE_LENGTH, decode, encode })` makes a scalar type of your own into a field factory too: `u24be(4)` is a field, and `defineArray({ of: u24be })` an array.
+- `defineArray`'s `byteStride` defaults to the `BYTE_LENGTH` of `of`, so declare `static BYTE_LENGTH` on a struct class to leave it out. `defineStruct` never works out `BYTE_LENGTH` from the fields.
+- An array class with a fixed `length` has `BYTE_LENGTH` equal to `length * byteStride`, so `alloc()` needs no arguments, and the class can be the `of` of another array.
+- Every array has `set(source, offset)` and `subarray(begin, end)`, like a TypedArray's. A struct array's `set` copies from an array of the same struct class and `byteStride`. A subarray has no fixed length.
+- `substruct(ctor, offset)` without a length uses the inner class's static `BYTE_LENGTH`, if it has one. Before, it used the rest of the outer struct.
+- Deprecate `defineArray`'s `struct` option: give the struct class as `of`, as in `defineArray({ of: Particle })`. `struct` still works, but an array takes one or the other, not both.
+- BREAKING: An array's `item(i)` throws a `RangeError` unless `i` is an integer from 0 up to (not including) its `length`. Before, `item(-1)` read the bytes before the array without complaint.
+- BREAKING: An array without a fixed `length` holds as many whole items as fit in its bytes. Before, its `length` could be fractional, such as 2.5.
 
 ## 0.16.2 — 2026-04-05
 

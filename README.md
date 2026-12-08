@@ -7,7 +7,7 @@ The point of this package is provide the ability to manipulate binary structured
 3. Written in TypeScript, written FOR JavaScript. Declaring a struct allows full type inference; no separate type declaration required!
 4. Clean object format. No risk of your struct field names colliding with implementation details. Type inference won't show excessive properties.
 
-[![JSR Version](https://img.shields.io/jsr/v/@rotu/structview)](https://jsr.io/@rotu/structview) [![NPM Version](https://img.shields.io/npm/v/@rotu/structview)](https://www.npmjs.com/package/@rotu/structview)
+[![NPM Version](https://img.shields.io/npm/v/@rotu/structview)](https://www.npmjs.com/package/@rotu/structview)
 
 # Development
 
@@ -18,7 +18,18 @@ Contributor workflow notes, local commands, hooks, and release steps live in `AG
 This example is pure JavaScript, but note that all property access is fully typechecked.
 
 ```js
-import { defineArray, defineStruct, f32, string, substruct, u8 } from "@rotu/structview"
+import {
+  array,
+  defineArray,
+  defineStruct,
+  f16,
+  f32,
+  fromDataView,
+  string,
+  substruct,
+  u16be,
+  u8,
+} from "@rotu/structview"
 
 // defineStruct returns a new class, which can be extended with custom getters, setters, and methods.
 // It's recommended to always extend even if you have no additional members, so your class has a name and so the declaration is hoisted.
@@ -47,12 +58,16 @@ console.log("encoded hex:", bytes.toHex())
 
 console.log(`${info.product} v${info.version.asString()}`)
 
-// You can compose structs into arrays
-class Dish extends defineStruct({ price: f32(0), name: string(4, 12) }) {}
+// You can compose structs into arrays. A static BYTE_LENGTH gives the struct's size: the array's
+// byteStride (bytes from one item to the next) defaults to it.
+class Dish extends defineStruct({ price: f32(0), name: string(4, 12) }) {
+  static BYTE_LENGTH = 16
+}
 
-class Menu extends defineArray({ struct: Dish, byteStride: 16, length: 3 }) {}
+// An array with a fixed length has a BYTE_LENGTH too (here 48), so alloc() needs no size
+class Menu extends defineArray({ of: Dish, length: 3 }) {}
 
-const myMenu = Menu.alloc({ byteLength: 48 })
+const myMenu = Menu.alloc()
 Object.assign(myMenu.item(0), { name: "garden salad", price: 4 })
 Object.assign(myMenu.item(1), { name: "soup du jour", price: 2.5 })
 Object.assign(myMenu.item(2), { name: "fries", price: 2.25 })
@@ -61,6 +76,47 @@ Object.assign(myMenu.item(2), { name: "fries", price: 2.25 })
 for (const dish of myMenu) {
   console.log(`${dish.name} costs \$${dish.price}`)
 }
+
+// An array's items behave like struct fields of the same type. Items of a struct array are live
+// views, as above. Items of a scalar type, such as u16be or f32, are values: read them with item()
+// and write them with setItem() or set(). Unlike a Uint16Array's items, they can start at any byte
+// offset, and be big-endian.
+class Readings extends defineArray({ of: u16be }) {}
+const readings = new Readings({ buffer: new ArrayBuffer(9), byteOffset: 1 })
+readings.set([10, 20, 30, 40])
+readings.setItem(0, 5)
+console.log([...readings]) // [5, 20, 30, 40]
+// subarray() gives a view of some of the same items, like a TypedArray's
+console.log([...readings.subarray(1, 3)]) // [20, 30]
+
+// fromDataView makes a scalar type of your own, for fields and arrays alike
+const u24be = fromDataView({
+  BYTE_LENGTH: 3,
+  decode: (dv, offset) => (dv.getUint16(offset) << 8) | dv.getUint8(offset + 2),
+  encode: (dv, offset, value) => {
+    dv.setUint16(offset, value >>> 8)
+    dv.setUint8(offset + 2, value & 0xff)
+  },
+})
+class Addresses extends defineArray({ of: u24be, length: 2 }) {}
+const addresses = Addresses.alloc() // BYTE_LENGTH is 6, so alloc() needs no size
+addresses.set([0xc0ffee, 0x123456])
+console.log(addresses.item(0).toString(16)) // c0ffee
+
+// A struct can hold an array whose length one of its fields gives. The array field reads that
+// length each time you read it.
+const count = u8(3)
+class Packet extends defineStruct({
+  address: u24be(0),
+  count,
+  samples: array(f16, 4, { length: count }),
+}) {}
+
+const packet = new Packet(new Uint8Array(16))
+packet.address = 0xc0ffee
+packet.count = 3
+packet.samples.set([0.5, -2, 1024])
+console.log(packet.address.toString(16), [...packet.samples]) // c0ffee [0.5, -2, 1024]
 ```
 
 # Gotchas and rough edges
@@ -70,5 +126,5 @@ for (const dish of myMenu) {
    - It prevents changes to the struct from accidentally changing other fields
    - It implicitly allows C-style `union`s for free.
    - Different languages and compilers have different expectations for alignment and spacing of fields.
-3. Be careful using `TypedArray`s. They have an alignment requirement relative to their underlying `ArrayBuffer`.
+3. ~~Be careful using `TypedArray`s. They have an alignment requirement relative to their underlying `ArrayBuffer`.~~ For arrays of numbers, use a scalar array such as `defineArray({ of: u16 })` instead: it can start at any byte offset, in either byte order.
 4. `Struct` classes define properties on the prototype, _not_ on the instance. That means spread syntax (`x = {...s}`) and `JSON.stringify(s)` will _not_ reflect inherited fields.
