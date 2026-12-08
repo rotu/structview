@@ -2,46 +2,40 @@
 
 This file holds repository workflow documentation that is mainly useful for contributors and coding agents.
 
-## Local git hooks
-
-Install repository hooks with:
-
-```sh
-git config core.hooksPath .vite-hooks
-```
-
-This enables the hooks in `.vite-hooks/`.
-
-1. `pre-commit`: runs `vp staged`.
-
 ## Fixups
 
 Run these after changing package metadata or CI/package validation behavior.
 
-1. `vp run validate`: verify Vite+ static checks and Node-side tests.
-2. `vp install --ignore-scripts`: refresh local dev dependencies from the current lockfile. This is required before local `vp run validate`, `vitest run`, `npm test`, `npm run test:node`, `bun run test`, and `npm run test:workers` commands.
+1. `node --run validate`: verify formatting and linting, the build, and the test suite.
+2. `npm ci --ignore-scripts`: install local dev dependencies from the current lockfile. Do this before running any of the commands below locally.
 
 ## Commands
 
-1. `vp run validate`: verify Vite+ static checks and tests.
-2. `vp run build`: emit the npm `dist/` JavaScript files with `vp pack` while preserving the source module layout.
-3. `vp run check`: verify formatting and type-aware linting.
-4. `vitest run`, `npm test`, and `npm run test:node`: run the Node-hosted test suite via the canonical Vitest CLI or package scripts.
-5. `vitest bench --run` and `vp run bench`: run the Vitest benchmark suite directly or through the repo task.
-6. `bun run test`, `npm run test:bun`, `deno x vp run test`, and `npm run test:deno`: run the test suite through Bun or Deno package-script entrypoints.
-7. `npm run test:workers` and `vitest run --config ./vitest.workers.config.ts`: run the test suite inside the Cloudflare Workers runtime via the Workers Vitest pool.
-8. `act -W .github/workflows/ci.yml`: run the CI workflow locally when `act` is installed.
+Every command is a `package.json` script, so `node --run <name>` (built into Node 22+, no package manager needed), `npm run <name>`, `pnpm run <name>`, `bun run <name>`, and `deno task <name>` all work. Scripts call each other with `node --run`, never with a package manager. `npm run` with no arguments lists them.
+
+1. `validate`: verify formatting and linting, the build, and the test suite.
+2. `build`: emit the npm `dist/` JavaScript files with tsdown (`tsdown.config.ts`) while preserving the source module layout. `prepack` runs the same thing before `npm pack` and `npm publish`.
+3. `check:static`: verify formatting (oxfmt), and type-aware linting with type checking (oxlint). `fix` formats and applies oxlint's fixes.
+4. `test` (or `npm test`): run the test suite in the Node that runs Vitest. CI runs the whole suite once per supported Node version (22, 24, and 26) in a job matrix (`.github/workflows/ci.yml`); to do the same locally, run `node --run test` with each Node, for example `mise exec node@22 -- node --run test`.
+5. `release`: see Releases.
+
+CI calls these same scripts. Run the CI workflow locally with `act -W .github/workflows/ci.yml` when `act` is installed.
 
 ## Releases
 
 Releases are prepared locally and published from CI on tag push.
 
 1. Ensure `CHANGELOG.md` includes a matching `## X.Y.Z` section.
-2. Run `vp run release prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `vp run release dry-run <...>` if you only want the rehearsal.
+2. Run `node --run release -- prepare <patch|minor|major|X.Y.Z>` to rehearse the release and update local version metadata. Use `node --run release -- dry-run <...>` if you only want the rehearsal.
 3. Review `package.json` and `package-lock.json`, then create the release commit and annotated tag `vX.Y.Z` manually.
 4. Push with `git push origin HEAD --follow-tags`.
 5. The tag-triggered publish workflow validates the tagged commit and publishes to npm.
 
 ## Tooling
 
-`vite.config.ts` is the single source of truth for Vite+ run tasks, staged hooks, and pack configuration. `.oxlintrc.json` and `.oxfmtrc.json` own the standalone Oxc lint and format settings.
+`package.json` `scripts` holds every command. Each tool reads its own standard config file, except Vitest, which runs with its defaults:
+
+1. `.oxfmtrc.json`: oxfmt formatting.
+2. `.oxlintrc.json`: oxlint rules, plus its `options` (type-aware rules through `oxlint-tsgolint`, type checking, warnings as errors), so plain `oxlint` and editor integrations apply the same checks as `check:static`.
+3. `tsdown.config.ts`: the `dist/` (npm) build.
+4. `.npmrc`: `install-strategy=linked`, so npm installs like pnpm (each package in `node_modules/.store`, linked into place) and code can only import what it declares. npm documents this as experimental; pnpm and Bun ignore it.
