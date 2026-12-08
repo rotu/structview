@@ -38,7 +38,7 @@ import {
   u8,
 } from "./fields.ts"
 import { switchOn, type SwitchCase } from "./switch.ts"
-import type { ScalarField } from "./types.ts"
+import type { ScalarField, StructPropertyDescriptor } from "./types.ts"
 import { decodeUtf8 } from "./utf8.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -137,7 +137,9 @@ export type KaitaiList<T> = Iterable<T> & { readonly length: number }
 
 type FieldValue<S, A> = A extends { readonly repeat: string }
   ? KaitaiList<ItemValue<S, A>>
-  : ItemValue<S, A>
+  : A extends { readonly enum: string; readonly type: `${"u" | "s"}8${"" | "le" | "be"}` }
+    ? number | bigint
+    : ItemValue<S, A>
 
 /** Whether attribute `A` gives a field that can be set: a primitive, or a string of fixed place */
 type IsWritable<A> = A extends { readonly repeat: string }
@@ -174,7 +176,40 @@ type EnumName<X> = X extends string
   : X extends { readonly id: infer Id extends string }
     ? Id
     : never
-type EnumValue<Key> = Key extends `${infer N extends number}` ? N : number
+/**
+ * The value of an enum key: a number literal key as it is, or a string key that spells a number
+ * (`"1313821514"`) or, past `Number.MAX_SAFE_INTEGER`, a bigint. A key that spells it any other way
+ * (`"0xFF"`) gives `number | bigint`.
+ */
+type EnumValue<Key> = Key extends number
+  ? Key
+  : Key extends `-${infer Digits}`
+    ? DecimalValue<Key, Digits>
+    : Key extends string
+      ? DecimalValue<Key, Key>
+      : number | bigint
+
+/** The number of characters in string `S` */
+type LengthOf<
+  S extends string,
+  Counted extends unknown[] = [],
+> = S extends `${infer _First}${infer Rest}`
+  ? LengthOf<Rest, [...Counted, unknown]>
+  : Counted["length"]
+/**
+ * The value of decimal key `Key`, whose digits are `Digits`: up to 15 digits is always a safe
+ * integer, 17 or more never is, and 16 may be either, which the types do not tell apart
+ */
+type DecimalValue<Key, Digits extends string> =
+  LengthOf<Digits> extends 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
+    ? Key extends `${infer N extends number}`
+      ? N
+      : number | bigint
+    : LengthOf<Digits> extends 16
+      ? number | bigint
+      : Key extends `${infer B extends bigint}`
+        ? B
+        : number | bigint
 
 /** What `fromKaitai` makes from spec `S` */
 export type KaitaiModule<S> = {
@@ -231,12 +266,19 @@ type Size = number | ((struct: Struct) => number)
  * Supported: primitives (`u1` to `s8`, `f4`, `f8`, with or without `le`/`be`, and the spec's
  * `meta.endian`), `contents`, raw bytes with `size` or `size-eos`, `str` (UTF-8 or ASCII) with
  * `size` or `size-eos`, user types, `switch-on` (with a `switchOn` field) with enum, integer and
- * `_` cases, `enum` (the field gives the number), and `repeat: eos` and `repeat: expr`. A `size`,
- * `repeat-expr` or `switch-on` can be a number or the id of an earlier attribute of the same type.
+ * `_` cases, `enum` (the field gives the number; see below), and `repeat: eos` and `repeat: expr`.
+ * A `size`, `repeat-expr` or `switch-on` can be a number or the id of an earlier attribute of the
+ * same type.
  *
  * Not yet supported: an attribute after one whose size varies, `instances`, `params`, `if`,
  * `repeat: until`, `strz`, bit-sized integers, `process`, nested `types`, and expressions other
  * than a number or an attribute's id. Each throws a `KaitaiUnsupportedError`.
+ *
+ * Enum values are numbers, or bigints where a number would not be exact: write a 64-bit enum key in
+ * the spec as a string, such as `"0xFFFF_FFFF_FFFF_FFFF"`, since a number key in JavaScript is
+ * rounded. An enum field of a 64-bit integer (`u8`, `s8`) gives its value in the same form, rather
+ * than always a bigint, so that it compares equal to the enum's values; `switch-on` compares in
+ * that form too.
  *
  * Nothing is checked when a struct is made: `contents` gives the bytes that are there, and an
  * attribute past the end of the struct throws when it is read.
@@ -377,10 +419,16 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
       }
       const byteLength = typeof size === "number" ? size : fromStruct(size)
       return {
-        descriptor: switchOn(fromStruct(on), cases, offset, {
-          byteLength,
-          ...(fallback === undefined ? {} : { default: fallback }),
-        }),
+        // A 64-bit field reads as a bigint, and the cases are numbers where they can be
+        descriptor: switchOn(
+          fromStruct((s: Struct) => enumForm(on(s))),
+          cases,
+          offset,
+          {
+            byteLength,
+            ...(fallback === undefined ? {} : { default: fallback }),
+          },
+        ),
         size,
       }
     }
@@ -403,6 +451,18 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
     const primitive = primitiveOf(type, endian)
     if (primitive !== undefined) {
       if (region !== undefined) throw new KaitaiUnsupportedError(`size on ${type} (in ${where})`)
+      if (attribute.enum !== undefined && primitive.BYTE_LENGTH === 8) {
+        // A 64-bit integer reads as a bigint, but the enum's values are numbers where they can
+        // be: give the value in the same form, so that it compares equal to them
+        const inner = primitive(offset) as StructPropertyDescriptor<bigint>
+        return {
+          descriptor: fromStruct(
+            (s: Struct) => enumForm(inner.get!.call(s)) as number | bigint,
+            (s: Struct, value: number | bigint) => inner.set!.call(s, BigInt(value)),
+          ),
+          size: 8,
+        }
+      }
       return { descriptor: primitive(offset), size: primitive.BYTE_LENGTH }
     }
 
@@ -556,6 +616,9 @@ function expression(
 ): number | ((struct: Struct) => unknown) {
   if (typeof value === "number") return value
   const number = integerLiteral(value)
+  if (typeof number === "bigint") {
+    throw new KaitaiUnsupportedError(`${value} is past Number.MAX_SAFE_INTEGER (in ${where})`)
+  }
   if (number !== undefined) return number
   if (/^[a-z_][a-z0-9_]*$/.test(value)) {
     if (!ids.has(value)) {
@@ -568,13 +631,28 @@ function expression(
   throw new KaitaiUnsupportedError(`Expression ${JSON.stringify(value)} (in ${where})`)
 }
 
-function integerLiteral(text: string): number | undefined {
+/**
+ * The value of an integer literal (decimal, `0x`, `0b` or `0o`, with `_` separators allowed): a
+ * number, or a bigint past `Number.MAX_SAFE_INTEGER`, as for a 64-bit enum value
+ */
+function integerLiteral(text: string): number | bigint | undefined {
   const t = text.replaceAll("_", "")
-  return /^-?(0x[0-9a-f]+|0b[01]+|0o[0-7]+|\d+)$/i.test(t)
-    ? t.startsWith("-")
-      ? -Number(t.slice(1))
-      : Number(t)
-    : undefined
+  const match = /^(-?)(0x[0-9a-f]+|0b[01]+|0o[0-7]+|\d+)$/i.exec(t)
+  if (!match) return undefined
+  const magnitude = BigInt(match[2]!)
+  return enumForm(match[1] ? -magnitude : magnitude) as number | bigint
+}
+
+/**
+ * An integer in the form `fromKaitai` gives enum values and compares `switch-on` values in: a
+ * number where that is exact, else a bigint
+ */
+function enumForm(value: unknown): unknown {
+  return typeof value === "bigint" &&
+    value >= BigInt(Number.MIN_SAFE_INTEGER) &&
+    value <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(value)
+    : value
 }
 
 function primitiveOf(name: string, endian: "le" | "be"): ScalarField<any> | undefined {
@@ -610,10 +688,10 @@ function contentsBytes(contents: string | readonly (number | string)[]): Uint8Ar
 
 function enumValues(enums: {
   readonly [name: string]: KsyEnum
-}): Record<string, Record<string, number>> {
-  const result: Record<string, Record<string, number>> = {}
+}): Record<string, Record<string, number | bigint>> {
+  const result: Record<string, Record<string, number | bigint>> = {}
   for (const [name, values] of Object.entries(enums)) {
-    const byName: Record<string, number> = {}
+    const byName: Record<string, number | bigint> = {}
     for (const [key, value] of Object.entries(values)) {
       const number = integerLiteral(key)
       if (number === undefined) throw new KaitaiUnsupportedError(`Enum key ${key} (in ${name})`)

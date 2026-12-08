@@ -73,6 +73,7 @@ describe("fromKaitai with gltf_binary.ksy", () => {
   })
 
   test("infers the struct types from the spec's literal types", () => {
+    expect(enums.chunk_type).toEqual({ json: 0x4e4f534a, bin: 0x004e4942 })
     expectTypeOf(enums.chunk_type).toEqualTypeOf<{
       readonly json: 1313821514
       readonly bin: 5130562
@@ -102,6 +103,42 @@ describe("fromKaitai", () => {
     expect([...m.values]).toEqual([1, 2])
     m.count = 1
     expect(m.values.length).toBe(1)
+  })
+
+  test("keeps 64-bit enum values exact, and switches on a 64-bit field", () => {
+    const { root: Record64, enums } = fromKaitai({
+      meta: { id: "record64", endian: "le" },
+      seq: [
+        { id: "kind", type: "u8", enum: "kind" },
+        {
+          id: "body",
+          size: 2,
+          type: { "switch-on": "kind", cases: { "kind::small": "u2", "kind::huge": "u1" } },
+        },
+      ],
+      enums: {
+        kind: { 7: "small", "0xFFFF_FFFF_FFFF_FFF0": "huge", "18446744073709551615": "max" },
+      },
+    } as const)
+    expect(enums.kind).toEqual({ small: 7, huge: 0xffff_ffff_ffff_fff0n, max: 2n ** 64n - 1n })
+    expectTypeOf(enums.kind.small).toEqualTypeOf<7>()
+    expectTypeOf(enums.kind.max).toEqualTypeOf<18446744073709551615n>()
+    expectTypeOf(enums.kind.huge).toEqualTypeOf<number | bigint>()
+
+    const bytes = new Uint8Array(10)
+    const dv = new DataView(bytes.buffer)
+    dv.setBigUint64(0, 7n, true)
+    dv.setUint16(8, 0x0201, true)
+    const r = new Record64({ buffer: bytes.buffer })
+    expect(r.kind).toBe(enums.kind.small)
+    expect(r.body).toBe(0x0201)
+    r.kind = enums.kind.huge
+    expect(dv.getBigUint64(0, true)).toBe(0xffff_ffff_ffff_fff0n)
+    expect(r.kind).toBe(enums.kind.huge)
+    expect(r.body).toBe(0x01)
+    r.kind = enums.kind.max
+    expect(r.body).toEqual(new Uint8Array([1, 2]))
+    expectTypeOf<InstanceType<typeof Record64>["kind"]>().toEqualTypeOf<number | bigint>()
   })
 
   test("throws for what it does not support yet", () => {

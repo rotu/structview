@@ -2,7 +2,8 @@
  * @file The Kaitai Struct spec of binary glTF (GLB), gltf_binary.ksy beside this file, converted
  *   from YAML to JSON and wrapped in `as const`, so that `fromKaitai` can infer the struct types
  *   from its literal types. A JSON import would not do: TypeScript widens the types it infers for a
- *   JSON module (`"u4"` becomes `string`), and has no `as const` for one. From
+ *   JSON module (`"u4"` becomes `string`), and has no `as const` for one. The enum keys are written
+ *   in hex, with the .ksy's comments, as the conversion to JSON made them decimal strings. From
  *   https://github.com/kaitai-io/kaitai_struct_formats/blob/master/3d/gltf_binary.ksy (MIT); if the
  *   .ksy changes, convert it again and paste the result below.
  */
@@ -105,8 +106,8 @@ export default {
   },
   enums: {
     chunk_type: {
-      "1313821514": "json",
-      "5130562": "bin",
+      0x4e4f534a: "json", // "JSON"
+      0x004e4942: "bin", // "BIN\0"
     },
   },
 } as const
