@@ -1,5 +1,5 @@
 {
-  "ignorePatterns": ["dist", "jsr.json", "node_modules"],
+  "ignorePatterns": ["dist", "node_modules"],
   "overrides": [
     {
       "files": ["**/*.jsonc", "**/*.json"],

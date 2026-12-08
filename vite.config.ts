@@ -12,12 +12,7 @@ export default defineConfig({
         command: "vp pack",
       },
       check: {
-        command:
-          "./scripts/sync-jsr-metadata.ts --check && vp fmt --check . && vp lint --type-aware",
-      },
-      "jsr:sync": {
-        cache: false,
-        command: "./scripts/sync-jsr-metadata.ts",
+        command: "vp fmt --check . && vp lint --type-aware",
       },
       release: {
         cache: false,
@@ -25,7 +20,7 @@ export default defineConfig({
       },
       validate: {
         cache: false,
-        command: "vp run check && vitest run && jsr publish --dry-run --allow-dirty",
+        command: "vp run check && vitest run",
       },
     },
   },

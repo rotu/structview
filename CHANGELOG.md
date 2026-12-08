@@ -4,6 +4,7 @@
 
 - Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct's buffer.
 - Add `bytes` field: returns a live `Uint8Array` view into the struct's buffer, with optional fixed or variable length.
+- No longer published to JSR: install `@rotu/structview` from npm. 0.16.2 is the last version on JSR.
 
 ## 0.16.2 — 2026-04-05
 

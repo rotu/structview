@@ -7,7 +7,7 @@ The point of this package is provide the ability to manipulate binary structured
 3. Written in TypeScript, written FOR JavaScript. Declaring a struct allows full type inference; no separate type declaration required!
 4. Clean object format. No risk of your struct field names colliding with implementation details. Type inference won't show excessive properties.
 
-[![JSR Version](https://img.shields.io/jsr/v/@rotu/structview)](https://jsr.io/@rotu/structview) [![NPM Version](https://img.shields.io/npm/v/@rotu/structview)](https://www.npmjs.com/package/@rotu/structview)
+[![NPM Version](https://img.shields.io/npm/v/@rotu/structview)](https://www.npmjs.com/package/@rotu/structview)
 
 # Development
 
