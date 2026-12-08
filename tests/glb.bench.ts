@@ -12,7 +12,6 @@ import { expect, test } from "vitest"
 import { expectWithinRatio, interleaved } from "./bench-ratio.ts"
 import { loadSampleModel, SAMPLE_MODELS } from "./gltf/models.ts"
 import {
-  transformWithArrayField,
   transformWithDataView,
   transformWithGltfTransform,
   transformWithStructview,
@@ -31,9 +30,6 @@ for (const model of SAMPLE_MODELS) {
       bench("structview", () => {
         results[1] = transformWithStructview(glb)
       }),
-      bench("array field", () => {
-        results[3] = transformWithArrayField(glb)
-      }),
       bench("glTF Transform (reference)", async () => {
         results[2] = await transformWithGltfTransform(glb)
       }),
@@ -47,7 +43,5 @@ for (const model of SAMPLE_MODELS) {
     // About 1.0-1.2x in Node 22-26: the transform loops read and write vertices through structs as
     // fast as through a DataView, and the rest (JSON, copying the binary chunk) is the same code
     expectWithinRatio(timings, "structview", "DataView", 3)
-    expect(results[3]).toEqual(results[0])
-    expectWithinRatio(timings, "array field", "DataView", 3)
   }, 120_000)
 }

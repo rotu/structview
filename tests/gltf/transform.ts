@@ -12,7 +12,7 @@
  *     so the results match exactly.
  */
 
-import { array, defineArray, defineStruct, f32, u32 } from "#src/mod.ts"
+import { array, defineStruct, f32, u32 } from "#src/mod.ts"
 import { NodeIO, type Accessor } from "@gltf-transform/core"
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions"
 
@@ -212,26 +212,26 @@ class Vec3 extends defineStruct({ x: f32(0), y: f32(4), z: f32(8) }) {
 }
 
 /**
- * An array class per stride and count. A fixed `length`: in an interleaved buffer the last item
- * ends `byteStride - 12` bytes before a whole stride would, and an array without a fixed length
- * would count one item fewer.
+ * A struct class per stride over one attribute's bytes, whose `items` field runs to the struct's
+ * end. The last item of an interleaved attribute needs only its 12 bytes, not a whole stride. One
+ * class per stride, rather than per stride and count, keeps the array code shared by every
+ * attribute fast on models with many meshes.
  */
-const vec3ArrayClasses = new Map<string, ReturnType<typeof vec3ArrayClass>>()
-function vec3ArrayClass(byteStride: number, count: number) {
-  return defineArray({ of: Vec3, byteStride, length: count })
+const attributeClasses = new Map<number, ReturnType<typeof attributeClass>>()
+function attributeClass(byteStride: number) {
+  return defineStruct({ items: array(Vec3, 0, { byteStride }) })
 }
 function vec3Array(out: Uint8Array, { byteOffset, byteStride, count }: Vec3Attribute) {
-  const key = `${byteStride}:${count}`
-  let ArrayClass = vec3ArrayClasses.get(key)
-  if (ArrayClass === undefined) {
-    ArrayClass = vec3ArrayClass(byteStride, count)
-    vec3ArrayClasses.set(key, ArrayClass)
+  let Attribute = attributeClasses.get(byteStride)
+  if (Attribute === undefined) {
+    Attribute = attributeClass(byteStride)
+    attributeClasses.set(byteStride, Attribute)
   }
-  return new ArrayClass({
+  return new Attribute({
     buffer: out.buffer,
     byteOffset: out.byteOffset + byteOffset,
     byteLength: (count - 1) * byteStride + 12,
-  })
+  }).items
 }
 
 export function transformWithStructview(glb: Uint8Array): Uint8Array {
@@ -320,78 +320,6 @@ function writeGlbWithStructview(json: GltfJson, bin: Uint8Array): Uint8Array {
   binHeader.type = BIN_CHUNK
   result.set(bin, binAt + 8)
   return result
-}
-
-// ---- structview, array field (experiment) ---------------------------------------------------------
-
-/** A struct per stride over one attribute's bytes, whose `items` field runs to the struct's end */
-const attributeClasses = new Map<number, ReturnType<typeof attributeClass>>()
-function attributeClass(byteStride: number) {
-  return defineStruct({ items: array(Vec3, 0, { byteStride }) })
-}
-function vec3Items(out: Uint8Array, { byteOffset, byteStride, count }: Vec3Attribute) {
-  let Attribute = attributeClasses.get(byteStride)
-  if (Attribute === undefined) {
-    Attribute = attributeClass(byteStride)
-    attributeClasses.set(byteStride, Attribute)
-  }
-  return new Attribute({
-    buffer: out.buffer,
-    byteOffset: out.byteOffset + byteOffset,
-    byteLength: (count - 1) * byteStride + 12,
-  }).items
-}
-
-export function transformWithArrayField(glb: Uint8Array): Uint8Array {
-  const { json, bin } = readGlbWithStructview(glb)
-  const out = bin.slice()
-  const { positions, normals } = vec3Attributes(json)
-  for (const attribute of positions) transformPositionsWithArrayField(out, attribute)
-  for (const attribute of normals) transformNormalsWithArrayField(out, attribute)
-  return writeGlbWithStructview(json, out)
-}
-
-function transformPositionsWithArrayField(out: Uint8Array, attribute: Vec3Attribute): void {
-  let minX = Infinity,
-    minY = Infinity,
-    minZ = Infinity
-  let maxX = -Infinity,
-    maxY = -Infinity,
-    maxZ = -Infinity
-  for (const p of vec3Items(out, attribute)) {
-    const x = p.x,
-      y = p.y,
-      z = p.z
-    const nx = Math.fround(a * x + b * y + c * z + tx)
-    const ny = Math.fround(d * x + e * y + f * z + ty)
-    const nz = Math.fround(g * x + h * y + i * z + tz)
-    p.x = nx
-    p.y = ny
-    p.z = nz
-    if (nx < minX) minX = nx
-    if (ny < minY) minY = ny
-    if (nz < minZ) minZ = nz
-    if (nx > maxX) maxX = nx
-    if (ny > maxY) maxY = ny
-    if (nz > maxZ) maxZ = nz
-  }
-  attribute.accessor.min = [minX, minY, minZ]
-  attribute.accessor.max = [maxX, maxY, maxZ]
-}
-
-function transformNormalsWithArrayField(out: Uint8Array, attribute: Vec3Attribute): void {
-  for (const v of vec3Items(out, attribute)) {
-    const x = v.x,
-      y = v.y,
-      z = v.z
-    const nx = a * x + b * y + c * z
-    const ny = d * x + e * y + f * z
-    const nz = g * x + h * y + i * z
-    const scale = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
-    v.x = nx * scale
-    v.y = ny * scale
-    v.z = nz * scale
-  }
 }
 
 // ---- glTF Transform -------------------------------------------------------------------------------
