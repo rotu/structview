@@ -12,6 +12,7 @@ import {
   RecordWriter,
   recordDecodeTransformer,
   recordEncodeTransformer,
+  rest,
   sized,
   strz,
   structBytes,
@@ -61,7 +62,8 @@ describe("records", () => {
     expect(entry.name).toBe("héllo.txt")
     expect(entry.body).toEqual(body)
     expect(entry.tail.check).toBe(0xdeadbeef)
-    expect(Object.isFrozen(entry)).toBe(true)
+    // @ts-expect-error A record read is read-only
+    entry.name = "other"
   })
 
   test("reads a copy of the input", () => {
@@ -224,6 +226,66 @@ describe("records", () => {
     }
     // Each byte looked at about once, not once per chunk
     expect(calls.count).toBeLessThan(2 * 100_001)
+  })
+})
+
+describe("rest and sized strz", () => {
+  test("rest() takes the rest of the input", () => {
+    const Payload = defineRecord({ head: Header, data: rest() })
+    const bytes = encodeRecord(Payload, { data: new Uint8Array([7, 8, 9]) })
+    expect(bytes.length).toBe(6)
+    const payload = decodeRecord(Payload, bytes)
+    expect([...payload.data]).toEqual([7, 8, 9])
+    expect([...decodeRecord(Payload, bytes.subarray(0, 3)).data]).toEqual([])
+    expectTypeOf(payload.data).toEqualTypeOf<Uint8Array>()
+  })
+
+  test("rest(Class) gives a view, and a stream reader has it only at the end", () => {
+    const Payload = defineRecord({ kind: u8, trailer: rest(Trailer) })
+    const reader = new RecordReader()
+    reader.push(new Uint8Array([1, 0xef, 0xbe]))
+    expect(reader.tryRead(Payload)).toBeUndefined()
+    reader.push(new Uint8Array([0xad, 0xde]))
+    expect(reader.tryRead(Payload)).toBeUndefined()
+    reader.end()
+    const payload = reader.tryRead(Payload)!
+    expect(payload.trailer).toBeInstanceOf(Trailer)
+    expect(payload.trailer.check).toBe(0xdeadbeef)
+    expect(reader.done).toBe(true)
+    expect(reader.tryRead(Payload)).toBeUndefined()
+  })
+
+  test("strz with a byteLength is a field of that size, padded with zeros", () => {
+    const Named = defineRecord({ name: strz({ byteLength: 8 }), after: u8 })
+    const bytes = encodeRecord(Named, { name: "abc", after: 9 })
+    expect([...bytes]).toEqual([0x61, 0x62, 0x63, 0, 0, 0, 0, 0, 9])
+    expect(decodeRecord(Named, bytes)).toEqual({ name: "abc", after: 9 })
+    // It may fill the field, without a zero
+    const full = encodeRecord(Named, { name: "abcdefgh", after: 1 })
+    expect(decodeRecord(Named, full).name).toBe("abcdefgh")
+    expect(errorOf(() => encodeRecord(Named, { name: "abcdefghi", after: 1 })).reason).toBe("value")
+    // A zero ends it, whatever follows in the field
+    expect(decodeRecord(Named, new Uint8Array([0x61, 0, 0x62, 0, 0, 0, 0, 0, 1])).name).toBe("a")
+  })
+
+  test("strz with a byteLength from a field, and to the end of the input", () => {
+    const Named = defineRecord({
+      head: Header,
+      name: strz({ byteLength: ["head", "length"] }),
+      tail: strz({ byteLength: "rest" }),
+    })
+    const bytes = encodeRecord(Named, { name: "héllo", tail: "end" })
+    const named = decodeRecord(Named, bytes)
+    // The length counts the zero after the string
+    expect(named.head.length).toBe(7)
+    expect([named.name, named.tail]).toEqual(["héllo", "end"])
+    expect(decodeRecord(Named, bytes.subarray(0, bytes.length - 1)).tail).toBe("end")
+  })
+
+  test("a long ASCII string, and one that is not ASCII, both decode", () => {
+    const long = "x".repeat(100)
+    expect(decodeRecord(strz(), encodeRecord(strz(), long))).toBe(long)
+    expect(decodeRecord(strz(), encodeRecord(strz(), "日本"))).toBe("日本")
   })
 })
 
