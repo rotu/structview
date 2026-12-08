@@ -1,5 +1,4 @@
 import {
-  bigendian,
   bool,
   defineArray,
   defineStruct,
@@ -15,6 +14,7 @@ import {
   structBytes,
   substruct,
   u16,
+  u16be,
   u32,
   u64,
   u8,
@@ -153,9 +153,9 @@ test("scalar array with a hand-written scalar type", () => {
   // Big-endian 24-bit unsigned integers, built from built-in scalar types
   const handWritten: ScalarType<number> = {
     BYTE_LENGTH: 3,
-    decode: (view, o) => (bigendian.u16be.decode(view, o) << 8) | u8.decode(view, o + 2),
+    decode: (view, o) => (u16be.decode(view, o) << 8) | u8.decode(view, o + 2),
     encode: (view, o, v) => {
-      bigendian.u16be.encode(view, o, v >>> 8)
+      u16be.encode(view, o, v >>> 8)
       u8.encode(view, o + 2, v & 0xff)
     },
   }
@@ -478,7 +478,7 @@ test("arrays of bigints, booleans, and big-endian values", () => {
   flags.setItem(1, true)
   expect([...flags]).toEqual([false, true, false])
 
-  const words = arrayOf(bigendian.u16be, { byteLength: 4 })
+  const words = arrayOf(u16be, { byteLength: 4 })
   words.set([0x0102, 0x0304])
   expect([...structBytes(words)]).toEqual([1, 2, 3, 4])
 

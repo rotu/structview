@@ -663,7 +663,7 @@ function structArrayClassWith<Item extends object>(
       return new Maker(self[DATAVIEW], self[OFFSET] + byteStride * index, byteStride)
     }
 
-    /** @deprecated use item() instead */
+    /** @deprecated Use `item()` instead */
     element(index: number): Item {
       return this.item(index)
     }

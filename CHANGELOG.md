@@ -14,6 +14,7 @@
 - BREAKING: Field reads and writes are bounds-checked against the struct's buffer, not the struct itself: a field that lies past the end of its struct, but within the buffer, reads and writes the bytes there.
 - In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (about 5–14x as long as hand-written DataView code, against 0.9–1.2x), about as slow as in 0.16. In Node 24 and later it is 20–25x as fast as in 0.16.
 - `Struct.prototype` has a null prototype, so structs inherit no `Object.prototype` methods: every property name is free for fields, and `String(struct)` throws.
+- Deprecate the `bigendian` namespace object: import `u16be`, `f32be`, and the other big-endian fields directly. Deprecate `AnyStruct`: use `Struct`. `element()` on arrays of structs stays deprecated: use `item()`.
 - BREAKING: Remove `dataViewSymbol`. `AnyStruct` is now `Struct`, and `instanceof Struct` checks the prototype chain instead of looking for that symbol key.
 - `structDataView()` and `Struct.toDataView()` make a DataView of exactly the struct's memory the first time they are called on a struct, and return the same one after that.
 - No longer published to JSR: install `@rotu/structview` from npm. 0.16.2 is the last version on JSR.

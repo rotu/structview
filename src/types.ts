@@ -2,6 +2,7 @@
 
 import type { Struct } from "./core.ts"
 
+/** @deprecated Use `Struct` instead */
 export type AnyStruct = Struct
 export type Constructor<T> = { new (...args: any[]): T }
 
@@ -32,7 +33,7 @@ export type MixinFromProps<Props extends object> = {
 }
 
 /** Type of a property descriptor for a struct */
-export type StructPropertyDescriptor<T> = ThisType<AnyStruct> & TPropertyDescriptor<T>
+export type StructPropertyDescriptor<T> = ThisType<Struct> & TPropertyDescriptor<T>
 
 export type ReadOnlyAccessorDescriptor<T> = { get(): T; set?: undefined }
 
@@ -49,8 +50,8 @@ export type StructConstructor<T extends object> = {
  *
  * A scalar type decides the size and encoding of the value, including its byte order, and values
  * may start at any byte offset. Every built-in field factory for a fixed-size value, such as `f32`
- * or `bigendian.u32be`, is also a scalar type, so it can be the `of` of `defineArray`. To use a
- * scalar type of your own as a field too, pass it to `fromDataView`.
+ * or `u32be`, is also a scalar type, so it can be the `of` of `defineArray`. To use a scalar type
+ * of your own as a field too, pass it to `fromDataView`.
  *
  * @template T The JavaScript type of a value
  */

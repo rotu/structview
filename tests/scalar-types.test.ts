@@ -1,20 +1,28 @@
 import {
-  bigendian,
   bool,
   defineArray,
   defineStruct,
   f16,
+  f16be,
   f32,
+  f32be,
   f64,
+  f64be,
   i16,
+  i16be,
   i32,
+  i32be,
   i64,
+  i64be,
   i8,
   type ScalarField,
   structBytes,
   u16,
+  u16be,
   u32,
+  u32be,
   u64,
+  u64be,
   u8,
 } from "#src/mod.ts"
 import { expect, test } from "vitest"
@@ -61,15 +69,15 @@ test.each(numeric)("%o as a scalar type, at an odd offset", (type, size, value, 
 // [little-endian type, big-endian type, sample value]: the big-endian bytes are the little-endian
 // ones reversed
 const BIG_ENDIAN: [le: ScalarField<any>, be: ScalarField<any>, value: number | bigint][] = [
-  [u16, bigendian.u16be, 0x1234],
-  [i16, bigendian.i16be, -2],
-  [u32, bigendian.u32be, 0x12345678],
-  [i32, bigendian.i32be, -2],
-  [u64, bigendian.u64be, 0x0102030405060708n],
-  [i64, bigendian.i64be, -2n],
-  [f16, bigendian.f16be, 1.5],
-  [f32, bigendian.f32be, 1.5],
-  [f64, bigendian.f64be, 1.5],
+  [u16, u16be, 0x1234],
+  [i16, i16be, -2],
+  [u32, u32be, 0x12345678],
+  [i32, i32be, -2],
+  [u64, u64be, 0x0102030405060708n],
+  [i64, i64be, -2n],
+  [f16, f16be, 1.5],
+  [f32, f32be, 1.5],
+  [f64, f64be, 1.5],
 ]
 
 test.each(BIG_ENDIAN)("%o and its big-endian form", (le, be, value) => {
@@ -105,7 +113,7 @@ test("64-bit scalar types use bigint", () => {
   ])
   expect(i64.decode(dv, 1)).toBe(-2n)
   expect(u64.decode(dv, 1)).toBe(0xfffffffffffffffen)
-  bigendian.u64be.encode(dv, 1, 1n)
+  u64be.encode(dv, 1, 1n)
   expect(new Uint8Array(dv.buffer)[8]).toBe(1)
 })
 
