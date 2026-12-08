@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // The library may use only ES2024 and what it declares itself. noResolve keeps every file
+    // outside src/ out of this program: importing a package, or a triple-slash reference, fails
+    // instead of quietly adding that package's globals (Node's, for example).
+    "noResolve": true
+  },
+  "include": ["**/*.ts"]
+}

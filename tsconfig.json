@@ -2,13 +2,17 @@
   "compilerOptions": {
     "module": "esnext",
     "moduleResolution": "bundler",
+    "moduleDetection": "force",
     "allowImportingTsExtensions": true,
-    "lib": ["es2025", "dom"],
+    "allowJs": true,
+    "lib": ["es2024"],
     "noEmit": true,
     "erasableSyntaxOnly": true,
     "strict": true,
     "types": []
   },
   "exclude": ["dist", "node_modules"],
-  "include": ["**/*"]
+  // Tooling files only. src/ and tests/ have their own tsconfig.json, so that the globals the
+  // tooling's dependencies declare don't reach the library.
+  "include": ["*", "scripts/**/*"]
 }

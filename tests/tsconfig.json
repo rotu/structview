@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // Tests run on Node 22 and later, and use Node's APIs
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

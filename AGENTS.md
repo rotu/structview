@@ -38,4 +38,5 @@ Releases are prepared locally and published from CI on tag push.
 1. `.oxfmtrc.json`: oxfmt formatting.
 2. `.oxlintrc.json`: oxlint rules, plus its `options` (type-aware rules through `oxlint-tsgolint`, type checking, warnings as errors), so plain `oxlint` and editor integrations apply the same checks as `check:static`.
 3. `tsdown.config.ts`: the `dist/` (npm) build.
-4. `.npmrc`: `install-strategy=linked`, so npm installs like pnpm (each package in `node_modules/.store`, linked into place) and code can only import what it declares. npm documents this as experimental; pnpm and Bun ignore it.
+4. `tsconfig.json`: type checking for the tooling files (top level and `scripts/`), and the settings `src/tsconfig.json` and `tests/tsconfig.json` extend. Each is a separate program, so the globals that a dependency's types declare (Vite's types bring in Node's, for example) reach only the program that imports it. `src/tsconfig.json` sets `noResolve`, so the library can use only ES2024 and what it declares itself: importing a package there, or a triple-slash reference, fails. `tests/tsconfig.json` adds Node's types.
+5. `.npmrc`: `install-strategy=linked`, so npm installs like pnpm (each package in `node_modules/.store`, linked into place) and code can only import what it declares. npm documents this as experimental; pnpm and Bun ignore it.

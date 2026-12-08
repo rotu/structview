@@ -43,6 +43,10 @@ const structBytes = importedStructBytes
 // Native DataView getFloat16/setFloat16 where they exist, else a pure-JS version (see float16.ts)
 const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
+// TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
+// `lib`: declared here, as much of them as this file uses
+declare const TextDecoder: new () => { decode(bytes: Uint8Array): string }
+declare const TextEncoder: new () => { encodeInto(value: string, bytes: Uint8Array): unknown }
 
 /**
  * A field's accessors, written against what a struct holds (see internals.ts): `this[DATAVIEW]` is

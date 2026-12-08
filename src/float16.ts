@@ -4,7 +4,16 @@
  *   they don't (Node 22, for example).
  */
 
-const hasNative = typeof DataView.prototype.getFloat16 === "function"
+const hasNative = typeof (DataView.prototype as Partial<Float16Methods>).getFloat16 === "function"
+
+/**
+ * DataView's float16 methods, declared here so this file's types do not depend on them being in
+ * TypeScript's `lib` (es2025 and later), just as its code does not depend on them being there.
+ */
+interface Float16Methods {
+  getFloat16(byteOffset: number, littleEndian?: boolean): number
+  setFloat16(byteOffset: number, value: number, littleEndian?: boolean): void
+}
 
 /** Like `dataView.getFloat16(byteOffset, littleEndian)`. Native where it exists. */
 export const getFloat16: (
@@ -12,7 +21,8 @@ export const getFloat16: (
   byteOffset: number,
   littleEndian?: boolean,
 ) => number = hasNative
-  ? (dataView, byteOffset, littleEndian) => dataView.getFloat16(byteOffset, littleEndian)
+  ? (dataView, byteOffset, littleEndian) =>
+      (dataView as DataView & Float16Methods).getFloat16(byteOffset, littleEndian)
   : (dataView, byteOffset, littleEndian) =>
       decodeFloat16(dataView.getUint16(byteOffset, littleEndian))
 
@@ -24,7 +34,7 @@ export const setFloat16: (
   littleEndian?: boolean,
 ) => void = hasNative
   ? (dataView, byteOffset, value, littleEndian) => {
-      dataView.setFloat16(byteOffset, value, littleEndian)
+      ;(dataView as DataView & Float16Methods).setFloat16(byteOffset, value, littleEndian)
     }
   : (dataView, byteOffset, value, littleEndian) => {
       // Unary plus, like setFloat16's ToNumber: it throws for a bigint
