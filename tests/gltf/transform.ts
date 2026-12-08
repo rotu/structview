@@ -1,20 +1,15 @@
 /**
- * @file The same GLB round trip written three ways, for the GLB benchmark and its test: read a GLB
+ * @file The same GLB round trip written two ways, for the GLB benchmark and its test: read a GLB
  *   file, transform every mesh's positions (by an affine matrix) and normals (by its linear part,
  *   then normalized), set the positions' bounds, and write a new GLB file.
  *
  *   - `transformWithDataView`: hand-written DataView code
- *   - `transformWithStructview`: the same steps with structview
- *   - `transformWithGltfTransform`: glTF Transform reading and writing the file The first two write
- *     the same bytes: the JSON with the new bounds, and a copy of the binary chunk with the
- *     transformed vertices. glTF Transform lays its output out its own way, so the test compares
- *     its vertices and bounds instead. Every version computes each value with the same expression,
- *     so the results match exactly.
+ *   - `transformWithStructview`: the same steps with structview Both write the same bytes: the JSON
+ *     with the new bounds, and a copy of the binary chunk with the transformed vertices. Both
+ *     compute each value with the same expression, so the results match exactly.
  */
 
 import { array, defineStruct, f32, u32 } from "#src/mod.ts"
-import { NodeIO, type Accessor } from "@gltf-transform/core"
-import { ALL_EXTENSIONS } from "@gltf-transform/extensions"
 
 // ---- the transform: rotate about z, scale by 2, and move -----------------------------------------
 // Linear part, row-major: [a b c; d e f; g h i], then the translation
@@ -320,50 +315,4 @@ function writeGlbWithStructview(json: GltfJson, bin: Uint8Array): Uint8Array {
   binHeader.type = BIN_CHUNK
   result.set(bin, binAt + 8)
   return result
-}
-
-// ---- glTF Transform -------------------------------------------------------------------------------
-
-/** Every extension glTF Transform knows, so that the round trip keeps them */
-export const gltfIO: NodeIO = new NodeIO().registerExtensions(ALL_EXTENSIONS)
-
-export async function transformWithGltfTransform(glb: Uint8Array): Promise<Uint8Array> {
-  const document = await gltfIO.readBinary(glb)
-  const seen = new Set<Accessor>()
-  for (const mesh of document.getRoot().listMeshes()) {
-    for (const primitive of mesh.listPrimitives()) {
-      const position = primitive.getAttribute("POSITION")
-      if (position !== null && !seen.has(position)) {
-        seen.add(position)
-        const array = position.getArray()!
-        for (let o = 0; o < array.length; o += 3) {
-          const x = array[o],
-            y = array[o + 1],
-            z = array[o + 2]
-          array[o] = a * x + b * y + c * z + tx
-          array[o + 1] = d * x + e * y + f * z + ty
-          array[o + 2] = g * x + h * y + i * z + tz
-        }
-      }
-      const normal = primitive.getAttribute("NORMAL")
-      if (normal !== null && !seen.has(normal)) {
-        seen.add(normal)
-        const array = normal.getArray()!
-        for (let o = 0; o < array.length; o += 3) {
-          const x = array[o],
-            y = array[o + 1],
-            z = array[o + 2]
-          const nx = a * x + b * y + c * z
-          const ny = d * x + e * y + f * z
-          const nz = g * x + h * y + i * z
-          const scale = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
-          array[o] = nx * scale
-          array[o + 1] = ny * scale
-          array[o + 2] = nz * scale
-        }
-      }
-    }
-  }
-  // glTF Transform sets every POSITION accessor's min and max as it writes
-  return gltfIO.writeBinary(document)
 }
