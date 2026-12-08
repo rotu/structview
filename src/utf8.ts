@@ -117,6 +117,30 @@ export function softEncodeUtf8Into(value: string, bytes: Uint8Array): void {
   }
 }
 
+/** The number of bytes `value` takes in UTF-8, as `encodeUtf8Into` writes it */
+export function utf8ByteLength(value: string): number {
+  let length = 0
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit < 0x80) length += 1
+    else if (unit < 0x800) length += 2
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // A surrogate pair: one code point of 4 bytes
+        length += 4
+        i++
+      } else {
+        length += 3
+      }
+    } else {
+      // Includes a lone surrogate, written as U+FFFD
+      length += 3
+    }
+  }
+  return length
+}
+
 // TextDecoder and TextEncoder, as much of them as this file uses, declared here so its types do not
 // depend on them being in TypeScript's `lib` (`dom`), just as its code does not depend on them
 // being there. `typeof` of a global that does not exist is "undefined", not a ReferenceError.

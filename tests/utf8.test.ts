@@ -1,4 +1,8 @@
-import { softDecodeUtf8 as decode, softEncodeUtf8Into as encodeInto } from "#src/utf8.ts"
+import {
+  softDecodeUtf8 as decode,
+  softEncodeUtf8Into as encodeInto,
+  utf8ByteLength,
+} from "#src/utf8.ts"
 import { defineStruct, string } from "#src/mod.ts"
 import { describe, expect, test, vi } from "vitest"
 
@@ -103,6 +107,10 @@ describe("pure-JS UTF-8", () => {
     const dest = new Uint8Array(size)
     encodeInto(text, dest)
     expect([...dest]).toEqual(bytes)
+  })
+
+  test.each(ENCODE_CASES)("counts the UTF-8 bytes of %j", (text, bytes) => {
+    expect(utf8ByteLength(text)).toBe(bytes.length)
   })
 
   test("decodes and encodes a long mixed string", () => {
