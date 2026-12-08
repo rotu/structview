@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { structDocs, type Struct } from "#src/mod.ts"
 import { fromKaitai, KaitaiUnsupportedError, type KaitaiList } from "#src/kaitai.ts"
-import gltfBinary from "./kaitai/gltf_binary.json" with { type: "json" }
+import gltfBinary from "./kaitai/gltf_binary.ts"
 
 const { root: GltfBinary, types, enums } = fromKaitai(gltfBinary)
 
@@ -72,7 +72,7 @@ describe("fromKaitai with gltf_binary.ksy", () => {
     })
   })
 
-  test("infers the struct types from the JSON's declared literal types", () => {
+  test("infers the struct types from the spec's literal types", () => {
     expectTypeOf(enums.chunk_type).toEqualTypeOf<{
       readonly json: 1313821514
       readonly bin: 5130562
