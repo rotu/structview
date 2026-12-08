@@ -39,7 +39,7 @@ import {
 } from "./fields.ts"
 import { switchOn, type SwitchCase } from "./switch.ts"
 import type { ScalarField, StructPropertyDescriptor } from "./types.ts"
-import { decodeUtf8 } from "./utf8.ts"
+import { decodeUtf8, encodeUtf8Into, utf8ByteLength } from "./utf8.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The spec, as JSON gives it. Strings are `string` rather than literal unions, so that a spec
@@ -681,7 +681,11 @@ function contentsBytes(contents: string | readonly (number | string)[]): Uint8Ar
   const out: number[] = []
   for (const part of parts) {
     if (typeof part === "number") out.push(part)
-    else out.push(...new TextEncoder().encode(part))
+    else {
+      const bytes = new Uint8Array(utf8ByteLength(part))
+      encodeUtf8Into(part, bytes)
+      out.push(...bytes)
+    }
   }
   return Uint8Array.from(out)
 }
