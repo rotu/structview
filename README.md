@@ -19,8 +19,10 @@ This example is pure JavaScript, but note that all property access is fully type
 
 ```js
 import {
+  array,
   defineArray,
   defineStruct,
+  f16,
   f32,
   fromDataView,
   string,
@@ -100,6 +102,21 @@ class Addresses extends defineArray({ of: u24be, length: 2 }) {}
 const addresses = Addresses.alloc() // BYTE_LENGTH is 6, so alloc() needs no size
 addresses.set([0xc0ffee, 0x123456])
 console.log(addresses.item(0).toString(16)) // c0ffee
+
+// A struct can hold an array whose length one of its fields gives. The array field reads that
+// length each time you read it.
+const count = u8(3)
+class Packet extends defineStruct({
+  address: u24be(0),
+  count,
+  samples: array(f16, 4, { length: count }),
+}) {}
+
+const packet = new Packet(new Uint8Array(16))
+packet.address = 0xc0ffee
+packet.count = 3
+packet.samples.set([0.5, -2, 1024])
+console.log(packet.address.toString(16), [...packet.samples]) // c0ffee [0.5, -2, 1024]
 ```
 
 # Gotchas and rough edges

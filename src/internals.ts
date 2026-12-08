@@ -22,6 +22,8 @@ export const OFFSET: typeof offsetKey = offsetKey
 /** The struct's length in bytes, or `undefined` if it runs to the end of the buffer */
 const lengthKey: unique symbol = Symbol("structview.length")
 export const LENGTH: typeof lengthKey = lengthKey
+/** An array's number of items, on arrays from an `array` field, whose count each struct gives */
+export const COUNT: unique symbol = Symbol("structview.count")
 
 /** A struct, seen from inside the library */
 export interface StructInternals {

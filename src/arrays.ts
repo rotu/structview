@@ -7,6 +7,7 @@
 
 import { Struct, structBytes as importedStructBytes } from "./core.ts"
 import {
+  COUNT as importedCOUNT,
   DATAVIEW as importedDATAVIEW,
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
@@ -14,11 +15,24 @@ import {
   type ViewMaker,
   type StructInternals,
 } from "./internals.ts"
-import type { ScalarType, StructConstructor } from "./types.ts"
+import type {
+  ReadOnlyAccessorDescriptor,
+  ScalarType,
+  StructConstructor,
+  StructPropertyDescriptor,
+} from "./types.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts.
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
 const OFFSET: typeof importedOFFSET = importedOFFSET
+const COUNT: typeof importedCOUNT = importedCOUNT
+
+/**
+ * How an array class gets its length: a fixed number of items, as many whole items as fit in its
+ * bytes (`undefined`), or `COUNTED`, a count stored on each array (arrays from an `array` field)
+ */
+const COUNTED: unique symbol = Symbol("counted")
+type LengthMode = number | undefined | typeof COUNTED
 const byteLengthOf = importedByteLengthOf
 const structBytes = importedStructBytes
 
@@ -217,28 +231,7 @@ export function defineArray(options: {
   if (length !== undefined && !(Number.isInteger(length) && length >= 0)) {
     throw new RangeError("length must be a non-negative integer")
   }
-  const isStruct = isStructClass(of)
-  if (!isStruct && !isScalarType(of)) {
-    throw new TypeError("of must be a struct class or a scalar type, such as f32")
-  }
-  const itemByteLength = Reflect.get(of, "BYTE_LENGTH") as unknown
-  if (
-    itemByteLength !== undefined &&
-    !(typeof itemByteLength === "number" && Number.isInteger(itemByteLength) && itemByteLength > 0)
-  ) {
-    throw new RangeError("of.BYTE_LENGTH must be a positive integer")
-  }
-  const byteStride = options.byteStride ?? itemByteLength
-  if (byteStride === undefined) {
-    throw new TypeError("byteStride is required, because of has no static BYTE_LENGTH")
-  }
-  if (!(Number.isInteger(byteStride) && byteStride > 0)) {
-    throw new RangeError("byteStride must be a positive integer")
-  }
-  if (itemByteLength !== undefined && byteStride < itemByteLength) {
-    throw new RangeError("byteStride must be at least of.BYTE_LENGTH, so that items do not overlap")
-  }
-
+  const { isStruct, byteStride } = itemLayout(of, options.byteStride)
   const ArrayClass = isStruct
     ? structArrayClass(of as StructClass<object>, byteStride, length)
     : scalarArrayClass(of as ScalarType<unknown>, byteStride, length)
@@ -266,6 +259,201 @@ function ofFromStruct(options: {
 
 function isStructClass(of: unknown): of is StructClass<object> {
   return typeof of === "function" && of.prototype instanceof Struct
+}
+
+/**
+ * Check what an array holds, and work out its stride: `byteStride` if given, else the size of `of`.
+ * `itemByteLength` is the size of one item, or the stride if `of` has no `BYTE_LENGTH`.
+ */
+function itemLayout(
+  of: unknown,
+  byteStrideOption: number | undefined,
+): { isStruct: boolean; byteStride: number; itemByteLength: number } {
+  const isStruct = isStructClass(of)
+  if (!isStruct && !isScalarType(of)) {
+    throw new TypeError("of must be a struct class or a scalar type, such as f32")
+  }
+  const itemByteLength = Reflect.get(of as object, "BYTE_LENGTH") as unknown
+  if (
+    itemByteLength !== undefined &&
+    !(typeof itemByteLength === "number" && Number.isInteger(itemByteLength) && itemByteLength > 0)
+  ) {
+    throw new RangeError("of.BYTE_LENGTH must be a positive integer")
+  }
+  const byteStride = byteStrideOption ?? itemByteLength
+  if (byteStride === undefined) {
+    throw new TypeError("byteStride is required, because of has no static BYTE_LENGTH")
+  }
+  if (!(Number.isInteger(byteStride) && byteStride > 0)) {
+    throw new RangeError("byteStride must be a positive integer")
+  }
+  if (itemByteLength !== undefined && byteStride < itemByteLength) {
+    throw new RangeError("byteStride must be at least of.BYTE_LENGTH, so that items do not overlap")
+  }
+  return { isStruct, byteStride, itemByteLength: itemByteLength ?? byteStride }
+}
+
+/**
+ * Where an `array` field's length comes from: a number, or a numeric field of the struct, such as
+ * `u32(0)` (the same descriptor you give the field itself) or one computed with `fromStruct`
+ */
+export type ArrayFieldLength = number | { readonly get?: () => number }
+
+/** Options for an `array` field */
+export type ArrayFieldOptions = {
+  /** Bytes from the start of one item to the start of the next. Defaults to `of.BYTE_LENGTH`. */
+  readonly byteStride?: number
+} & (
+  | {
+      /** Number of items */
+      readonly length?: ArrayFieldLength
+      readonly byteLength?: undefined
+    }
+  | {
+      /** Size of the array in bytes: a whole number of strides */
+      readonly byteLength?: ArrayFieldLength
+      readonly length?: undefined
+    }
+)
+
+/** Array classes for `array` fields, each with its count stored on every array; by item, stride */
+const countedArrayClasses = new WeakMap<object, Map<number, unknown>>()
+
+function countedArrayClass(of: object, isStruct: boolean, byteStride: number): unknown {
+  let byStride = countedArrayClasses.get(of)
+  if (byStride === undefined) {
+    byStride = new Map()
+    countedArrayClasses.set(of, byStride)
+  }
+  let ArrayClass = byStride.get(byteStride)
+  if (ArrayClass === undefined) {
+    ArrayClass = isStruct
+      ? structArrayClass(of as StructClass<object>, byteStride, COUNTED)
+      : scalarArrayClass(of as ScalarType<unknown>, byteStride, COUNTED)
+    byStride.set(byteStride, ArrayClass)
+  }
+  return ArrayClass
+}
+
+/**
+ * Field for an array whose length the struct gives: in another field, as a number, or computed.
+ * Reading the field gives an array of `of` (struct views, or values for a scalar type) starting at
+ * `byteOffset`, with its length taken when the field is read: read the field again after the length
+ * changes. The field itself is read-only; write items with the array's `setItem` and `set`, or
+ * through the struct views it gives.
+ *
+ * @example
+ *   const count = u32(0)
+ *   class Mesh extends defineStruct({
+ *     count,
+ *     vertices: array(Vec3, 4, { length: count }),
+ *   }) {}
+ *
+ * @param of A struct class, or a scalar type such as `u16`
+ * @param byteOffset Where the array starts in the struct
+ * @param options `length` (a number of items) or `byteLength` (a size in bytes, a whole number of
+ *   strides), each a number or a numeric field (see `fromStruct` for a computed one); with neither,
+ *   the array runs to the end of the struct. `byteStride` defaults to `of.BYTE_LENGTH`.
+ * @throws {RangeError} When the field is read, if the length is not a non-negative integer, the
+ *   byte length is not a whole number of strides, or the array does not fit in the struct
+ */
+export function array<const Of extends ArrayItemType>(
+  of: Of,
+  byteOffset: number,
+  options: ArrayFieldOptions = {},
+): StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>> {
+  if (!(Number.isInteger(byteOffset) && byteOffset >= 0)) {
+    throw new RangeError("byteOffset must be a non-negative integer")
+  }
+  const { isStruct, byteStride, itemByteLength } = itemLayout(of, options.byteStride)
+  const ArrayClass = countedArrayClass(of, isStruct, byteStride)
+  const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
+  const lengthOption = options.length ?? options.byteLength
+  const inBytes = options.length === undefined && options.byteLength !== undefined
+  return {
+    enumerable: true,
+    get: arrayFieldGetter(
+      Maker,
+      byteOffset,
+      byteStride,
+      itemByteLength,
+      lengthFunction(lengthOption),
+      inBytes,
+      DATAVIEW,
+      OFFSET,
+      COUNT,
+    ),
+  } as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
+}
+
+/** A function giving a struct's array length from an `ArrayFieldLength`; undefined for none */
+function lengthFunction(
+  length: ArrayFieldLength | undefined,
+): ((struct: object) => number) | undefined {
+  if (length === undefined) return undefined
+  if (typeof length === "number") return () => length
+  if (typeof length === "object" && length !== null && typeof length.get === "function") {
+    const get = length.get
+    return (struct) => get.call(struct)
+  }
+  throw new TypeError(
+    "length must be a number or a numeric field, such as u32(0) or fromStruct(...)",
+  )
+}
+
+/**
+ * The getter of an `array` field, with what it uses as parameters rather than `const`s, for the
+ * reason in `newMaker` (internals.ts)
+ */
+function arrayFieldGetter<T>(
+  Maker: ViewMaker<T>,
+  byteOffset: number,
+  byteStride: number,
+  itemByteLength: number,
+  lengthOf: ((struct: object) => number) | undefined,
+  inBytes: boolean,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+  COUNT: typeof importedCOUNT,
+): (this: StructInternals) => T {
+  return function () {
+    const available = byteLengthOf(this) - byteOffset
+    let count: number
+    if (lengthOf === undefined) {
+      count =
+        available < itemByteLength ? 0 : Math.floor((available - itemByteLength) / byteStride) + 1
+    } else {
+      const length = lengthOf(this)
+      if (!(Number.isSafeInteger(length) && length >= 0)) throwInvalidLength(length, inBytes)
+      if (inBytes) {
+        if (length % byteStride !== 0) throwNotWholeStrides(length, byteStride)
+        count = length / byteStride
+      } else {
+        count = length
+      }
+    }
+    const byteLength = count === 0 ? 0 : (count - 1) * byteStride + itemByteLength
+    if (byteLength > available) throwArrayTooLong(count, available)
+    const result = new Maker(this[DATAVIEW], this[OFFSET] + byteOffset, byteLength)
+    ;(result as { [COUNT]: number })[COUNT] = count
+    return result
+  }
+}
+
+function throwInvalidLength(length: unknown, inBytes: boolean): never {
+  throw new RangeError(
+    `Invalid array ${inBytes ? "byteLength" : "length"} ${String(length)}: not a non-negative integer`,
+  )
+}
+function throwNotWholeStrides(byteLength: number, byteStride: number): never {
+  throw new RangeError(
+    `Array byteLength ${byteLength} is not a multiple of byteStride ${byteStride}`,
+  )
+}
+function throwArrayTooLong(count: number, available: number): never {
+  throw new RangeError(
+    `An array of ${count} items does not fit in the ${available} bytes left in the struct`,
+  )
 }
 
 /**
@@ -317,16 +505,21 @@ function isScalarType(of: unknown): of is ScalarType<unknown> {
 function defineLength(
   prototype: object,
   byteStride: number,
-  fixedLength: number | undefined,
+  fixedLength: LengthMode,
+  COUNT: typeof importedCOUNT,
 ): void {
   const get =
-    fixedLength === undefined
-      ? function (this: StructInternals): number {
-          return Math.floor(byteLengthOf(this) / byteStride)
+    fixedLength === COUNTED
+      ? function (this: { [COUNT]: number }): number {
+          return this[COUNT]
         }
-      : function (): number {
-          return fixedLength
-        }
+      : fixedLength === undefined
+        ? function (this: StructInternals): number {
+            return Math.floor(byteLengthOf(this) / byteStride)
+          }
+        : function (): number {
+            return fixedLength
+          }
   Object.defineProperty(prototype, "length", { get, configurable: true })
 }
 
@@ -348,8 +541,15 @@ function zeroValue<T>(type: ScalarType<T>): T | undefined {
  */
 function indexChecker(
   byteStride: number,
-  fixedLength: number | undefined,
+  fixedLength: LengthMode,
+  COUNT: typeof importedCOUNT,
 ): (array: StructInternals, index: number) => void {
+  if (fixedLength === COUNTED) {
+    return function (array, index) {
+      const count = (array as StructInternals & { [COUNT]: number })[COUNT]
+      if (!(Number.isInteger(index) && index >= 0 && index < count)) throwIndexError(index)
+    }
+  }
   return fixedLength === undefined
     ? function (array, index) {
         if (!(
@@ -408,14 +608,14 @@ function subarrayRange(
 function structArrayClass<Item extends object>(
   struct: StructClass<Item>,
   byteStride: number,
-  fixedLength: number | undefined,
+  fixedLength: LengthMode,
 ) {
   return structArrayClassWith(
     struct,
     byteStride,
     fixedLength,
     viewMaker<Item>(struct),
-    indexChecker(byteStride, fixedLength),
+    indexChecker(byteStride, fixedLength, COUNT),
     DATAVIEW,
     OFFSET,
   )
@@ -429,7 +629,7 @@ function structArrayClass<Item extends object>(
 function structArrayClassWith<Item extends object>(
   struct: StructClass<Item>,
   byteStride: number,
-  fixedLength: number | undefined,
+  fixedLength: LengthMode,
   Maker: ViewMaker<Item>,
   checkItem: (array: StructInternals, index: number) => void,
   DATAVIEW: typeof importedDATAVIEW,
@@ -499,22 +699,18 @@ function structArrayClassWith<Item extends object>(
       return new ArrayIterator(next, self[DATAVIEW], start, start + byteStride * this.length)
     }
   }
-  defineLength(StructArray.prototype, byteStride, fixedLength)
+  defineLength(StructArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(StructArray.prototype, { of: struct, byteStride })
   return StructArray
 }
 
-function scalarArrayClass<T>(
-  type: ScalarType<T>,
-  byteStride: number,
-  fixedLength: number | undefined,
-) {
+function scalarArrayClass<T>(type: ScalarType<T>, byteStride: number, fixedLength: LengthMode) {
   return scalarArrayClassWith(
     type,
     byteStride,
     fixedLength,
     zeroValue(type),
-    indexChecker(byteStride, fixedLength),
+    indexChecker(byteStride, fixedLength, COUNT),
     DATAVIEW,
     OFFSET,
   )
@@ -529,7 +725,7 @@ function scalarArrayClass<T>(
 function scalarArrayClassWith<T>(
   type: ScalarType<T>,
   byteStride: number,
-  fixedLength: number | undefined,
+  fixedLength: LengthMode,
   doneValue: T | undefined,
   checkItem: (array: StructInternals, index: number) => void,
   DATAVIEW: typeof importedDATAVIEW,
@@ -613,7 +809,7 @@ function scalarArrayClassWith<T>(
       return new ArrayIterator(next, self[DATAVIEW], start, start + byteStride * this.length)
     }
   }
-  defineLength(ScalarArray.prototype, byteStride, fixedLength)
+  defineLength(ScalarArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(ScalarArray.prototype, { of: type, byteStride })
   return ScalarArray
 }

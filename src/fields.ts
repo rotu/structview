@@ -346,6 +346,61 @@ export function fromDataView<T>(
   }
 }
 
+/**
+ * Define a field computed from the struct's other fields. Useful on its own, and as the `length` of
+ * an `array` field when no single field holds it.
+ *
+ * The struct's type is not known where its fields are defined, so give `get` a parameter type of
+ * the fields it reads.
+ *
+ * @example
+ *   const rows = u8(0)
+ *   const columns = u8(1)
+ *   class Grid extends defineStruct({
+ *     rows,
+ *     columns,
+ *     cells: array(u8, 2, {
+ *       length: fromStruct((grid: { rows: number; columns: number }) => grid.rows * grid.columns),
+ *     }),
+ *   }) {}
+ *
+ * @param get Function which, given the struct, returns the field value
+ * @param set Optional function which, given the struct and a value, sets other fields from it
+ * @returns An enumerable property descriptor; readonly if no setter is provided
+ */
+export function fromStruct<T, S = any>(
+  get: (struct: S) => T,
+  set: (struct: S, value: T) => void,
+): StructPropertyDescriptor<T>
+export function fromStruct<T, S = any>(
+  get: (struct: S) => T,
+): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T>
+export function fromStruct<T, S>(
+  get: (struct: S) => T,
+  set?: (struct: S, value: T) => void,
+): StructPropertyDescriptor<T> {
+  if (typeof get !== "function" || (set !== undefined && typeof set !== "function")) {
+    throw new TypeError("get and set must be functions")
+  }
+  if (set !== undefined) {
+    return {
+      enumerable: true,
+      get() {
+        return get(this as S)
+      },
+      set(value) {
+        set(this as S, value)
+      },
+    }
+  }
+  return {
+    enumerable: true,
+    get() {
+      return get(this as S)
+    },
+  }
+}
+
 /** `fromDataView` for a scalar type */
 function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   if (typeof type !== "object" || type === null) {
