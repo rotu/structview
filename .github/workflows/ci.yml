@@ -40,6 +40,11 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --ignore-scripts
+      # The GLB test and benchmark download sample models on first use (tests/gltf/models.ts)
+      - uses: actions/cache@v6
+        with:
+          path: tests/gltf/.cache
+          key: gltf-sample-models-${{ hashFiles('tests/gltf/models.ts') }}
       # Runs every test file in this Node version
       - run: node --run test
   bench:
@@ -59,6 +64,11 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --ignore-scripts
+      # The GLB test and benchmark download sample models on first use (tests/gltf/models.ts)
+      - uses: actions/cache@v6
+        with:
+          path: tests/gltf/.cache
+          key: gltf-sample-models-${{ hashFiles('tests/gltf/models.ts') }}
       # Fails if the library is egregiously slower than equivalent hand-written DataView code in
       # this Node version. The checks compare ratios within one run, so they don't depend on how
       # fast the runner is.
