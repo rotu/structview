@@ -219,23 +219,97 @@ function subclassWithProperties<
 }
 
 /**
+ * The key of a class's decorator metadata: `Symbol.metadata` where the engine has it (or a polyfill
+ * defined it before this module loaded), otherwise the registered symbol
+ * `Symbol.for("Symbol.metadata")`. Read when a struct class is defined.
+ */
+function metadataKey(): symbol {
+  return (Symbol as { readonly metadata?: symbol }).metadata ?? Symbol.for("Symbol.metadata")
+}
+
+/** Where a struct class's metadata object keeps its docs */
+const DOCS: unique symbol = Symbol("structview.docs")
+
+/** Documentation of a struct class and its fields, from `defineStruct` */
+export type StructDocs = {
+  /** The class's documentation, from `defineStruct`'s `doc` option */
+  readonly doc?: string
+  /** Each documented field's documentation, from the `doc` of its descriptor */
+  readonly fields: Readonly<Record<string, string>>
+}
+
+/** Options for `defineStruct` */
+export type DefineStructOptions = {
+  /** Documentation of the struct as a whole. See `structDocs`. */
+  readonly doc?: string
+}
+
+/**
+ * The documentation of a struct class: its own `doc`, and the `doc` of each field descriptor given
+ * to `defineStruct`. A subclass, such as `class Foo extends defineStruct(...) {}`, has the docs of
+ * the class it extends.
+ *
+ * The docs are kept in the class's decorator metadata (`Foo[Symbol.metadata]`), which decorators on
+ * a subclass inherit through `context.metadata`. Where the engine has no `Symbol.metadata`, the key
+ * is `Symbol.for("Symbol.metadata")`.
+ *
+ * @example
+ *   class Header extends defineStruct(
+ *     { version: { ...u32(4), doc: "Container format version: 2" } },
+ *     { doc: "Binary glTF header" },
+ *   ) {}
+ *   structDocs(Header) // { doc: "Binary glTF header", fields: { version: "Container format version: 2" } }
+ *
+ * @returns The docs, or `undefined` if the class (and every class it extends) has none
+ */
+export function structDocs(
+  ctor: abstract new (...args: never[]) => unknown,
+): StructDocs | undefined {
+  const metadata = (ctor as unknown as Record<symbol, Record<symbol, unknown> | null | undefined>)[
+    metadataKey()
+  ]
+  return (metadata?.[DOCS] as StructDocs | undefined) ?? undefined
+}
+
+/**
  * Subclass struct by adding the given property descriptors
  *
  * @param propertyDescriptors Properties to add to subclass instances. If enumerable is not
- *   specified, it will default to true.
+ *   specified, it will default to true. A descriptor may have a `doc` string documenting its field;
+ *   see `structDocs`.
+ * @param options `doc`: documentation of the struct as a whole
  * @returns A new class, inheriting from `Struct`, with the new property descriptors added
  */
 export function defineStruct<const Props extends PropertyDescriptorMap>(
   propertyDescriptors: Props,
+  options?: DefineStructOptions,
 ): SubclassWithProperties<typeof Struct, MixinFromProps<Props>> {
   function defaultEnumerable(descriptor: PropertyDescriptor) {
     return Object.create(descriptor, { enumerable: { value: descriptor.enumerable ?? true } })
   }
-  const newDescriptorEntries = Object.entries(propertyDescriptors).map(([name, value]) => [
-    name,
-    defaultEnumerable(value),
-  ])
+  const fieldDocs: Record<string, string> = {}
+  const newDescriptorEntries = Object.entries(propertyDescriptors).map(([name, value]) => {
+    const doc = (value as { readonly doc?: unknown }).doc
+    if (doc !== undefined) {
+      if (typeof doc !== "string") throw new TypeError(`doc of field ${name} must be a string`)
+      fieldDocs[name] = doc
+    }
+    return [name, defaultEnumerable(value)]
+  })
   const newDescriptors = Object.fromEntries(newDescriptorEntries) as Props
 
-  return subclassWithProperties(Struct, newDescriptors)
+  const result = subclassWithProperties(Struct, newDescriptors)
+  const doc = options?.doc
+  if (doc !== undefined && typeof doc !== "string") throw new TypeError("doc must be a string")
+  if (doc !== undefined || Object.keys(fieldDocs).length > 0) {
+    const key = metadataKey()
+    const inherited = (Struct as unknown as Record<symbol, object | undefined>)[key] ?? null
+    const metadata = Object.create(inherited) as Record<symbol, unknown>
+    metadata[DOCS] = Object.freeze({
+      ...(doc === undefined ? {} : { doc }),
+      fields: Object.freeze(fieldDocs),
+    })
+    Object.defineProperty(result, key, { value: metadata, configurable: true, writable: true })
+  }
+  return result
 }
