@@ -1,4 +1,5 @@
 import {
+  biguintle,
   bool,
   defineArray,
   defineStruct,
@@ -7,6 +8,9 @@ import {
   fromDataView,
   i16,
   i32,
+  i32be,
+  i64,
+  i64be,
   i8,
   type ScalarType,
   Struct,
@@ -17,6 +21,7 @@ import {
   u16be,
   u32,
   u64,
+  u64be,
   u8,
 } from "#src/mod.ts"
 import { expect, test } from "vitest"
@@ -210,18 +215,52 @@ test("scalar array set handles overlapping views", () => {
 test("scalar array set converts between scalar types by value", () => {
   // Same element size, different encoding: must not be copied bytewise.
   const floats = arrayOf(f32, { byteLength: 8 })
-  floats.set([1.5, -2])
+  floats.set([1, -2])
 
   const ints = arrayOf(i32, { byteLength: 8 })
   ints.set(floats)
   expect([...ints]).toEqual([1, -2])
 
+  // Unlike a typed array's, a value the type cannot hold throws, rather than being truncated
+  floats.set([1.5, -2])
+  expect(() => ints.set(floats)).toThrow(RangeError)
   const bytes = arrayOf(u8, { byteLength: 3 })
-  bytes.set(new Int8Array([-1, -2, -3]))
-  expect([...bytes]).toEqual([255, 254, 253])
+  expect(() => bytes.set(new Int8Array([-1, -2, -3]))).toThrow(RangeError)
 
   bytes.set([10, 20, 30])
   expect([...bytes]).toEqual([10, 20, 30])
+})
+
+test("an integer type throws for a value it cannot hold", () => {
+  const cases: [ScalarType<any>, unknown[], unknown[]][] = [
+    [u8, [0, 255], [-1, 256, 1.5, NaN, Infinity, "1", 1n]],
+    [i8, [-128, 127], [-129, 128, 0.5]],
+    [u16, [0, 0xffff], [-1, 0x10000]],
+    [i16, [-0x8000, 0x7fff], [-0x8001, 0x8000]],
+    [u32, [0, 0xffff_ffff], [-1, 2 ** 32]],
+    [i32, [-(2 ** 31), 2 ** 31 - 1], [-(2 ** 31) - 1, 2 ** 31]],
+    [u16be, [0xffff], [0x10000]],
+    [i32be, [-(2 ** 31)], [2 ** 31]],
+    [u64, [0n, 2n ** 64n - 1n], [-1n, 2n ** 64n, 1]],
+    [i64, [-(2n ** 63n), 2n ** 63n - 1n], [-(2n ** 63n) - 1n, 2n ** 63n]],
+    [u64be, [2n ** 64n - 1n], [2n ** 64n]],
+    [i64be, [-(2n ** 63n)], [2n ** 63n]],
+  ]
+  const dv = new DataView(new ArrayBuffer(8))
+  for (const [type, good, bad] of cases) {
+    for (const value of good) {
+      type.encode(dv, 0, value)
+      expect(type.decode(dv, 0)).toBe(value)
+    }
+    for (const value of bad) expect(() => type.encode(dv, 0, value), String(value)).toThrow()
+  }
+  // As fields, too
+  class S extends defineStruct({ a: u8(0), b: biguintle(1, { byteLength: 3 }) }) {}
+  const s = new S(new Uint8Array(4))
+  expect(() => (s.a = 300)).toThrow(/300 is not a u8/)
+  expect(() => (s.b = 2n ** 24n)).toThrow(RangeError)
+  s.b = 2n ** 24n - 1n
+  expect(s.b).toBe(2n ** 24n - 1n)
 })
 
 test("scalar array iterator", () => {
