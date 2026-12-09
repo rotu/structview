@@ -320,6 +320,8 @@ describe("steps for Kaitai Struct", () => {
       /not a scalar step/,
     )
     expect(() => defineRecord({ t: str({ byteLength: ["n"] }) })).toThrow(/not an earlier step/)
+    // A size that the length field cannot hold
+    expect(() => encodeRecord(Item, { text: "x".repeat(256) })).toThrow(/256 is not a u8/)
   })
 
   test("repeat reads a count from an earlier step, or to the end", () => {

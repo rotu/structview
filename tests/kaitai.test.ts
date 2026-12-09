@@ -231,6 +231,12 @@ describe("fromKaitai", () => {
     const tagged = decodeRecord(Tagged, bytes)
     expect(tagged).toEqual({ small: 2n, large: 1n, body: 0x0102, more: [1n, 9n] })
     expectTypeOf(tagged.more).toEqualTypeOf<bigint[]>()
+
+    // A value the integer cannot hold throws, rather than being cut down to fit
+    expect(() => (pair.small = 256n)).toThrow(RangeError)
+    expect(() =>
+      encodeRecord(Tagged, { small: 2n, large: 2n ** 64n, body: 0, more: [1n, 1n] }),
+    ).toThrow(RangeError)
   })
 
   test("throws for what it does not support yet", () => {
