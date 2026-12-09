@@ -149,6 +149,24 @@ test("fromDataView checks a scalar type", () => {
   expect(() => fromDataView({ BYTE_LENGTH: 1, decode })).toThrow(TypeError)
 })
 
+test("a scalar type's decode and encode are called without this, and its type is exact", () => {
+  // Pulled out of an object, as a field and an array do
+  const { decode, encode } = u24be
+  const dv = new DataView(new ArrayBuffer(3))
+  encode(dv, 0, 0x010203)
+  expect(decode(dv, 0)).toBe(0x010203)
+
+  const digit: ScalarType<0 | 1> = {
+    BYTE_LENGTH: 1,
+    decode: (view, o) => (view.getUint8(o) ? 1 : 0),
+    encode: (view, o, v) => view.setUint8(o, v),
+  }
+  // Its encode takes only 0 or 1, so it is not a scalar type of every number
+  // @ts-expect-error
+  const anyNumber: ScalarType<number> = digit
+  expect(anyNumber).toBe(digit)
+})
+
 test("scalar array with a hand-written scalar type", () => {
   // Big-endian 24-bit unsigned integers, built from built-in scalar types
   const handWritten: ScalarType<number> = {

@@ -18,6 +18,8 @@ import {
 } from "./internals.ts"
 import type {
   ReadOnlyAccessorDescriptor,
+  ScalarDecode,
+  ScalarEncode,
   ScalarField,
   ScalarType,
   StructConstructor,
@@ -70,8 +72,8 @@ function accessors<T>(
 function scalarField<T>(
   name: string,
   byteLength: number,
-  decode: ScalarType<T>["decode"],
-  encode: ScalarType<T>["encode"],
+  decode: ScalarDecode<T>,
+  encode: ScalarEncode<T>,
 ): ScalarField<T> {
   // A method of an object literal, so that the function is named after the type (`u8.name`)
   const field = {
@@ -90,8 +92,8 @@ function scalarField<T>(
  * them against its budget (see docs/performance.md).
  */
 function scalarAccessors<T>(
-  decode: ScalarType<T>["decode"],
-  encode: ScalarType<T>["encode"],
+  decode: ScalarDecode<T>,
+  encode: ScalarEncode<T>,
   fieldOffset: number,
   DATAVIEW: typeof importedDATAVIEW,
   OFFSET: typeof importedOFFSET,
@@ -418,21 +420,8 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   if (typeof type.decode !== "function" || typeof type.encode !== "function") {
     throw new TypeError("decode and encode must be functions")
   }
-  // Accessors of its own, which call `decode` and `encode` as methods of `type`, as it may expect
-  const field = function (fieldOffset: number): StructPropertyDescriptor<T> {
-    return accessors({
-      enumerable: true,
-      get() {
-        return type.decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
-      },
-      set(value) {
-        type.encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
-      },
-    })
-  }
-  const decode: ScalarType<T>["decode"] = (dv, o) => type.decode(dv, o)
-  const encode: ScalarType<T>["encode"] = (dv, o, v) => type.encode(dv, o, v)
-  return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
+  // The same accessors as a built-in type's, calling `decode` and `encode` directly
+  return scalarField("field", byteLength, type.decode, type.encode)
 }
 
 /**

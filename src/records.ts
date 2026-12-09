@@ -1323,12 +1323,12 @@ function toStep<T extends Readable>(type: T): RecordStep<ReadValue<T>, WriteValu
   if (
     (typeof type === "function" || typeof type === "object") &&
     type !== null &&
-    typeof (type as ScalarType<unknown>).decode === "function" &&
-    typeof (type as ScalarType<unknown>).encode === "function"
+    typeof (type as ScalarType<any>).decode === "function" &&
+    typeof (type as ScalarType<any>).encode === "function"
   ) {
     let step = structSteps.get(type)
     if (step === undefined) {
-      step = new ScalarStep(type as ScalarType<unknown>)
+      step = new ScalarStep(type as ScalarType<any>)
       structSteps.set(type, step)
     }
     return step as RecordStep<ReadValue<T>, WriteValue<T>>

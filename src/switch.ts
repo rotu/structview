@@ -22,7 +22,7 @@ const byteLengthOf = importedByteLengthOf
 const structBytes = importedStructBytes
 
 /** What a `switchOn` case can be: a struct class (the field gives a view) or a scalar type */
-export type SwitchCase = StructClass<object> | ScalarType<unknown>
+export type SwitchCase = StructClass<object> | ScalarType<any>
 
 /** The value a `switchOn` field gives for a case */
 export type SwitchCaseValue<Case> =
@@ -116,7 +116,7 @@ export function switchOn<
           ? undefined
           : found.isStruct
             ? (Reflect.get(found.of, "BYTE_LENGTH") as number | undefined)
-            : (found.of as ScalarType<unknown>).BYTE_LENGTH
+            : (found.of as ScalarType<any>).BYTE_LENGTH
       const byteLength = lengthOf?.(this) ?? ownLength ?? available
       if (!(Number.isSafeInteger(byteLength) && byteLength >= 0)) {
         throw new RangeError(`Invalid byteLength ${String(byteLength)}`)
@@ -132,7 +132,7 @@ export function switchOn<
       if (found.isStruct) {
         return new found.Maker(this[DATAVIEW], this[OFFSET] + byteOffset, byteLength)
       }
-      return (found.of as ScalarType<unknown>).decode(this[DATAVIEW], this[OFFSET] + byteOffset)
+      return (found.of as ScalarType<any>).decode(this[DATAVIEW], this[OFFSET] + byteOffset)
     },
   } as StructPropertyDescriptor<SwitchValue<Cases, Options["default"]>> &
     ReadOnlyAccessorDescriptor<SwitchValue<Cases, Options["default"]>>
@@ -165,7 +165,7 @@ function describeCase(key: unknown, of: SwitchCase): FoundCase {
   if (
     (typeof of === "function" || typeof of === "object") &&
     of !== null &&
-    typeof (of as ScalarType<unknown>).decode === "function"
+    typeof (of as ScalarType<any>).decode === "function"
   ) {
     return { of, isStruct: false, Maker: undefined as never }
   }
