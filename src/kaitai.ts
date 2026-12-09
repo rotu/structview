@@ -1,18 +1,12 @@
 /**
- * @file Experimental: struct classes from a Kaitai Struct spec (a `.ksy` file converted to JSON).
- *   Supports the subset of Kaitai Struct that maps onto fields at fixed offsets: see `fromKaitai`.
- *   Not exported from mod.ts.
+ * @file Experimental: struct classes and record types from a Kaitai Struct spec (a `.ksy` file
+ *   converted to JSON). A type of fixed size, with every attribute at a fixed offset, becomes a
+ *   struct class; any other becomes a record type (see records.ts), read and written in order. See
+ *   `fromKaitai`. Not exported from mod.ts.
  */
 
-import { array, type ArrayItemType, type StructClass } from "./arrays.ts"
-import {
-  defineStruct,
-  Struct,
-  structBuffer,
-  structByteLength,
-  structByteOffset,
-  structBytes,
-} from "./core.ts"
+import type { StructClass } from "./arrays.ts"
+import { defineStruct, Struct, type StructDocs } from "./core.ts"
 import {
   bytes,
   f32,
@@ -37,9 +31,21 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { switchOn, type SwitchCase } from "./switch.ts"
-import type { ScalarField, StructPropertyDescriptor } from "./types.ts"
-import { decodeUtf8, encodeUtf8Into, utf8ByteLength } from "./utf8.ts"
+import {
+  contents,
+  defineRecord,
+  oneOf,
+  repeat,
+  sized,
+  str,
+  strz,
+  type ByteLengthRef,
+  type Readable,
+  type RecordStep,
+  type StepRef,
+} from "./records.ts"
+import type { ScalarField, ScalarType, StructPropertyDescriptor } from "./types.ts"
+import { encodeUtf8Into, utf8ByteLength } from "./utf8.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The spec, as JSON gives it. Strings are `string` rather than literal unions, so that a spec
@@ -112,12 +118,57 @@ type EnumsOf<S> = S extends { readonly enums: infer Enums } ? Enums : {}
 type AttributesOf<T> = T extends { readonly seq: readonly (infer A)[] } ? A : never
 type IdOf<A> = A extends { readonly id: infer Id extends string } ? Id : never
 
-/** The value of a type named `Name`: a primitive, a string, or a struct of one of the spec's types */
+/**
+ * Whether attribute `A` has a fixed size and needs nothing else of a record: a primitive, or bytes,
+ * a `str` or a fixed type with a numeric `size`, or a fixed type
+ */
+type IsFixedAttribute<S, A> = A extends
+  | { readonly repeat: unknown }
+  | { readonly "size-eos": true }
+  | { readonly contents: unknown }
+  ? false
+  : A extends { readonly size: infer Size }
+    ? Size extends number
+      ? A extends { readonly type: infer T }
+        ? T extends "str"
+          ? true
+          : IsFixedType<S, T>
+        : true
+      : false
+    : A extends { readonly type: infer T }
+      ? IsFixedType<S, T>
+      : false
+
+type IsFixedType<S, T> = T extends string
+  ? [PrimitiveValue<T>] extends [never]
+    ? T extends keyof TypesOf<S>
+      ? IsFixed<S, TypesOf<S>[T]>
+      : false
+    : true
+  : false
+
+/** Whether type `T` of spec `S` becomes a struct class, rather than a record type */
+export type IsFixed<S, T> = false extends IsFixedAttribute<S, AttributesOf<T>> ? false : true
+
+/** The value of a type named `Name`: a primitive, a string, or a struct or record of a type */
 type TypeValue<S, Name> = Name extends "str" | "strz"
   ? string
   : [PrimitiveValue<Name>] extends [never]
     ? Name extends keyof TypesOf<S>
-      ? KaitaiStruct<S, TypesOf<S>[Name]>
+      ? IsFixed<S, TypesOf<S>[Name]> extends true
+        ? KaitaiStruct<S, TypesOf<S>[Name]>
+        : KaitaiRecord<S, TypesOf<S>[Name]>
+      : unknown
+    : PrimitiveValue<Name>
+
+/** What writing a type named `Name` takes */
+type TypeInput<S, Name> = Name extends "str" | "strz"
+  ? string
+  : [PrimitiveValue<Name>] extends [never]
+    ? Name extends keyof TypesOf<S>
+      ? IsFixed<S, TypesOf<S>[Name]> extends true
+        ? Partial<KaitaiStruct<S, TypesOf<S>[Name]>> | KaitaiStruct<S, TypesOf<S>[Name]>
+        : KaitaiInput<S, TypesOf<S>[Name]>
       : unknown
     : PrimitiveValue<Name>
 
@@ -132,44 +183,83 @@ type ItemValue<S, A> = A extends { readonly contents: unknown }
         : unknown
     : Uint8Array
 
-/** A repeated attribute: an array of struct views or values, or a frozen JS array of views */
-export type KaitaiList<T> = Iterable<T> & { readonly length: number }
+/** What writing one item of attribute `A` takes */
+type ItemInput<S, A> = A extends { readonly contents: unknown }
+  ? Uint8Array
+  : A extends { readonly type: infer T }
+    ? T extends string
+      ? TypeInput<S, T>
+      : T extends { readonly cases: infer Cases }
+        ? { [K in keyof Cases]: TypeInput<S, Cases[K]> }[keyof Cases] | Uint8Array
+        : unknown
+    : Uint8Array
+
+type Is64BitEnum<A> = A extends {
+  readonly enum: string
+  readonly type: `${"u" | "s"}8${"" | "le" | "be"}`
+}
+  ? true
+  : false
 
 type FieldValue<S, A> = A extends { readonly repeat: string }
-  ? KaitaiList<ItemValue<S, A>>
-  : A extends { readonly enum: string; readonly type: `${"u" | "s"}8${"" | "le" | "be"}` }
+  ? ItemValue<S, A>[]
+  : Is64BitEnum<A> extends true
     ? number | bigint
     : ItemValue<S, A>
 
-/** Whether attribute `A` gives a field that can be set: a primitive, or a string of fixed place */
-type IsWritable<A> = A extends { readonly repeat: string }
-  ? false
-  : A extends { readonly contents: unknown }
-    ? false
-    : A extends { readonly type: infer T extends string }
-      ? [PrimitiveValue<T>] extends [never]
-        ? T extends "str"
-          ? A extends { readonly size: number } | { readonly "size-eos": true }
-            ? true
-            : false
-          : false
-        : true
-      : false
+type FieldInput<S, A> = A extends { readonly repeat: string }
+  ? readonly ItemInput<S, A>[]
+  : Is64BitEnum<A> extends true
+    ? number | bigint
+    : ItemInput<S, A>
 
-/** A struct of type `T` of spec `S` */
+/** Whether attribute `A` of a struct gives a field that can be set: a primitive, or a `str` */
+type IsWritable<A> = A extends { readonly type: infer T extends string }
+  ? [PrimitiveValue<T>] extends [never]
+    ? T extends "str"
+      ? true
+      : false
+    : true
+  : false
+
+/** A struct of type `T` of spec `S`, a type of fixed size */
 export type KaitaiStruct<S, T> = Struct & {
   readonly [A in AttributesOf<T> as IsWritable<A> extends true ? never : IdOf<A>]: FieldValue<S, A>
 } & {
   -readonly [A in AttributesOf<T> as IsWritable<A> extends true ? IdOf<A> : never]: FieldValue<S, A>
 }
 
-/** The struct class of type `T` of spec `S` */
+/** The struct class of type `T` of spec `S`, a type of fixed size */
 export type KaitaiClass<S, T> = {
   new (arg: ConstructorParameters<typeof Struct>[0]): KaitaiStruct<S, T>
   readonly prototype: Struct
-  /** The size of the type in bytes, if it has a fixed size */
-  readonly BYTE_LENGTH?: number
+  /** The size of the type in bytes */
+  readonly BYTE_LENGTH: number
 }
+
+/** What reading a record of type `T` of spec `S` gives: each attribute's value, by id */
+export type KaitaiRecord<S, T> = {
+  readonly [A in AttributesOf<T> as IdOf<A>]: FieldValue<S, A>
+}
+
+/**
+ * What writing a record of type `T` of spec `S` takes: each attribute's value, by id. Each may be
+ * left out where the record allows: `contents`, a struct, a primitive (written as zero, or as the
+ * size or count of a later attribute).
+ */
+export type KaitaiInput<S, T> = {
+  readonly [A in AttributesOf<T> as IdOf<A>]?: FieldInput<S, A>
+}
+
+/** The record type of type `T` of spec `S`, a type whose size varies */
+export type KaitaiRecordType<S, T> = RecordStep<KaitaiRecord<S, T>, KaitaiInput<S, T>> & {
+  /** The type's documentation, and its attributes' (in `fields`) */
+  readonly docs: StructDocs | undefined
+}
+
+/** What `fromKaitai` makes of type `T` of spec `S`: a struct class or a record type */
+export type KaitaiType<S, T> =
+  IsFixed<S, T> extends true ? KaitaiClass<S, T> : KaitaiRecordType<S, T>
 
 type EnumName<X> = X extends string
   ? X
@@ -213,10 +303,10 @@ type DecimalValue<Key, Digits extends string> =
 
 /** What `fromKaitai` makes from spec `S` */
 export type KaitaiModule<S> = {
-  /** The class of the spec's root type */
-  readonly root: KaitaiClass<S, S>
-  /** The class of each of the spec's `types` */
-  readonly types: { readonly [Name in keyof TypesOf<S>]: KaitaiClass<S, TypesOf<S>[Name]> }
+  /** The struct class or record type of the spec's root type */
+  readonly root: KaitaiType<S, S>
+  /** The struct class or record type of each of the spec's `types` */
+  readonly types: { readonly [Name in keyof TypesOf<S>]: KaitaiType<S, TypesOf<S>[Name]> }
   /** The value of each name of each of the spec's `enums` */
   readonly enums: {
     readonly [E in keyof EnumsOf<S>]: {
@@ -248,40 +338,39 @@ const PRIMITIVES: {
   f8: [f64, f64be],
 }
 
-/** A built type: its class, and its size in bytes (fixed, or worked out from a struct of it) */
-type Built = {
-  readonly ctor: StructClass<object>
-  readonly byteLength: number | undefined
-  readonly byteLengthOf: (struct: Struct) => number
-}
-
-/** A field's size in bytes: a number, or worked out from the struct */
-type Size = number | ((struct: Struct) => number)
+/** A built type: a struct class (of fixed size), or a record type */
+type Built =
+  | { readonly fixed: true; readonly ctor: StructClass<object>; readonly byteLength: number }
+  | { readonly fixed: false; readonly record: RecordStep<unknown, unknown> }
 
 /**
- * Make struct classes from a Kaitai Struct spec: one for the root type and one for each of its
- * `types`. Each attribute of a type's `seq` becomes a field, named by its `id`, and each `doc`
- * becomes the doc of the class or field (see `structDocs`).
+ * Make struct classes and record types from a Kaitai Struct spec: one for the root type and one for
+ * each of its `types`.
+ *
+ * A type of fixed size becomes a struct class, whose fields are at fixed offsets and are views of
+ * the bytes: one whose attributes are all primitives, or bytes, `str` or types of a numeric `size`,
+ * or types of fixed size themselves. Any other type becomes a record type (see `defineRecord`),
+ * read with a `RecordReader` or `decodeRecord` and written with `encodeRecord`: reading copies the
+ * bytes, and gives an object with each attribute's value. Each attribute becomes a field or step,
+ * named by its `id`, and each `doc` the doc of the class or field (see `structDocs`), or of the
+ * record or step (its `docs`).
  *
  * Supported: primitives (`u1` to `s8`, `f4`, `f8`, with or without `le`/`be`, and the spec's
- * `meta.endian`), `contents`, raw bytes with `size` or `size-eos`, `str` (UTF-8 or ASCII) with
- * `size` or `size-eos`, user types, `switch-on` (with a `switchOn` field) with enum, integer and
- * `_` cases, `enum` (the field gives the number; see below), and `repeat: eos` and `repeat: expr`.
- * A `size`, `repeat-expr` or `switch-on` can be a number or the id of an earlier attribute of the
- * same type.
+ * `meta.endian`), `contents` (checked on reading, and written for you), raw bytes with `size` or
+ * `size-eos`, `str` (UTF-8 or ASCII) with `size` or `size-eos`, `strz`, user types, `switch-on`
+ * with enum, integer and `_` cases, `enum` (the field gives the number; see below), and `repeat:
+ * eos` and `repeat: expr`. A `size`, `repeat-expr` or `switch-on` can be a number, the id of an
+ * earlier attribute of the same type, or `id.field` of an earlier attribute of a fixed type.
+ * Writing a record fills in an earlier primitive that a `size` or `repeat-expr` comes from.
  *
- * Not yet supported: an attribute after one whose size varies, `instances`, `params`, `if`,
- * `repeat: until`, `strz`, bit-sized integers, `process`, nested `types`, and expressions other
- * than a number or an attribute's id. Each throws a `KaitaiUnsupportedError`.
+ * Not yet supported: `instances`, `params`, `if`, `repeat: until`, bit-sized integers, `process`,
+ * nested `types`, and other expressions. Each throws a `KaitaiUnsupportedError`.
  *
  * Enum values are numbers, or bigints where a number would not be exact: write a 64-bit enum key in
  * the spec as a string, such as `"0xFFFF_FFFF_FFFF_FFFF"`, since a number key in JavaScript is
  * rounded. An enum field of a 64-bit integer (`u8`, `s8`) gives its value in the same form, rather
  * than always a bigint, so that it compares equal to the enum's values; `switch-on` compares in
  * that form too.
- *
- * Nothing is checked when a struct is made: `contents` gives the bytes that are there, and an
- * attribute past the end of the struct throws when it is read.
  */
 export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
   const types: { readonly [name: string]: KsyType } = spec.types ?? {}
@@ -289,18 +378,56 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
   const defaultEndian = endianOf(spec, "le")
   const built = new Map<string, Built>()
   const building = new Set<string>()
+  const fixedness = new Map<string, boolean>()
+
+  function typeOf(name: string): KsyType {
+    const type = Object.hasOwn(types, name) ? types[name] : undefined
+    if (type === undefined) throw new TypeError(`Unknown type ${name}`)
+    return type
+  }
 
   function userType(name: string): Built {
     const done = built.get(name)
     if (done !== undefined) return done
-    const type = Object.hasOwn(types, name) ? types[name] : undefined
-    if (type === undefined) throw new TypeError(`Unknown type ${name}`)
+    const type = typeOf(name)
     if (building.has(name)) throw new KaitaiUnsupportedError(`Recursive type ${name}`)
     building.add(name)
     const result = buildType(name, type, false)
     building.delete(name)
     built.set(name, result)
     return result
+  }
+
+  /** Whether a type has a fixed size, as `IsFixed` says */
+  function isFixed(type: KsyType): boolean {
+    return (type.seq ?? []).every((attribute) => isFixedAttribute(attribute))
+  }
+  function isFixedAttribute(attribute: KsyAttribute): boolean {
+    if (
+      attribute.repeat !== undefined ||
+      attribute["size-eos"] ||
+      attribute.contents !== undefined
+    ) {
+      return false
+    }
+    const { type, size } = attribute
+    if (size !== undefined) {
+      if (typeof size !== "number") return false
+      return type === undefined || type === "str" || isFixedTypeName(type)
+    }
+    return type !== undefined && isFixedTypeName(type)
+  }
+  function isFixedTypeName(type: string | KsySwitch): boolean {
+    if (typeof type !== "string" || type === "str" || type === "strz") return false
+    if (primitiveOf(type, "le") !== undefined) return true
+    const known = fixedness.get(type)
+    if (known !== undefined) return known
+    if (building.has(type)) throw new KaitaiUnsupportedError(`Recursive type ${type}`)
+    building.add(type)
+    const fixed = isFixed(typeOf(type))
+    building.delete(type)
+    fixedness.set(type, fixed)
+    return fixed
   }
 
   function buildType(name: string, type: KsyType, isRoot: boolean): Built {
@@ -311,149 +438,70 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
       throw new KaitaiUnsupportedError(`Nested types and enums (in ${name})`)
     }
     const endian = endianOf(type, defaultEndian)
-    const descriptors: Record<string, PropertyDescriptor & { doc?: string }> = {}
     const ids = new Set<string>()
-    let offset = 0
-    let variable:
-      | { readonly id: string; readonly offset: number; readonly size: (s: Struct) => number }
-      | undefined
-    for (const attribute of type.seq ?? []) {
+    const attributes = type.seq ?? []
+    for (const attribute of attributes) {
       const where = `${name}.${attribute.id}`
-      if (variable !== undefined) {
-        throw new KaitaiUnsupportedError(`${where} comes after ${variable.id}, whose size varies`)
-      }
       for (const key of ["if", "process", "terminator", "pad-right", "include", "consume"]) {
         if (key in attribute) throw new KaitaiUnsupportedError(`${key} (in ${where})`)
       }
-      const { descriptor, size } = buildAttribute(attribute, offset, endian, ids, where)
-      const doc = docOf(attribute)
-      descriptors[attribute.id] = doc === undefined ? descriptor : { ...descriptor, doc }
-      ids.add(attribute.id)
-      if (typeof size === "number") offset += size
-      else variable = { id: attribute.id, offset, size }
+      if (attribute.enum !== undefined && !Object.hasOwn(enums, attribute.enum)) {
+        throw new TypeError(`Unknown enum ${attribute.enum} (in ${where})`)
+      }
     }
     const doc = docOf(type)
-    const ctor = defineStruct(descriptors, doc === undefined ? {} : { doc }) as StructClass<object>
-    Object.defineProperty(ctor, "name", { value: className(name) })
-    if (variable === undefined) {
-      const byteLength = offset
-      Object.defineProperty(ctor, "BYTE_LENGTH", { value: byteLength })
-      return { ctor, byteLength, byteLengthOf: () => byteLength }
+    if (isFixed(type)) {
+      const descriptors: Record<string, PropertyDescriptor & { doc?: string }> = {}
+      let offset = 0
+      for (const attribute of attributes) {
+        const where = `${name}.${attribute.id}`
+        const { descriptor, size } = fixedField(attribute, offset, endian, where)
+        const fieldDoc = docOf(attribute)
+        descriptors[attribute.id] =
+          fieldDoc === undefined ? descriptor : { ...descriptor, doc: fieldDoc }
+        offset += size
+      }
+      const ctor = defineStruct(
+        descriptors,
+        doc === undefined ? {} : { doc },
+      ) as StructClass<object>
+      Object.defineProperty(ctor, "name", { value: className(name) })
+      Object.defineProperty(ctor, "BYTE_LENGTH", { value: offset })
+      return { fixed: true, ctor, byteLength: offset }
     }
-    const { offset: lastOffset, size: lastSize } = variable
-    return {
-      ctor,
-      byteLength: undefined,
-      byteLengthOf: (struct) => lastOffset + lastSize(struct),
+    const steps: Record<string, Readable> = {}
+    const stepDocs: Record<string, string> = {}
+    for (const attribute of attributes) {
+      const where = `${name}.${attribute.id}`
+      steps[attribute.id] = recordStep(attribute, endian, ids, where)
+      const stepDoc = docOf(attribute)
+      if (stepDoc !== undefined) stepDocs[attribute.id] = stepDoc
+      ids.add(attribute.id)
     }
+    const record = defineRecord(steps, {
+      ...(doc === undefined ? {} : { doc }),
+      stepDocs,
+    }) as unknown as RecordStep<unknown, unknown>
+    return { fixed: false, record }
   }
 
-  /** A field for `attribute` at byte `offset`, and its size */
-  function buildAttribute(
+  /** A field at byte `offset` of a struct, for an attribute of fixed size, and its size */
+  function fixedField(
     attribute: KsyAttribute,
     offset: number,
     endian: "le" | "be",
-    ids: ReadonlySet<string>,
     where: string,
-  ): { descriptor: PropertyDescriptor; size: Size } {
-    const rest: Size = (struct) => structByteLength(struct) - offset
-    // The size of the attribute's region, if the spec gives one
-    let region: Size | undefined
-    if (attribute.size !== undefined) {
-      const size = expression(attribute.size, ids, where)
-      region = typeof size === "number" ? size : (struct) => size(struct) as number
-    } else if (attribute["size-eos"]) {
-      region = rest
-    }
-
-    if (attribute.contents !== undefined) {
-      const expected = contentsBytes(attribute.contents)
-      return { descriptor: bytes(offset, expected.length), size: expected.length }
-    }
-    if (attribute.repeat !== undefined) {
-      return buildRepeat(attribute, offset, endian, ids, where, region)
-    }
-    if (attribute.enum !== undefined && !Object.hasOwn(enums, attribute.enum)) {
-      throw new TypeError(`Unknown enum ${attribute.enum} (in ${where})`)
-    }
-
-    const type = attribute.type
-    if (type === undefined) {
-      // Raw bytes
-      if (region === undefined) throw new TypeError(`${where} needs a type, size or size-eos`)
-      if (typeof region === "number") return { descriptor: bytes(offset, region), size: region }
-      if (region === rest) return { descriptor: bytes(offset), size: rest }
-      const length = region
-      return {
-        descriptor: fromStruct((s: Struct) => structBytes(s, offset, offset + length(s))),
-        size: length,
-      }
-    }
-
-    if (typeof type === "object") {
-      const on = expression(type["switch-on"], ids, where)
-      if (typeof on === "number")
-        throw new KaitaiUnsupportedError(`Constant switch-on (in ${where})`)
-      const cases = new Map<unknown, SwitchCase>()
-      let fallback: SwitchCase | undefined
-      for (const [key, caseType] of Object.entries(type.cases)) {
-        const of = caseOf(caseType, endian)
-        if (key === "_") fallback = of
-        else cases.set(caseKey(key, where), of)
-      }
-      let size: Size | undefined = region
-      if (size === undefined) {
-        // Without a size, every case must have the same fixed size
-        const sizes = new Set(
-          [...cases.values(), ...(fallback ? [fallback] : [])].map(
-            (of) => (Reflect.get(of, "BYTE_LENGTH") as number | undefined) ?? NaN,
-          ),
-        )
-        const [only] = sizes
-        if (sizes.size !== 1 || Number.isNaN(only)) {
-          throw new KaitaiUnsupportedError(
-            `switch-on without size, where the cases differ in size (in ${where})`,
-          )
-        }
-        size = only as number
-      }
-      const byteLength = typeof size === "number" ? size : fromStruct(size)
-      return {
-        // A 64-bit field reads as a bigint, and the cases are numbers where they can be
-        descriptor: switchOn(
-          fromStruct((s: Struct) => enumForm(on(s))),
-          cases,
-          offset,
-          {
-            byteLength,
-            ...(fallback === undefined ? {} : { default: fallback }),
-          },
-        ),
-        size,
-      }
-    }
-
-    if (type === "str" || type === "strz") {
-      if (type === "strz") throw new KaitaiUnsupportedError(`strz (in ${where})`)
+  ): { descriptor: PropertyDescriptor; size: number } {
+    const { type, size } = attribute as { type?: string; size?: number }
+    if (type === undefined) return { descriptor: bytes(offset, size), size: size! }
+    if (type === "str") {
       checkEncoding(attribute.encoding ?? spec.meta.encoding, where)
-      if (region === undefined) throw new TypeError(`${where} needs a size or size-eos`)
-      if (typeof region === "number") return { descriptor: string(offset, region), size: region }
-      if (region === rest) return { descriptor: string(offset), size: rest }
-      const length = region
-      return {
-        descriptor: fromStruct((s: Struct) =>
-          decodeUtf8(structBytes(s, offset, offset + length(s))),
-        ),
-        size: length,
-      }
+      return { descriptor: string(offset, size), size: size! }
     }
-
     const primitive = primitiveOf(type, endian)
     if (primitive !== undefined) {
-      if (region !== undefined) throw new KaitaiUnsupportedError(`size on ${type} (in ${where})`)
+      if (size !== undefined) throw new KaitaiUnsupportedError(`size on ${type} (in ${where})`)
       if (attribute.enum !== undefined && primitive.BYTE_LENGTH === 8) {
-        // A 64-bit integer reads as a bigint, but the enum's values are numbers where they can
-        // be: give the value in the same form, so that it compares equal to them
         const inner = primitive(offset) as StructPropertyDescriptor<bigint>
         return {
           descriptor: fromStruct(
@@ -465,110 +513,89 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
       }
       return { descriptor: primitive(offset), size: primitive.BYTE_LENGTH }
     }
-
-    // A user type
-    const { ctor, byteLength, byteLengthOf } = userType(type)
-    if (typeof region === "number")
-      return { descriptor: substruct(ctor, offset, region), size: region }
-    if (region === rest) return { descriptor: substruct(ctor, offset), size: rest }
-    if (region !== undefined) {
-      const length = region
-      return {
-        descriptor: fromStruct((s: Struct) => viewAt(ctor, s, offset, length(s))),
-        size: length,
-      }
-    }
-    if (byteLength !== undefined) {
-      return { descriptor: substruct(ctor, offset, byteLength), size: byteLength }
-    }
-    // Its own size varies: read it from a view of the rest of the struct
-    const sizeOf = (s: Struct) =>
-      byteLengthOf(viewAt(ctor, s, offset, structByteLength(s) - offset))
-    return {
-      descriptor: fromStruct((s: Struct) => viewAt(ctor, s, offset, sizeOf(s))),
-      size: sizeOf,
-    }
+    const { ctor, byteLength } = userType(type) as Extract<Built, { fixed: true }>
+    return { descriptor: substruct(ctor, offset, size ?? byteLength), size: size ?? byteLength }
   }
 
-  function buildRepeat(
+  /** A record step for an attribute */
+  function recordStep(
     attribute: KsyAttribute,
-    offset: number,
     endian: "le" | "be",
     ids: ReadonlySet<string>,
     where: string,
-    region: Size | undefined,
-  ): { descriptor: PropertyDescriptor; size: Size } {
-    const { repeat, type } = attribute
-    if (repeat !== "eos" && repeat !== "expr") {
-      throw new KaitaiUnsupportedError(`repeat: ${String(repeat)} (in ${where})`)
+  ): Readable {
+    if (attribute.contents !== undefined) return contents(contentsBytes(attribute.contents))
+    const { repeat: repeatKind } = attribute
+    const item = itemStep(attribute, endian, ids, where)
+    if (repeatKind === undefined) return item
+    if (repeatKind === "eos") return repeat(item, { count: "eos" })
+    if (repeatKind === "expr") {
+      const count = expression(attribute["repeat-expr"] ?? NaN, ids, where)
+      return repeat(item, { count })
     }
-    if (typeof type !== "string" || type === "str" || type === "strz") {
-      throw new KaitaiUnsupportedError(
-        `repeat of anything but a primitive or user type (in ${where})`,
-      )
+    throw new KaitaiUnsupportedError(`repeat: ${String(repeatKind)} (in ${where})`)
+  }
+
+  /** A record step for one item of an attribute */
+  function itemStep(
+    attribute: KsyAttribute,
+    endian: "le" | "be",
+    ids: ReadonlySet<string>,
+    where: string,
+  ): Readable {
+    // The size of the item's region, if the spec gives one
+    let region: ByteLengthRef | undefined
+    if (attribute.size !== undefined) region = expression(attribute.size, ids, where)
+    else if (attribute["size-eos"]) region = "rest"
+    const within = (step: Readable): Readable =>
+      region === undefined ? step : sized(step, { byteLength: region })
+
+    const type = attribute.type
+    if (type === undefined) {
+      if (region === undefined) throw new TypeError(`${where} needs a type, size or size-eos`)
+      return sized({ byteLength: region })
     }
-    if (region !== undefined && typeof region !== "number") {
-      throw new KaitaiUnsupportedError(`repeat with a size that varies (in ${where})`)
+    if (typeof type === "object") {
+      const on = expression(type["switch-on"], ids, where)
+      if (typeof on === "number") {
+        throw new KaitaiUnsupportedError(`Constant switch-on (in ${where})`)
+      }
+      const cases = new Map<unknown, Readable>()
+      let fallback: Readable | undefined
+      for (const [key, caseType] of Object.entries(type.cases)) {
+        const of = caseOf(caseType, endian, where)
+        if (key === "_") fallback = of
+        else cases.set(caseKey(key, where), of)
+      }
+      return within(oneOf(on, cases, fallback === undefined ? {} : { default: fallback }))
     }
-    const count =
-      repeat === "expr" ? expression(attribute["repeat-expr"] ?? NaN, ids, where) : undefined
+    if (type === "str" || type === "strz") {
+      checkEncoding(attribute.encoding ?? spec.meta.encoding, where)
+      if (type === "strz") return region === undefined ? strz() : strz({ byteLength: region })
+      if (region === undefined) throw new TypeError(`${where} needs a size or size-eos`)
+      return str({ byteLength: region })
+    }
     const primitive = primitiveOf(type, endian)
-    const item = primitive === undefined ? userType(type) : undefined
-    // Items of a fixed size, one after another: an `array` field
-    const stride = region ?? primitive?.BYTE_LENGTH ?? item?.byteLength
-    if (stride !== undefined) {
-      const of = (primitive ?? item!.ctor) as ArrayItemType
-      const options =
-        count === undefined
-          ? { byteStride: stride }
-          : {
-              byteStride: stride,
-              length:
-                typeof count === "number" ? count : fromStruct(count as (s: Struct) => number),
-            }
-      return {
-        descriptor: array(of, offset, options),
-        size:
-          count === undefined
-            ? (s) => structByteLength(s) - offset
-            : typeof count === "number"
-              ? count * stride
-              : (s) => (count(s) as number) * stride,
-      }
+    if (primitive !== undefined) {
+      if (region !== undefined) throw new KaitaiUnsupportedError(`size on ${type} (in ${where})`)
+      return attribute.enum !== undefined && primitive.BYTE_LENGTH === 8
+        ? enumScalar(primitive)
+        : primitive
     }
-    // Items whose size varies: walk them, reading each one's size from a view of it
-    const { ctor, byteLengthOf } = item!
-    const walk = (s: Struct): Struct[] => {
-      const end = structByteLength(s)
-      const limit =
-        count === undefined ? Infinity : typeof count === "number" ? count : (count(s) as number)
-      const items: Struct[] = []
-      let at = offset
-      while (count === undefined ? at < end : items.length < limit) {
-        const length = byteLengthOf(viewAt(ctor, s, at, end - at))
-        if (!(Number.isSafeInteger(length) && length >= 0 && at + length <= end)) {
-          throw new RangeError(`${where}[${items.length}] does not fit in the struct`)
-        }
-        items.push(viewAt(ctor, s, at, length))
-        at += length
-      }
-      return items
-    }
-    return {
-      descriptor: fromStruct((s: Struct) => Object.freeze(walk(s))),
-      size: (s) => {
-        const items = walk(s)
-        const last = items.at(-1)
-        return last === undefined
-          ? 0
-          : structByteOffset(last) + structByteLength(last) - structByteOffset(s) - offset
-      },
-    }
+    return within(userTypeStep(type))
+  }
+
+  function userTypeStep(name: string): Readable {
+    const result = userType(name)
+    return result.fixed ? result.ctor : result.record
   }
 
   /** A case of a `switch-on`: a primitive or a user type */
-  function caseOf(name: string, endian: "le" | "be"): SwitchCase {
-    return primitiveOf(name, endian) ?? (userType(name).ctor as SwitchCase)
+  function caseOf(name: string, endian: "le" | "be", where: string): Readable {
+    if (name === "str" || name === "strz") {
+      throw new KaitaiUnsupportedError(`A ${name} case (in ${where})`)
+    }
+    return primitiveOf(name, endian) ?? userTypeStep(name)
   }
 
   /** The value of a `cases` key: an enum value, an integer, or a string */
@@ -588,45 +615,52 @@ export function fromKaitai<const S extends KsySpec>(spec: S): KaitaiModule<S> {
     throw new KaitaiUnsupportedError(`Case ${key} (in ${where})`)
   }
 
-  const root = buildType(spec.meta.id, spec, true).ctor
+  const root = buildType(spec.meta.id, spec, true)
+  const valueOf = (b: Built): unknown => (b.fixed ? b.ctor : b.record)
   return {
-    root,
-    types: Object.fromEntries(Object.keys(types).map((name) => [name, userType(name).ctor])),
+    root: valueOf(root),
+    types: Object.fromEntries(Object.keys(types).map((name) => [name, valueOf(userType(name))])),
     enums,
   } as unknown as KaitaiModule<S>
 }
 
-/** A view of type `ctor` over `length` bytes at `offset` in struct `s` */
-function viewAt(ctor: StructClass<object>, s: Struct, offset: number, length: number): Struct {
-  return new (ctor as unknown as typeof Struct)({
-    buffer: structBuffer(s),
-    byteOffset: structByteOffset(s) + offset,
-    byteLength: length,
-  })
+/**
+ * A 64-bit integer type whose values are in the form of enum values: numbers where they can be, so
+ * that they compare equal to them
+ */
+function enumScalar(type: ScalarType<bigint>): ScalarType<number | bigint> {
+  return {
+    BYTE_LENGTH: 8,
+    decode: (dataView, byteOffset) =>
+      enumForm(type.decode(dataView, byteOffset)) as number | bigint,
+    encode: (dataView, byteOffset, value) => type.encode(dataView, byteOffset, BigInt(value)),
+  }
 }
 
 /**
- * A number, or the function that reads it from the struct: an integer literal, or the id of an
- * earlier attribute of the same type
+ * A number, or a reference to an earlier attribute: an integer literal, the id of an earlier
+ * attribute of the same type, or `id.field`
  */
 function expression(
   value: number | string,
   ids: ReadonlySet<string>,
   where: string,
-): number | ((struct: Struct) => unknown) {
+): number | StepRef {
   if (typeof value === "number") return value
   const number = integerLiteral(value)
   if (typeof number === "bigint") {
     throw new KaitaiUnsupportedError(`${value} is past Number.MAX_SAFE_INTEGER (in ${where})`)
   }
   if (number !== undefined) return number
-  if (/^[a-z_][a-z0-9_]*$/.test(value)) {
-    if (!ids.has(value)) {
+  const match = /^([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?$/.exec(value)
+  if (match) {
+    const [, id, field] = match as unknown as [string, string, string | undefined]
+    if (!ids.has(id)) {
       throw new KaitaiUnsupportedError(
-        `${value} is not an earlier attribute of the same type (in ${where})`,
+        `${id} is not an earlier attribute of the same type (in ${where})`,
       )
     }
-    return (struct) => (struct as unknown as Record<string, unknown>)[value]
+    return field === undefined ? [id] : [id, field]
   }
   throw new KaitaiUnsupportedError(`Expression ${JSON.stringify(value)} (in ${where})`)
 }

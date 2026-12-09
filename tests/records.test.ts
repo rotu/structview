@@ -1,6 +1,10 @@
 import { describe, expect, expectTypeOf, test } from "vitest"
 import {
   AsyncRecordReader,
+  contents,
+  oneOf,
+  repeat,
+  str,
   decodeRecord,
   decodeRecords,
   decodeRecordsAsync,
@@ -103,7 +107,7 @@ describe("records", () => {
   test("rejects a length that is not a settable field of an earlier struct step", () => {
     expect(() =>
       defineRecord({ body: sized({ byteLength: ["head", "length"] }), head: Header }),
-    ).toThrow(/not an earlier struct step/)
+    ).toThrow(/not an earlier step/)
     expect(() =>
       defineRecord({ head: Header, body: sized({ byteLength: ["head", "nope"] }) }),
     ).toThrow(/no field nope/)
@@ -286,6 +290,131 @@ describe("rest and sized strz", () => {
     const long = "x".repeat(100)
     expect(decodeRecord(strz(), encodeRecord(strz(), long))).toBe(long)
     expect(decodeRecord(strz(), encodeRecord(strz(), "日本"))).toBe("日本")
+  })
+})
+
+describe("steps for Kaitai Struct", () => {
+  test("contents checks its bytes on reading, even partway, and writes them", () => {
+    const Magic = defineRecord({ magic: contents(["AB", 0]), n: u8 })
+    expect(encodeRecord(Magic, { n: 5 })).toEqual(new Uint8Array([65, 66, 0, 5]))
+    expect(decodeRecord(Magic, new Uint8Array([65, 66, 0, 5]))).toEqual({
+      magic: new Uint8Array([65, 66, 0]),
+      n: 5,
+    })
+    const reader = new RecordReader()
+    reader.push(new Uint8Array([65, 67]))
+    expect(() => reader.tryRead(Magic)).toThrow(expect.objectContaining({ reason: "contents" }))
+    expect(() => encodeRecord(Magic, { magic: new Uint8Array([1, 2, 3]), n: 0 })).toThrow(
+      RecordError,
+    )
+  })
+
+  test("a scalar step that a size refers to is filled in, or checked", () => {
+    const Item = defineRecord({ n: u8, text: str({ byteLength: ["n"] }) })
+    expect(encodeRecord(Item, { text: "héllo" })).toEqual(
+      new Uint8Array([6, 104, 0xc3, 0xa9, 108, 108, 111]),
+    )
+    expect(decodeRecord(Item, new Uint8Array([2, 104, 0]))).toEqual({ n: 2, text: "h\0" })
+    expect(() => encodeRecord(Item, { n: 1, text: "ab" })).toThrow(/n is 1, but text/)
+    expect(() => defineRecord({ h: Header, t: str({ byteLength: ["h"] }) })).toThrow(
+      /not a scalar step/,
+    )
+    expect(() => defineRecord({ t: str({ byteLength: ["n"] }) })).toThrow(/not an earlier step/)
+  })
+
+  test("repeat reads a count from an earlier step, or to the end", () => {
+    const Items = defineRecord({
+      count: u16,
+      names: repeat(strz(), { count: ["count"] }),
+      points: repeat(Header, { count: "eos" }),
+    })
+    const bytes = encodeRecord(Items, {
+      names: ["a", "bc"],
+      points: [{ version: 1, length: 2 }, {}],
+    })
+    expect(bytes).toEqual(new Uint8Array([2, 0, 97, 0, 98, 99, 0, 1, 2, 0, 0, 0, 0]))
+    const items = decodeRecord(Items, bytes)
+    expect(items.names).toEqual(["a", "bc"])
+    expect(items.points.map((p) => [p.version, p.length])).toEqual([
+      [1, 2],
+      [0, 0],
+    ])
+    expectTypeOf(items.names).toEqualTypeOf<string[]>()
+    expect(() => decodeRecord(Items, bytes.subarray(0, -1))).toThrow(/whole number/)
+
+    // To the end: a stream reader has it only once the stream ends
+    const reader = new RecordReader()
+    reader.push(bytes)
+    expect(reader.tryRead(Items)).toBeUndefined()
+    reader.end()
+    expect(reader.tryRead(Items)?.names).toEqual(["a", "bc"])
+  })
+
+  test("repeat of records, each of its own size", () => {
+    const Pair = defineRecord({ key: strz(), value: strz() })
+    const Pairs = repeat(Pair, { count: 2 })
+    const bytes = encodeRecord(Pairs, [
+      { key: "a", value: "1" },
+      { key: "bb", value: "" },
+    ])
+    expect(decodeRecord(Pairs, bytes)).toEqual([
+      { key: "a", value: "1" },
+      { key: "bb", value: "" },
+    ])
+    expect(() => encodeRecord(Pairs, [])).toThrow(/count is 2/)
+  })
+
+  test("oneOf chooses a step by an earlier step's value", () => {
+    const Chunk = defineRecord({
+      length: u32,
+      type: u8,
+      data: sized(
+        oneOf("type", { 1: defineRecord({ text: str({ byteLength: "rest" }) }), 2: u16 }),
+        {
+          byteLength: ["length"],
+        },
+      ),
+    })
+    const text = encodeRecord(Chunk, { type: 1, data: { text: "hi" } })
+    expect(text).toEqual(new Uint8Array([2, 0, 0, 0, 1, 104, 105]))
+    expect(decodeRecord(Chunk, text).data).toEqual({ text: "hi" })
+    const number = encodeRecord(Chunk, { type: 2, data: 0x0102 })
+    expect(decodeRecord(Chunk, number).data).toBe(0x0102)
+    // A length given must match
+    expect(() => encodeRecord(Chunk, { length: 4, type: 2, data: 1 })).toThrow(
+      /length is 4, but data/,
+    )
+    // A fixed size bigger than the step: the rest of it is zeros
+    const Padded = sized(u16, { byteLength: 4 })
+    expect(encodeRecord(Padded, 0x0102)).toEqual(new Uint8Array([2, 1, 0, 0]))
+    expect(decodeRecord(Padded, new Uint8Array([2, 1, 9, 9]))).toBe(0x0102)
+    // No case: the bytes
+    const other = new Uint8Array([3, 0, 0, 0, 9, 1, 2, 3])
+    expect(decodeRecord(Chunk, other).data).toEqual(new Uint8Array([1, 2, 3]))
+    expectTypeOf(decodeRecord(Chunk, other).data).toEqualTypeOf<
+      { readonly text: string } | number | Uint8Array
+    >()
+    expect(() => encodeRecord(Chunk, { data: 1 })).toThrow(/needs type/)
+    // A step that does not fit in its size
+    expect(() => decodeRecord(Chunk, new Uint8Array([1, 0, 0, 0, 2, 0]))).toThrow(/does not fit/)
+  })
+
+  test("oneOf with a default, on a struct field, matching a bigint by number", () => {
+    class Kind extends defineStruct({ kind: u8(0) }) {
+      static BYTE_LENGTH = 1
+    }
+    const Tagged = defineRecord({
+      head: Kind,
+      body: oneOf(["head", "kind"], new Map([[1n, u16]]), { default: u8 }),
+    })
+    expect(decodeRecord(Tagged, new Uint8Array([1, 2, 1])).body).toBe(0x0102)
+    expect(decodeRecord(Tagged, new Uint8Array([5, 7])).body).toBe(7)
+  })
+
+  test("records keep their docs", () => {
+    const Documented = defineRecord({ n: u8 }, { doc: "A number", stepDocs: { n: "The number" } })
+    expect(Documented.docs).toEqual({ doc: "A number", fields: { n: "The number" } })
+    expect(defineRecord({ n: u8 }).docs).toBeUndefined()
   })
 })
 
