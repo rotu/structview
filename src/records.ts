@@ -11,7 +11,7 @@
  */
 
 import type { StructClass } from "./arrays.ts"
-import { Struct, structBytes } from "./core.ts"
+import { Struct, structBytes, type StructDocs } from "./core.ts"
 import { bufferDataView, viewMaker, type ViewMaker } from "./internals.ts"
 import { Slab } from "./slab.ts"
 import type { ScalarType } from "./types.ts"
@@ -29,6 +29,8 @@ export type RecordErrorReason =
   | "value"
   /** `decodeRecord` was given more bytes than the record */
   | "trailing"
+  /** Bytes that must be a given value (`contents`) are not */
+  | "contents"
 
 /** An error reading or writing a record */
 export class RecordError extends Error {
@@ -82,10 +84,88 @@ export type StepValues = Readonly<Record<string, unknown>>
 export interface PreparedStep {
   readonly byteLength: number
   /**
+   * Values that earlier steps must have for the step to be written as prepared, such as a length
+   * field for its size: the record writes them, or checks them where they are computed
+   */
+  readonly fills?: readonly StepFill[] | undefined
+  /**
    * Write the value at `at` in `target`, which is zeroed. If `wanted`, return the value as written
    * (a record needs a struct step's view to fill in a length field), else whatever costs least.
    */
   write(target: Uint8Array, at: number, wanted: boolean): unknown
+}
+
+/**
+ * A reference to the value of an earlier step of the same record: `[step]`, a scalar step, or
+ * `[step, field]`, a field of a struct step
+ */
+export type StepRef = readonly [step: string] | readonly [step: string, field: string]
+
+/** A value a step's size or contents come from: an earlier step's, or computed from all of them */
+export type ValueRef = StepRef | ((before: any) => unknown)
+
+/** A value that an earlier step must have, for a step to be written as prepared */
+export interface StepFill {
+  /** Where the value goes: written there, or, if computed, checked */
+  readonly ref: ValueRef
+  readonly value: number
+  /** What the value is, for an error message */
+  readonly what: string
+}
+
+/** A value a step reads from earlier steps */
+export interface StepReference {
+  readonly ref: ValueRef
+  /** Whether writing the step fills it in (see `StepFill`), so it must be a field that can be set */
+  readonly fills: boolean
+}
+
+function isStepRef(ref: unknown): ref is StepRef {
+  return (
+    Array.isArray(ref) &&
+    (ref.length === 1 || ref.length === 2) &&
+    ref.every((part) => typeof part === "string")
+  )
+}
+
+/** The value `ref` gives, from the earlier steps' values */
+function refValue(values: StepValues, ref: ValueRef): unknown {
+  if (typeof ref === "function") return ref(values)
+  const value = values[ref[0]]
+  return ref.length === 1 ? value : (value as Record<string, unknown> | undefined)?.[ref[1]]
+}
+
+function refText(ref: ValueRef): string {
+  return typeof ref === "function" ? "a computed value" : ref.join(".")
+}
+
+/** A size or count from `ref`: a non-negative integer, or a `RecordError` */
+function sizeFrom(ref: number | ValueRef, values: StepValues, what: string): number {
+  const raw = typeof ref === "number" ? ref : refValue(values, ref)
+  const n = typeof raw === "bigint" ? Number(raw) : raw
+  if (!(typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) {
+    throw new RecordError("length", `Invalid ${what} ${String(raw)}`)
+  }
+  return n
+}
+
+/** The fills for a size or count from `ref` that comes out as `value` */
+function fillsFor(ref: unknown, value: number, what: string): readonly StepFill[] | undefined {
+  return typeof ref === "function" || isStepRef(ref)
+    ? [{ ref: ref as ValueRef, value, what }]
+    : undefined
+}
+
+/** The references for a size or count from `ref` */
+function referencesFor(ref: unknown): StepReference[] {
+  return typeof ref === "function" || isStepRef(ref) ? [{ ref: ref as ValueRef, fills: true }] : []
+}
+
+function joinFills(
+  a: readonly StepFill[] | undefined,
+  b: readonly StepFill[] | undefined,
+): readonly StepFill[] | undefined {
+  return a === undefined ? b : b === undefined ? a : [...a, ...b]
 }
 
 /**
@@ -114,8 +194,18 @@ export abstract class RecordStep<Out, In = Out> {
     before: StepValues,
     context: ReadContext,
   ): Out
-  /** Get `value` ready to write */
-  abstract prepare(value: In): PreparedStep
+  /**
+   * Get `value` ready to write. `input` is what the record is written from: the values given for
+   * every step, by name.
+   */
+  abstract prepare(value: In, input?: StepValues): PreparedStep
+  /**
+   * The values of earlier steps of the record that this step reads (its size, say): the record
+   * reads them first. None by default.
+   */
+  references(): readonly StepReference[] {
+    return []
+  }
 }
 
 /** What a reader can read and a writer write: a step, a fixed-size struct class, or a scalar type */
@@ -222,11 +312,19 @@ class StructStep<Item extends object> extends RecordStep<Item, Partial<Item> | I
 }
 
 /** A scalar type such as `u32`: read as its value */
-class ScalarStep<T> extends RecordStep<T> {
+class ScalarStep<T> extends RecordStep<T, T | undefined> {
   readonly type: ScalarType<T>
+  /** Whether the type's values are bigints, rather than numbers */
+  readonly #bigint: boolean
   constructor(type: ScalarType<T>) {
     super()
     this.type = type
+    this.#bigint =
+      typeof type.decode(new DataView(new ArrayBuffer(type.BYTE_LENGTH)), 0) === "bigint"
+  }
+  /** `n` as a value of the type */
+  fromNumber(n: number): T {
+    return (this.#bigint ? BigInt(n) : n) as T
   }
   measure(data: Uint8Array, at: number): number {
     const n = this.type.BYTE_LENGTH
@@ -235,10 +333,12 @@ class ScalarStep<T> extends RecordStep<T> {
   read(data: Uint8Array, at: number): T {
     return this.type.decode(dataViewOf(data.buffer), data.byteOffset + at)
   }
-  prepare(value: T): PreparedStep {
+  /** Without a value, it is written as zeros */
+  prepare(value: T | undefined): PreparedStep {
     return {
       byteLength: this.type.BYTE_LENGTH,
       write: (target, at) => {
+        if (value === undefined) return this.read(target, at)
         this.type.encode(dataViewOf(target.buffer), target.byteOffset + at, value)
         return value
       },
@@ -247,28 +347,22 @@ class ScalarStep<T> extends RecordStep<T> {
 }
 
 /**
- * Where a step's size comes from: a number; `[step, field]`, a field of an earlier struct step of
- * the same record (written for you when the record is written); a function of the earlier steps'
- * values (checked when the record is written); or `"rest"`, the rest of the input
+ * Where a step's size comes from: a number; `[step]` (a scalar step) or `[step, field]` (a field of
+ * a struct step), an earlier step of the same record, written for you when the record is written; a
+ * function of the earlier steps' values, checked when the record is written; or `"rest"`, the rest
+ * of the input
  */
-export type ByteLengthRef =
-  | number
-  | readonly [step: string, field: string]
-  | ((before: any) => number | bigint)
-  | "rest"
+export type ByteLengthRef = number | StepRef | ((before: any) => number | bigint) | "rest"
 
 function checkByteLengthRef(ref: unknown): ByteLengthRef {
   const valid =
     typeof ref === "function" ||
     ref === "rest" ||
     (typeof ref === "number" && Number.isSafeInteger(ref) && ref >= 0) ||
-    (Array.isArray(ref) &&
-      ref.length === 2 &&
-      typeof ref[0] === "string" &&
-      typeof ref[1] === "string")
+    isStepRef(ref)
   if (!valid) {
     throw new TypeError(
-      'byteLength must be a non-negative integer, [step, field], a function of the earlier steps, or "rest"',
+      'byteLength must be a non-negative integer, [step], [step, field], a function of the earlier steps, or "rest"',
     )
   }
   return ref as ByteLengthRef
@@ -286,18 +380,10 @@ abstract class RegionStep<Out, In> extends RecordStep<Out, In> {
   }
   /** The size, from the earlier steps' values; not for `"rest"` */
   byteLengthFrom(before: StepValues): number {
-    const ref = this.byteLengthRef as Exclude<ByteLengthRef, "rest">
-    const raw =
-      typeof ref === "number"
-        ? ref
-        : typeof ref === "function"
-          ? ref(before)
-          : (before[ref[0]] as Record<string, unknown> | undefined)?.[ref[1]]
-    const n = typeof raw === "bigint" ? Number(raw) : raw
-    if (!(typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) {
-      throw new RecordError("length", `Invalid byteLength ${String(raw)}`)
-    }
-    return n
+    return sizeFrom(this.byteLengthRef as Exclude<ByteLengthRef, "rest">, before, "byteLength")
+  }
+  override references(): readonly StepReference[] {
+    return referencesFor(this.byteLengthRef)
   }
   measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
     if (this.byteLengthRef === "rest") return context.atEnd ? data.length - at : -1
@@ -325,9 +411,8 @@ class StrzStep extends RegionStep<string, string> {
     super(ref === undefined ? 0 : checkByteLengthRef(ref))
     this.#scans = ref === undefined
   }
-  /** `byteLengthRef` without a size of its own: undefined */
-  get sizedBy(): ByteLengthRef | undefined {
-    return this.#scans ? undefined : this.byteLengthRef
+  override references(): readonly StepReference[] {
+    return this.#scans ? [] : super.references()
   }
   override measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
     if (!this.#scans) return super.measure(data, at, before, context)
@@ -369,12 +454,54 @@ class StrzStep extends RegionStep<string, string> {
     }
     return {
       byteLength,
+      fills: this.#scans ? undefined : fillsFor(ref, byteLength, "the string's size"),
       write: (target, at) => {
         encodeUtf8Into(value, target.subarray(at, at + length))
         return value
       },
     }
   }
+}
+
+/** A string in UTF-8 that fills its whole size */
+class StrStep extends RegionStep<string, string> {
+  constructor(options: StrOptions) {
+    super(checkByteLengthRef(options?.byteLength))
+  }
+  read(data: Uint8Array, at: number, length: number): string {
+    return decodeShortUtf8(data, at, at + length)
+  }
+  prepare(value: string): PreparedStep {
+    if (typeof value !== "string") throw new TypeError("A str value must be a string")
+    const byteLength = utf8ByteLength(value)
+    const ref = this.byteLengthRef
+    if (typeof ref === "number" && byteLength !== ref) {
+      throw new RecordError("length", `A ${byteLength}-byte string, but the size is ${ref}`)
+    }
+    return {
+      byteLength,
+      fills: fillsFor(ref, byteLength, "the string's size"),
+      write: (target, at) => {
+        encodeUtf8Into(value, target.subarray(at, at + byteLength))
+        return value
+      },
+    }
+  }
+}
+
+/** Options for `str` */
+export type StrOptions = {
+  /** The size in bytes */
+  readonly byteLength: ByteLengthRef
+}
+
+/**
+ * A string in UTF-8 of a size the record gives, like Kaitai Struct's `str` with `size` or
+ * `size-eos`: all of its bytes, zeros included. Writing a string of another size than a fixed
+ * `byteLength` throws a `RecordError`; with `[step]` or `[step, field]`, it sets that to the size.
+ */
+export function str(options: StrOptions): RecordStep<string> {
+  return new StrStep(options)
 }
 
 /**
@@ -400,38 +527,79 @@ function decodeShortUtf8(data: Uint8Array, start: number, end: number): string {
  * at the end of the field, and is padded with zeros when written. Reading gives the string without
  * the zero; writing a string that contains one throws a `RecordError`.
  *
- * With `byteLength: [step, field]`, writing sets that field to the string's size, with a zero byte
- * after it.
+ * With `byteLength: [step]` or `[step, field]`, writing sets that to the string's size, with a zero
+ * byte after it.
  */
 export function strz(options?: StrzOptions): RecordStep<string> {
   return new StrzStep(options)
 }
 
-/** Options for `sized` */
-export type SizedOptions = {
-  /** The size in bytes */
-  readonly byteLength: ByteLengthRef
-}
-
-/** A run of bytes whose size the record gives */
-class SizedStep<Out> extends RegionStep<Out, Out | Uint8Array> {
+/** A run of bytes whose size the record gives, as bytes, a struct view, or another step */
+class SizedStep<Out, In> extends RegionStep<Out, In> {
   readonly ctor: StructClass<object> | undefined
   readonly #Maker: ViewMaker<Out> | undefined
-  constructor(ctor: StructClass<object> | undefined, options: SizedOptions) {
+  /** The step read from the bytes, if not a struct class: it may not need all of them */
+  readonly #inner: RecordStep<Out, In> | undefined
+  constructor(of: Readable | undefined, options: SizedOptions) {
     super(checkByteLengthRef(options?.byteLength))
-    this.ctor = ctor
-    this.#Maker = ctor === undefined ? undefined : viewMaker<Out>(ctor)
+    const isStruct = typeof of === "function" && of.prototype instanceof Struct
+    this.ctor = isStruct ? (of as StructClass<object>) : undefined
+    this.#Maker = isStruct ? viewMaker<Out>(of as StructClass<object>) : undefined
+    this.#inner = of === undefined || isStruct ? undefined : (toStep(of) as RecordStep<Out, In>)
   }
-  /** The step's size, as for a `StrzStep` */
-  get sizedBy(): ByteLengthRef {
-    return this.byteLengthRef
+  override measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
+    const n = super.measure(data, at, before, context)
+    const inner = this.#inner
+    if (n < 0 || inner === undefined) return n
+    // The inner step's size, for `read`: in the region, the input ends where the region does
+    const slot = context.count++
+    const atEnd = context.atEnd
+    context.atEnd = true
+    let m: number
+    try {
+      m = inner.measure(data.subarray(0, at + n), at, before, context)
+    } finally {
+      context.atEnd = atEnd
+    }
+    if (m < 0) throw new RecordError("length", `A step does not fit in its ${n} bytes`)
+    context.sizes[slot] = m
+    return n
   }
-  read(data: Uint8Array, at: number, length: number): Out {
+  read(
+    data: Uint8Array,
+    at: number,
+    length: number,
+    before: StepValues,
+    context: ReadContext,
+  ): Out {
+    const inner = this.#inner
+    if (inner !== undefined) {
+      const m = context.sizes[context.next++]!
+      return inner.read(data.subarray(0, at + length), at, m, before, context)
+    }
     const Maker = this.#Maker
     if (Maker === undefined) return data.subarray(at, at + length) as Out
     return viewIn(Maker, data, at, length)
   }
-  prepare(value: Out | Uint8Array): PreparedStep {
+  prepare(value: In, input?: StepValues): PreparedStep {
+    const ref = this.byteLengthRef
+    const inner = this.#inner
+    if (inner !== undefined) {
+      const prepared = inner.prepare(value, input)
+      const byteLength = typeof ref === "number" ? ref : prepared.byteLength
+      if (prepared.byteLength > byteLength) {
+        throw new RecordError(
+          "length",
+          `${prepared.byteLength} bytes, but the size is ${byteLength}`,
+        )
+      }
+      return {
+        byteLength,
+        fills: joinFills(fillsFor(ref, byteLength, "the size"), prepared.fills),
+        // The rest of a fixed size stays zero
+        write: (target, at, wanted) => prepared.write(target, at, wanted),
+      }
+    }
     const bytes =
       value instanceof Uint8Array
         ? value
@@ -445,25 +613,37 @@ class SizedStep<Out> extends RegionStep<Out, Out | Uint8Array> {
           : `A sized value must be a Uint8Array or a ${this.ctor.name}`,
       )
     }
-    const ref = this.byteLengthRef
     if (typeof ref === "number" && bytes.length !== ref) {
       throw new RecordError("length", `${bytes.length} bytes, but the size is ${ref}`)
     }
     return {
       byteLength: bytes.length,
+      fills: fillsFor(ref, bytes.length, "the size"),
       write: (target, at, wanted) => {
         target.set(bytes, at)
-        return wanted ? this.read(target, at, bytes.length) : undefined
+        return wanted
+          ? this.read(target, at, bytes.length, NO_VALUES, undefined as never)
+          : undefined
       },
     }
   }
+  override references(): readonly StepReference[] {
+    return [...super.references(), ...(this.#inner?.references() ?? [])]
+  }
+}
+
+/** Options for `sized` */
+export type SizedOptions = {
+  /** The size in bytes */
+  readonly byteLength: ByteLengthRef
 }
 
 /**
- * A run of bytes whose size the record gives: in a field of an earlier step, as a number, computed,
- * or `"rest"` (see `rest`). Reading gives a `Uint8Array`, or with a struct class, a view of that
- * class over the bytes. Writing takes the bytes (or a struct to copy), and with `[step, field]`,
- * sets that field to their length.
+ * A run of bytes whose size the record gives: in an earlier step, as a number, computed, or
+ * `"rest"` (see `rest`). Reading gives a `Uint8Array`; with a struct class, a view of that class
+ * over the bytes; or with another step (a record, say), that step read from the bytes, as if the
+ * input ended where they do (it need not use all of them). Writing takes the bytes (or a struct to
+ * copy, or the other step's value), and with `[step]` or `[step, field]`, sets that to their size.
  *
  * @example
  *   const Entry = defineRecord({
@@ -476,27 +656,371 @@ export function sized<Item extends object>(
   of: StructClass<Item>,
   options: SizedOptions,
 ): RecordStep<Item, Item | Uint8Array>
+export function sized<T extends Readable>(
+  of: T,
+  options: SizedOptions,
+): RecordStep<ReadValue<T>, WriteValue<T>>
 export function sized(
-  ofOrOptions: StructClass<object> | SizedOptions,
+  ofOrOptions: Readable | SizedOptions,
   options?: SizedOptions,
 ): RecordStep<unknown, unknown> {
-  return typeof ofOrOptions === "function"
-    ? new SizedStep(ofOrOptions, options as SizedOptions)
-    : new SizedStep(undefined, ofOrOptions)
+  return options === undefined
+    ? new SizedStep(undefined, ofOrOptions as SizedOptions)
+    : new SizedStep(ofOrOptions as Readable, options)
 }
 
 /**
  * The rest of the input, like Kaitai Struct's `size-eos`: for the end of a record whose input ends
- * where it does, such as a framed payload read with `decodeRecord`. A reader of a stream has it
- * only once the stream has ended. Reading gives a `Uint8Array`, or with a struct class, a view of
- * that class over the bytes.
+ * where it does, such as a framed payload read with `decodeRecord`, or a step in a `sized` one. A
+ * reader of a stream has it only once the stream has ended. Reading gives a `Uint8Array`; with a
+ * struct class, a view of that class over the bytes; or with another step, that step read from
+ * them.
  */
 export function rest(): RecordStep<Uint8Array>
 export function rest<Item extends object>(
   of: StructClass<Item>,
 ): RecordStep<Item, Item | Uint8Array>
-export function rest(of?: StructClass<object>): RecordStep<unknown, unknown> {
+export function rest<T extends Readable>(of: T): RecordStep<ReadValue<T>, WriteValue<T>>
+export function rest(of?: Readable): RecordStep<unknown, unknown> {
   return new SizedStep(of, { byteLength: "rest" })
+}
+
+/** Bytes that must be a given value, like Kaitai Struct's `contents` (a file's magic number) */
+class ContentsStep extends RecordStep<Uint8Array, Uint8Array | undefined> {
+  readonly bytes: Uint8Array
+  constructor(bytes: Uint8Array) {
+    super()
+    this.bytes = bytes
+  }
+  measure(data: Uint8Array, at: number): number {
+    const { bytes } = this
+    const available = Math.min(bytes.length, data.length - at)
+    for (let i = 0; i < available; i++) {
+      if (data[at + i] !== bytes[i]) {
+        throw new RecordError("contents", `Expected ${hex(bytes)}, but byte ${i} differs`)
+      }
+    }
+    return available === bytes.length ? bytes.length : -1
+  }
+  read(data: Uint8Array, at: number, length: number): Uint8Array {
+    return data.subarray(at, at + length)
+  }
+  /** Without a value, it writes its bytes */
+  prepare(value: Uint8Array | undefined): PreparedStep {
+    const { bytes } = this
+    if (
+      value !== undefined &&
+      !(value.length === bytes.length && value.every((byte, i) => byte === bytes[i]))
+    ) {
+      throw new RecordError("value", `Expected ${hex(bytes)}`)
+    }
+    return {
+      byteLength: bytes.length,
+      write: (target, at, wanted) => {
+        target.set(bytes, at)
+        return wanted ? this.read(target, at, bytes.length) : undefined
+      },
+    }
+  }
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(" ")
+}
+
+/**
+ * Bytes that must be `value`, like Kaitai Struct's `contents`: a string (in UTF-8), bytes, or both
+ * in a list. Reading bytes that differ throws a `RecordError` (`"contents"`). Writing may leave the
+ * value out.
+ */
+export function contents(
+  value: string | Uint8Array | readonly (number | string)[],
+): RecordStep<Uint8Array, Uint8Array | undefined> {
+  const parts = typeof value === "string" ? [value] : value instanceof Uint8Array ? [value] : value
+  const out: number[] = []
+  for (const part of parts) {
+    if (typeof part === "number") out.push(part)
+    else if (typeof part === "string") {
+      const bytes = new Uint8Array(utf8ByteLength(part))
+      encodeUtf8Into(part, bytes)
+      out.push(...bytes)
+    } else out.push(...part)
+  }
+  return new ContentsStep(Uint8Array.from(out))
+}
+
+/** What `oneOf` chooses between: a step for each value of what it switches on */
+export type RecordCases =
+  | ReadonlyMap<unknown, Readable>
+  | { readonly [key: string | number]: Readable }
+
+type CaseOf<Cases> = Cases extends ReadonlyMap<unknown, infer Case> ? Case : Cases[keyof Cases]
+
+/** Options for `oneOf` */
+export type OneOfOptions = {
+  /** The step when no case matches. Without one, the rest of the input, as bytes. */
+  readonly default?: Readable
+}
+
+/** A key of `oneOf`'s cases as it compares: a safe integer as a number, whatever its type */
+function caseKey(key: unknown): unknown {
+  if (
+    typeof key === "bigint" &&
+    key >= BigInt(Number.MIN_SAFE_INTEGER) &&
+    key <= BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    return Number(key)
+  }
+  return key
+}
+
+/** One of several steps, chosen by the value of an earlier step */
+class OneOfStep extends RecordStep<unknown, unknown> {
+  readonly #on: ValueRef
+  readonly #cases: ReadonlyMap<unknown, RecordStep<unknown, unknown>>
+  readonly #default: RecordStep<unknown, unknown>
+  constructor(on: string | ValueRef, cases: RecordCases, options: OneOfOptions = {}) {
+    super()
+    const ref = typeof on === "string" ? ([on] as const) : on
+    if (!(typeof ref === "function" || isStepRef(ref))) {
+      throw new TypeError(
+        "on must be a step name, [step, field], or a function of the earlier steps",
+      )
+    }
+    if (typeof cases !== "object" || cases === null) {
+      throw new TypeError("cases must be a Map or an object")
+    }
+    const found = new Map<unknown, RecordStep<unknown, unknown>>()
+    const entries: Iterable<readonly [unknown, Readable]> =
+      cases instanceof Map ? cases : Object.entries(cases)
+    for (const [key, of] of entries) {
+      // An object's keys are strings: one that spells an integer is that integer
+      const k =
+        cases instanceof Map || !/^-?(0|[1-9]\d*)$/.test(key as string)
+          ? key
+          : Number.isSafeInteger(Number(key))
+            ? Number(key)
+            : BigInt(key as string)
+      found.set(caseKey(k), toStep(of))
+    }
+    this.#on = ref
+    this.#cases = found
+    this.#default = options.default === undefined ? rest() : toStep(options.default)
+  }
+  #choose(values: StepValues): RecordStep<unknown, unknown> {
+    return this.#cases.get(caseKey(refValue(values, this.#on))) ?? this.#default
+  }
+  measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
+    return this.#choose(before).measure(data, at, before, context)
+  }
+  read(
+    data: Uint8Array,
+    at: number,
+    length: number,
+    before: StepValues,
+    context: ReadContext,
+  ): unknown {
+    return this.#choose(before).read(data, at, length, before, context)
+  }
+  prepare(value: unknown, input: StepValues = NO_VALUES): PreparedStep {
+    if (refValue(input, this.#on) === undefined) {
+      throw new TypeError(`Choosing the case needs ${refText(this.#on)}`)
+    }
+    return this.#choose(input).prepare(value, input)
+  }
+  override references(): readonly StepReference[] {
+    const result: StepReference[] = [{ ref: this.#on, fills: false }]
+    for (const step of [...this.#cases.values(), this.#default]) result.push(...step.references())
+    return result
+  }
+}
+
+/**
+ * One of several steps, chosen by the value of an earlier step, like Kaitai Struct's `switch-on` or
+ * a tagged union. `on` is the name of an earlier step (a scalar), `[step, field]`, or a function of
+ * the earlier steps' values. Its value is looked up in `cases`: a `Map`, or an object whose keys
+ * are the values (an integer value, number or bigint, matches its decimal key). With no match, the
+ * step is `options.default`, or else the rest of the input as bytes (so put it in a `sized` step,
+ * unless it ends the input).
+ *
+ * Writing chooses the case by the value given for `on`, which must be there.
+ *
+ * @example
+ *   const Chunk = defineRecord({
+ *     length: u32,
+ *     type: u32,
+ *     data: sized(oneOf("type", { 1: JsonChunk, 2: BinChunk }), { byteLength: ["length"] }),
+ *   })
+ */
+export function oneOf<
+  const Cases extends RecordCases,
+  Default extends Readable | undefined = undefined,
+>(
+  on: string | ValueRef,
+  cases: Cases,
+  options?: { readonly default?: Default },
+): RecordStep<
+  ReadValue<CaseOf<Cases>> | (Default extends Readable ? ReadValue<Default> : Uint8Array),
+  WriteValue<CaseOf<Cases>> | (Default extends Readable ? WriteValue<Default> : Uint8Array)
+> {
+  return new OneOfStep(on, cases, options as OneOfOptions) as never
+}
+
+/**
+ * How many times a step repeats: a number; `[step]` or `[step, field]`, an earlier step of the same
+ * record, written for you when the record is written; a function of the earlier steps' values; or
+ * `"eos"`, to the end of the input
+ */
+export type CountRef = number | StepRef | ((before: any) => number | bigint) | "eos"
+
+/** Options for `repeat` */
+export type RepeatOptions = {
+  readonly count: CountRef
+}
+
+/** The size of every value of `step`, if they all have the same */
+function fixedByteLength(step: RecordStep<unknown, unknown>): number | undefined {
+  if (step instanceof StructStep) return step.byteLength
+  if (step instanceof ScalarStep) return step.type.BYTE_LENGTH
+  if (step instanceof ContentsStep) return step.bytes.length
+  return undefined
+}
+
+/** A step again and again */
+class RepeatStep<Out, In> extends RecordStep<Out[], readonly In[]> {
+  readonly #item: RecordStep<Out, In>
+  readonly #count: CountRef
+  readonly #fixed: number | undefined
+  constructor(of: Readable, options: RepeatOptions) {
+    super()
+    const count = options?.count
+    if (!(
+      typeof count === "function" ||
+      count === "eos" ||
+      (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) ||
+      isStepRef(count)
+    )) {
+      throw new TypeError(
+        'count must be a non-negative integer, [step], [step, field], a function of the earlier steps, or "eos"',
+      )
+    }
+    this.#item = toStep(of) as RecordStep<Out, In>
+    this.#count = count
+    this.#fixed = fixedByteLength(this.#item)
+  }
+  #countFrom(before: StepValues): number {
+    return sizeFrom(this.#count as Exclude<CountRef, "eos">, before, "count")
+  }
+  measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
+    const eos = this.#count === "eos"
+    if (eos && !context.atEnd) return -1
+    const count = eos ? -1 : this.#countFrom(before)
+    const fixed = this.#fixed
+    if (fixed !== undefined) {
+      if (!eos) {
+        const n = count * fixed
+        return at + n <= data.length ? n : -1
+      }
+      const n = data.length - at
+      if (n > 0 && (fixed === 0 || n % fixed !== 0)) {
+        throw new RecordError("length", `${n} bytes are not a whole number of ${fixed}-byte items`)
+      }
+      return n
+    }
+    const item = this.#item
+    const sizes = context.sizes
+    let position = at
+    for (let i = 0; eos ? position < data.length : i < count; i++) {
+      const slot = context.count++
+      const m = item.measure(data, position, before, context)
+      if (m < 0) return -1
+      if (m === 0 && eos) {
+        throw new RecordError("length", "An item of no bytes would repeat to the end forever")
+      }
+      sizes[slot] = m
+      position += m
+    }
+    return position - at
+  }
+  read(
+    data: Uint8Array,
+    at: number,
+    length: number,
+    before: StepValues,
+    context: ReadContext,
+  ): Out[] {
+    const item = this.#item
+    const fixed = this.#fixed
+    const eos = this.#count === "eos"
+    const items: Out[] = []
+    if (fixed !== undefined) {
+      const count = eos ? (fixed === 0 ? 0 : length / fixed) : this.#countFrom(before)
+      for (let i = 0; i < count; i++) {
+        items.push(item.read(data, at + i * fixed, fixed, before, context))
+      }
+      return items
+    }
+    const end = at + length
+    const count = eos ? Infinity : this.#countFrom(before)
+    let position = at
+    while (eos ? position < end : items.length < count) {
+      const m = context.sizes[context.next++]!
+      items.push(item.read(data, position, m, before, context))
+      position += m
+    }
+    return items
+  }
+  prepare(values: readonly In[], input?: StepValues): PreparedStep {
+    if (!Array.isArray(values)) throw new TypeError("A repeated value must be an array")
+    const count = this.#count
+    if (typeof count === "number" && values.length !== count) {
+      throw new RecordError("length", `${values.length} items, but the count is ${count}`)
+    }
+    const item = this.#item
+    let fills = fillsFor(count, values.length, "the number of items")
+    let byteLength = 0
+    const prepared = values.map((value: In, i) => {
+      let p: PreparedStep
+      try {
+        p = item.prepare(value, input)
+      } catch (error) {
+        if (error instanceof Error) error.message = `[${i}]: ${error.message}`
+        throw error
+      }
+      byteLength += p.byteLength
+      fills = joinFills(fills, p.fills)
+      return p
+    })
+    return {
+      byteLength,
+      fills,
+      write: (target, at, wanted) => {
+        const written: unknown[] = []
+        let position = at
+        for (const p of prepared) {
+          const value = p.write(target, position, wanted)
+          if (wanted) written.push(value)
+          position += p.byteLength
+        }
+        return wanted ? written : undefined
+      },
+    }
+  }
+  override references(): readonly StepReference[] {
+    return [...referencesFor(this.#count), ...this.#item.references()]
+  }
+}
+
+/**
+ * A step again and again, like Kaitai Struct's `repeat`: `count` times (a number, an earlier step,
+ * or computed), or with `count: "eos"`, to the end of the input. Reading gives an array; writing
+ * takes one, and with `[step]` or `[step, field]`, sets that to its length.
+ */
+export function repeat<T extends Readable>(
+  of: T,
+  options: RepeatOptions,
+): RecordStep<ReadValue<T>[], readonly WriteValue<T>[]> {
+  return new RepeatStep(of, options) as never
 }
 
 /** The steps of a record, by name, in order */
@@ -505,8 +1029,12 @@ export type RecordSteps = { readonly [name: string]: Readable }
 /** What reading a record with `Steps` gives: each step's value, by name */
 export type RecordValue<Steps> = { readonly [K in keyof Steps]: ReadValue<Steps[K]> }
 
-/** Steps that may be left out when writing: struct classes, written as zeros */
-type OptionalStep<T> = T extends RecordStep<any, any> | ScalarType<any> ? false : true
+/**
+ * Steps that may be left out when writing: struct classes and scalar types, written as zeros (or
+ * filled in, for a size), and steps that take `undefined`
+ */
+type OptionalStep<T> =
+  T extends RecordStep<any, infer In> ? (undefined extends In ? true : false) : true
 
 /** What writing a record with `Steps` takes: each step's value, by name */
 export type RecordInput<Steps> = {
@@ -519,71 +1047,96 @@ export type RecordInput<Steps> = {
   >
 }
 
+/** Options for `defineRecord` */
+export type DefineRecordOptions = {
+  /** The record's documentation */
+  readonly doc?: string
+  /** Each step's documentation, by name */
+  readonly stepDocs?: { readonly [name: string]: string }
+}
+
 /** A record type, from `defineRecord` */
 export class RecordType<Steps extends RecordSteps> extends RecordStep<
   RecordValue<Steps>,
   RecordInput<Steps>
 > {
   readonly steps: readonly (readonly [name: string, step: RecordStep<unknown, unknown>])[]
+  /** The record's documentation, and its steps' (in `fields`), from `defineRecord`'s options */
+  readonly docs: StructDocs | undefined
   readonly #names: readonly string[]
+  readonly #indexes: ReadonlyMap<string, number>
   readonly #template: Readonly<Record<string, undefined>>
   readonly #steps: readonly RecordStep<unknown, unknown>[]
   /**
    * For each step, whether later steps need its value while the record is measured: all of them
-   * before a step whose size is computed
+   * before a step that refers to a function of them
    */
   readonly #needed: readonly boolean[]
   readonly #anyNeeded: boolean
-  /** Steps whose size is a field of an earlier step: their index, and the field */
-  readonly #links: readonly {
-    readonly index: number
-    readonly step: string
-    readonly field: string
-  }[]
-  /** Steps whose size is computed: checked on writing */
-  readonly #computed: readonly number[]
+  /** Whether a step refers to a function of the earlier steps, which writing must check */
+  readonly #computed: boolean
 
-  constructor(steps: Steps) {
+  constructor(steps: Steps, options: DefineRecordOptions = {}) {
     super()
     const list: [string, RecordStep<unknown, unknown>][] = []
+    const indexes = new Map<string, number>()
     const needed: boolean[] = []
-    const links: { index: number; step: string; field: string }[] = []
-    const computed: number[] = []
+    let computed = false
     for (const name of Object.keys(steps)) {
       if (/^(0|[1-9]\d*)$/.test(name)) {
         throw new TypeError(`Step name ${name} looks like an index, which objects put first`)
       }
       const step = toStep(steps[name]!)
-      const ref = step instanceof StrzStep || step instanceof SizedStep ? step.sizedBy : undefined
-      if (typeof ref === "function") {
-        needed.fill(true)
-        computed.push(list.length)
-      } else if (Array.isArray(ref)) {
-        const [stepName, field] = ref as readonly [string, string]
-        const index = list.findIndex(([n]) => n === stepName)
-        const target = list[index]?.[1]
-        if (!(target instanceof StructStep)) {
-          throw new TypeError(
-            `${name}'s byteLength refers to ${stepName}, which is not an earlier struct step`,
-          )
+      for (const { ref, fills } of step.references()) {
+        if (typeof ref === "function") {
+          needed.fill(true)
+          computed = true
+          continue
         }
-        const descriptor = findDescriptor(target.ctor.prototype, field)
-        if (descriptor === undefined || typeof descriptor.set !== "function") {
-          throw new TypeError(`${stepName} has no field ${field} that can be set`)
+        const [stepName, field] = ref
+        const index = indexes.get(stepName)
+        if (index === undefined) {
+          throw new TypeError(`${name} refers to ${stepName}, which is not an earlier step`)
+        }
+        const target = list[index]![1]
+        if (fills) {
+          if (field === undefined) {
+            if (!(target instanceof ScalarStep)) {
+              throw new TypeError(`${name} refers to ${stepName}, which is not a scalar step`)
+            }
+          } else {
+            if (!(target instanceof StructStep)) {
+              throw new TypeError(
+                `${name} refers to ${stepName}.${field}, but ${stepName} is not a struct step`,
+              )
+            }
+            const descriptor = findDescriptor(target.ctor.prototype, field)
+            if (descriptor === undefined || typeof descriptor.set !== "function") {
+              throw new TypeError(`${stepName} has no field ${field} that can be set`)
+            }
+          }
         }
         needed[index] = true
-        links.push({ index: list.length, step: stepName, field })
       }
+      indexes.set(name, list.length)
       list.push([name, step])
       needed.push(false)
     }
     this.steps = list
+    const { doc, stepDocs } = options
+    this.docs =
+      doc === undefined && stepDocs === undefined
+        ? undefined
+        : Object.freeze({
+            ...(doc === undefined ? {} : { doc }),
+            fields: Object.freeze({ ...stepDocs }),
+          })
     this.#names = list.map(([name]) => name)
+    this.#indexes = indexes
     this.#template = Object.fromEntries(list.map(([name]) => [name, undefined]))
     this.#steps = list.map(([, step]) => step)
     this.#needed = needed
     this.#anyNeeded = needed.includes(true)
-    this.#links = links
     this.#computed = computed
   }
 
@@ -637,22 +1190,45 @@ export class RecordType<Steps extends RecordSteps> extends RecordStep<
     }
     const input = value as Record<string, unknown>
     const names = this.#names
-    const prepared = this.#steps.map((step, i) => {
+    const steps = this.#steps
+    const prepared = steps.map((step, i) => {
       try {
-        return step.prepare(input[names[i]!])
+        return step.prepare(input[names[i]!], input)
       } catch (error) {
         if (error instanceof Error) error.message = `${names[i]}: ${error.message}`
         throw error
       }
     })
-    for (const { index, step, field } of this.#links) {
-      const given = (input[step] as Record<string, unknown> | undefined)?.[field]
-      const actual = prepared[index]!.byteLength
-      if (given !== undefined && Number(given) !== actual) {
-        throw new RecordError(
-          "length",
-          `${step}.${field} is ${Number(given)}, but ${names[index]} is ${actual} bytes`,
-        )
+    // Fill in the values that later steps' sizes and counts come from
+    // Filled fields of struct steps, set once they are written, and computed values, checked then
+    let done: (StepFill & { readonly ref: StepRef })[] | undefined
+    let checks: StepFill[] | undefined
+    for (let i = 0; i < prepared.length; i++) {
+      const fills = prepared[i]!.fills
+      if (fills === undefined) continue
+      for (const fill of fills) {
+        const { ref, value: n } = fill
+        if (typeof ref === "function") {
+          ;(checks ??= []).push({ ...fill, what: `${names[i]}: ${fill.what}` })
+          continue
+        }
+        const given = refValue(input, ref)
+        const earlier = done?.find((d) => d.ref[0] === ref[0] && d.ref[1] === ref[1])?.value
+        if (
+          (given !== undefined && Number(given) !== n) ||
+          (earlier !== undefined && earlier !== n)
+        ) {
+          throw new RecordError(
+            "length",
+            `${ref.join(".")} is ${Number(given ?? earlier)}, but ${names[i]}: ${fill.what} is ${n}`,
+          )
+        }
+        ;(done ??= []).push(fill as StepFill & { readonly ref: StepRef })
+        if (ref.length === 1) {
+          const index = this.#indexes.get(ref[0])!
+          const scalar = steps[index] as ScalarStep<unknown>
+          prepared[index] = scalar.prepare(scalar.fromNumber(n))
+        }
       }
     }
     let byteLength = 0
@@ -661,7 +1237,7 @@ export class RecordType<Steps extends RecordSteps> extends RecordStep<
       byteLength,
       write: (target, at, wanted) => {
         // The values as written, only where a length field or a computed size needs them
-        const keep = wanted || this.#computed.length > 0
+        const keep = wanted || this.#computed
         const written: Record<string, unknown> = keep ? { ...this.#template } : {}
         const needed = this.#needed
         let position = at
@@ -670,17 +1246,20 @@ export class RecordType<Steps extends RecordSteps> extends RecordStep<
           if (keep || needed[i]) written[names[i]!] = value
           position += prepared[i]!.byteLength
         }
-        for (const { index, step, field } of this.#links) {
-          ;(written[step] as Record<string, unknown>)[field] = prepared[index]!.byteLength
+        if (done !== undefined) {
+          for (const { ref, value } of done) {
+            if (ref.length === 2) (written[ref[0]] as Record<string, unknown>)[ref[1]] = value
+          }
         }
-        for (const index of this.#computed) {
-          const step = this.#steps[index] as RegionStep<unknown, unknown>
-          const expected = step.byteLengthFrom(written)
-          if (expected !== prepared[index]!.byteLength) {
-            throw new RecordError(
-              "length",
-              `${names[index]} is ${prepared[index]!.byteLength} bytes, but its byteLength gives ${expected}`,
-            )
+        if (checks !== undefined) {
+          for (const { ref, value, what } of checks) {
+            const expected = sizeFrom(ref, written, what)
+            if (expected !== value) {
+              throw new RecordError(
+                "length",
+                `${what} is ${value}, but it is computed as ${expected}`,
+              )
+            }
           }
         }
         return keep ? written : undefined
@@ -707,8 +1286,10 @@ function findDescriptor(proto: object | null, key: string): PropertyDescriptor |
  * it takes to read. Writing takes an object of the same shape; struct steps may be left out or
  * given only some fields (the rest are zero).
  *
- * Steps whose size the record gives (`sized`, `rest`, and `strz` with a `byteLength`) take it from
- * a field of an earlier struct step, `[step, field]`, which writing fills in for you.
+ * Steps whose size the record gives (`sized`, `str`, and `strz` with a `byteLength`) or count
+ * (`repeat`) can take it from an earlier step, `[step]` (a scalar step) or `[step, field]` (a field
+ * of a struct step), which writing fills in for you. Writing may leave out struct and scalar steps
+ * (written as zeros, or filled in) and `contents`.
  *
  * @example
  *   class Header extends defineStruct({ version: u8(0), length: u16(1) }) {
@@ -723,10 +1304,15 @@ function findDescriptor(proto: object | null, key: string): PropertyDescriptor |
  *   const entry = decodeRecord(Entry, bytes)
  *
  * @param steps The steps, in order: struct classes with a static `BYTE_LENGTH`, scalar types such
- *   as `u32`, `strz()`, `sized(...)`, `rest()`, or other records
+ *   as `u32`, `strz()`, `str(...)`, `sized(...)`, `rest()`, `contents(...)`, `oneOf(...)`,
+ *   `repeat(...)`, or other records
+ * @param options The record's documentation, and its steps'
  */
-export function defineRecord<const Steps extends RecordSteps>(steps: Steps): RecordType<Steps> {
-  return new RecordType(steps)
+export function defineRecord<const Steps extends RecordSteps>(
+  steps: Steps,
+  options?: DefineRecordOptions,
+): RecordType<Steps> {
+  return new RecordType(steps, options)
 }
 
 const structSteps = new WeakMap<object, RecordStep<unknown, unknown>>()
