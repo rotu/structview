@@ -85,10 +85,10 @@ describe("fromKaitai with gltf_binary.ksy", () => {
   })
 
   test("infers the record types from the spec's literal types", () => {
-    expect(enums.chunk_type).toEqual({ json: 0x4e4f534a, bin: 0x004e4942 })
+    expect(enums.chunk_type).toEqual({ json: 0x4e4f534an, bin: 0x004e4942n })
     expectTypeOf(enums.chunk_type).toEqualTypeOf<{
-      readonly json: 1313821514
-      readonly bin: 5130562
+      readonly json: 1313821514n
+      readonly bin: 5130562n
     }>()
     expectTypeOf(parsed.header.version).toEqualTypeOf<number>()
     expectTypeOf(parsed.header.magic).toEqualTypeOf<Uint8Array>()
@@ -171,10 +171,10 @@ describe("fromKaitai", () => {
         kind: { 7: "small", "0xFFFF_FFFF_FFFF_FFF0": "huge", "18446744073709551615": "max" },
       },
     } as const)
-    expect(enums.kind).toEqual({ small: 7, huge: 0xffff_ffff_ffff_fff0n, max: 2n ** 64n - 1n })
-    expectTypeOf(enums.kind.small).toEqualTypeOf<7>()
+    expect(enums.kind).toEqual({ small: 7n, huge: 0xffff_ffff_ffff_fff0n, max: 2n ** 64n - 1n })
+    expectTypeOf(enums.kind.small).toEqualTypeOf<7n>()
     expectTypeOf(enums.kind.max).toEqualTypeOf<18446744073709551615n>()
-    expectTypeOf(enums.kind.huge).toEqualTypeOf<number | bigint>()
+    expectTypeOf(enums.kind.huge).toEqualTypeOf<bigint>()
 
     const bytes = new Uint8Array(10)
     const dv = new DataView(bytes.buffer)
@@ -183,13 +183,54 @@ describe("fromKaitai", () => {
     const r = decodeRecord(Record64, bytes)
     expect(r.kind).toBe(enums.kind.small)
     expect(r.body).toBe(0x0201)
-    expectTypeOf(r.kind).toEqualTypeOf<number | bigint>()
+    expectTypeOf(r.kind).toEqualTypeOf<bigint>()
 
     const huge = encodeRecord(Record64, { kind: enums.kind.huge, body: 0x01 })
     expect(new DataView(huge.buffer).getBigUint64(0, true)).toBe(0xffff_ffff_ffff_fff0n)
     expect(decodeRecord(Record64, huge)).toEqual({ kind: enums.kind.huge, body: 1 })
     const max = encodeRecord(Record64, { kind: enums.kind.max, body: new Uint8Array([1, 2]) })
     expect(decodeRecord(Record64, max).body).toEqual(new Uint8Array([1, 2]))
+  })
+
+  test("gives an enum as a bigint, whatever the size of its integer", () => {
+    const spec = {
+      meta: { id: "pair", endian: "le" },
+      seq: [
+        { id: "small", type: "u1", enum: "color" },
+        { id: "large", type: "u8", enum: "color" },
+      ],
+      enums: { color: { 1: "red", 2: { id: "green", doc: "Grass" } } },
+    } as const
+    const { root: Pair, enums } = fromKaitai(spec)
+    // A struct: its fields read and write bigints
+    const pair = new Pair({ buffer: new Uint8Array([2, 1, 0, 0, 0, 0, 0, 0, 0]).buffer })
+    expect([pair.small, pair.large]).toEqual([enums.color.green, enums.color.red])
+    expectTypeOf(pair.small).toEqualTypeOf<bigint>()
+    pair.small = enums.color.red
+    expect(pair.small).toBe(1n)
+
+    // A record: the same, and a switch-on over the small one
+    const { root: Tagged } = fromKaitai({
+      ...spec,
+      seq: [
+        ...spec.seq,
+        {
+          id: "body",
+          type: { "switch-on": "small", cases: { "color::red": "u1", "color::green": "u2" } },
+        },
+        { id: "more", type: "u1", enum: "color", repeat: "expr", "repeat-expr": 2 },
+      ],
+    } as const)
+    const bytes = encodeRecord(Tagged, {
+      small: enums.color.green,
+      large: enums.color.red,
+      body: 0x0102,
+      more: [enums.color.red, 9n],
+    })
+    expect(bytes).toEqual(new Uint8Array([2, 1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 9]))
+    const tagged = decodeRecord(Tagged, bytes)
+    expect(tagged).toEqual({ small: 2n, large: 1n, body: 0x0102, more: [1n, 9n] })
+    expectTypeOf(tagged.more).toEqualTypeOf<bigint[]>()
   })
 
   test("throws for what it does not support yet", () => {
