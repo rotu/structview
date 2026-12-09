@@ -31,8 +31,8 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
+import { contents } from "./codec.ts"
 import {
-  contents,
   defineRecord,
   oneOf,
   repeat,
