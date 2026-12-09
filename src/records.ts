@@ -11,36 +11,23 @@
  */
 
 import type { StructClass } from "./arrays.ts"
-import { Struct, structBytes, type StructDocs } from "./core.ts"
-import { bufferDataView, viewMaker, type ViewMaker } from "./internals.ts"
+import {
+  cstring,
+  isCodec,
+  isStructClass,
+  paddedUtf8,
+  rawBytes,
+  RecordError,
+  structCodec,
+  type StructCodec,
+  utf8,
+} from "./codec.ts"
+import type { StructDocs } from "./core.ts"
+import { bufferDataView } from "./internals.ts"
 import { Slab } from "./slab.ts"
-import type { ScalarType } from "./types.ts"
-import { decodeUtf8, encodeUtf8Into, utf8ByteLength } from "./utf8.ts"
+import type { Codec } from "./types.ts"
 
-/** Why reading or writing a record failed */
-export type RecordErrorReason =
-  /** The input ended partway through a record */
-  | "truncated"
-  /** A record is longer than the reader's `maxRecordLength` */
-  | "too-long"
-  /** A length is not a non-negative integer, or does not match the data */
-  | "length"
-  /** A value cannot be written as the step says, such as a string containing a zero byte */
-  | "value"
-  /** `decodeRecord` was given more bytes than the record */
-  | "trailing"
-  /** Bytes that must be a given value (`contents`) are not */
-  | "contents"
-
-/** An error reading or writing a record */
-export class RecordError extends Error {
-  readonly reason: RecordErrorReason
-  constructor(reason: RecordErrorReason, message: string) {
-    super(message)
-    this.name = "RecordError"
-    this.reason = reason
-  }
-}
+export { RecordError, type RecordErrorReason } from "./codec.ts"
 
 /**
  * What one attempt to read a record knows about the input. Kept between attempts at the same place:
@@ -208,17 +195,20 @@ export abstract class RecordStep<Out, In = Out> {
   }
 }
 
-/** What a reader can read and a writer write: a step, a fixed-size struct class, or a scalar type */
-export type Readable = RecordStep<any, any> | StructClass<object> | ScalarType<any>
+/**
+ * What a reader can read and a writer write: a step, a codec (such as a scalar type, or `cstring`),
+ * or a struct class with a static `BYTE_LENGTH`
+ */
+export type Readable = RecordStep<any, any> | Codec<any, any> | StructClass<object>
 
 /** What reading `T` gives */
 export type ReadValue<T> =
   T extends RecordStep<infer Out, any>
     ? Out
-    : T extends ScalarType<infer V>
-      ? V
-      : T extends StructClass<infer Item>
-        ? Item
+    : T extends StructClass<infer Item>
+      ? Item
+      : T extends Codec<infer Out, any>
+        ? Out
         : never
 
 /**
@@ -228,10 +218,10 @@ export type ReadValue<T> =
 export type WriteValue<T> =
   T extends RecordStep<any, infer In>
     ? In
-    : T extends ScalarType<infer V>
-      ? V
-      : T extends StructClass<infer Item>
-        ? Partial<Item> | Item
+    : T extends StructClass<infer Item>
+      ? Partial<Item> | Item
+      : T extends Codec<any, infer In>
+        ? In
         : never
 
 // -----------------------------------------------------------------------------------------------
@@ -251,99 +241,183 @@ function dataViewOf(buffer: ArrayBufferLike): DataView {
   return lastDataView!
 }
 
-/** A view of struct class `Maker` over `length` bytes at `at` in `data`, without its constructor */
-function viewIn<T>(Maker: ViewMaker<T>, data: Uint8Array, at: number, length: number): T {
-  return new Maker(dataViewOf(data.buffer), data.byteOffset + at, length)
+/** `dataViewOf(bytes.buffer)`, remembering the last array: reading its `buffer` takes a while */
+let lastBytes: Uint8Array | undefined
+let lastBytesDataView: DataView | undefined
+function dataViewOfBytes(bytes: Uint8Array): DataView {
+  if (bytes !== lastBytes) {
+    lastBytesDataView = dataViewOf(bytes.buffer)
+    lastBytes = bytes
+  }
+  return lastBytesDataView!
 }
 
-/** A struct class of fixed size, read as a view of a copy of its bytes */
-class StructStep<Item extends object> extends RecordStep<Item, Partial<Item> | Item> {
-  readonly ctor: StructClass<Item>
-  readonly byteLength: number
-  readonly #Maker: ViewMaker<Item>
-  constructor(ctor: StructClass<Item>) {
+/**
+ * A codec as a step: a fixed one, or a self-delimiting one, whose size its `measure` finds. A
+ * bounded codec takes the size the record gives it, in `sized` or `rest`.
+ */
+abstract class CodecStep<Out, In> extends RecordStep<Out, In | undefined> {
+  readonly codec: Codec<Out, In>
+  /** The size of every value, for a fixed codec */
+  readonly byteLength: number | undefined
+  protected readonly decode: Codec<Out, In>["decode"]
+  /** For a fixed codec of numbers or bigints, which: what a size or count can be written as */
+  readonly numberType: "number" | "bigint" | undefined
+  constructor(codec: Codec<Out, In>) {
     super()
-    const byteLength = Reflect.get(ctor, "BYTE_LENGTH") as unknown
-    if (!(typeof byteLength === "number" && Number.isSafeInteger(byteLength) && byteLength >= 0)) {
-      throw new TypeError(
-        `A struct class in a record needs a static BYTE_LENGTH; ${ctor.name || "this one"} has none`,
-      )
+    const n = codec.BYTE_LENGTH
+    if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) {
+      throw new RangeError("BYTE_LENGTH must be a non-negative integer")
     }
-    this.ctor = ctor
-    this.byteLength = byteLength
-    this.#Maker = viewMaker<Item>(ctor)
+    this.codec = codec
+    this.byteLength = n
+    this.decode = codec.decode
+    let numberType: "number" | "bigint" | undefined
+    if (n !== undefined && !isStructCodec(codec)) {
+      const zero = typeof codec.decode(new DataView(new ArrayBuffer(n)), 0, n)
+      numberType = zero === "number" || zero === "bigint" ? zero : undefined
+    }
+    this.numberType = numberType
+  }
+  /** `n` as a value of the codec, for a size or count to be written as */
+  fromNumber(n: number): In {
+    return (this.numberType === "bigint" ? BigInt(n) : n) as In
+  }
+  /** Without a value, a fixed codec writes its `default`, or else zeros */
+  prepare(value: In | undefined): PreparedStep {
+    const codec = this.codec
+    const given = value === undefined ? codec.default : value
+    const fixed = this.byteLength
+    if (given === undefined) {
+      if (fixed === undefined) throw new TypeError("A value is needed")
+      return {
+        byteLength: fixed,
+        write: (target, at, wanted) =>
+          wanted ? this.decode(dataViewOfBytes(target), target.byteOffset + at, fixed) : undefined,
+      }
+    }
+    const encode = codec.encode
+    if (encode === undefined) throw new TypeError("This codec cannot write")
+    let n = fixed
+    if (n === undefined) {
+      if (codec.byteLengthOf === undefined) throw new TypeError("This codec cannot size a value")
+      n = codec.byteLengthOf(given)
+    }
+    const byteLength = n
+    return {
+      byteLength,
+      write: (target, at, wanted) => {
+        const dataView = dataViewOfBytes(target)
+        encode(dataView, target.byteOffset + at, given, byteLength)
+        return wanted ? this.decode(dataView, target.byteOffset + at, byteLength) : undefined
+      },
+    }
+  }
+}
+
+/**
+ * A fixed codec as a step. Its own class, apart from `DelimitedStep`, so that each `read` calls
+ * fewer kinds of `decode`, which V8 inlines.
+ */
+class FixedStep<Out, In> extends CodecStep<Out, In> {
+  readonly #measure: Codec<Out, In>["measure"]
+  constructor(codec: Codec<Out, In>) {
+    super(codec)
+    this.#measure = codec.measure
   }
   measure(data: Uint8Array, at: number): number {
-    return at + this.byteLength <= data.length ? this.byteLength : -1
-  }
-  read(data: Uint8Array, at: number): Item {
-    return viewIn(this.#Maker, data, at, this.byteLength)
-  }
-  prepare(value: Partial<Item> | Item | undefined): PreparedStep {
-    const { byteLength } = this
-    if (value instanceof this.ctor) {
-      const bytes = structBytes(value as unknown as Struct)
-      if (bytes.length !== byteLength) {
-        throw new RecordError("length", `Struct of ${bytes.length} bytes, not ${byteLength}`)
-      }
-      return {
-        byteLength,
-        write: (target, at, wanted) => {
-          target.set(bytes, at)
-          return wanted ? this.read(target, at) : undefined
-        },
-      }
+    const n = this.byteLength!
+    const measure = this.#measure
+    // Its measure only checks its bytes
+    if (measure !== undefined) {
+      const base = data.byteOffset
+      return measure(dataViewOfBytes(data), base + at, base + data.length, base + at)
     }
-    if (value !== undefined && (typeof value !== "object" || value === null)) {
-      throw new TypeError(`Expected an object of field values for ${this.ctor.name}`)
+    return at + n <= data.length ? n : -1
+  }
+  read(data: Uint8Array, at: number, length: number): Out {
+    return this.decode(dataViewOfBytes(data), data.byteOffset + at, length)
+  }
+}
+
+/**
+ * A struct class as a step. Writing an object of field values assigns them over one view, which it
+ * then gives as the value (rather than encoding, then reading another view).
+ */
+class StructStep<Item extends object> extends FixedStep<Item, Item | Partial<Item> | Uint8Array> {
+  override prepare(value: Item | Partial<Item> | Uint8Array | undefined): PreparedStep {
+    const ctor = (this.codec as StructCodec<Item>).ctor
+    if (value === undefined || value instanceof Uint8Array || value instanceof ctor) {
+      return super.prepare(value)
     }
+    if (typeof value !== "object" || value === null) {
+      throw new TypeError(`Expected a ${ctor.name}, bytes, or an object of field values`)
+    }
+    const byteLength = this.byteLength!
+    const fields = value as Record<string, unknown>
     return {
       byteLength,
       write: (target, at) => {
-        const view = this.read(target, at)
-        if (value !== undefined) {
-          const fields = value as Record<string, unknown>
-          for (const key in fields) (view as Record<string, unknown>)[key] = fields[key]
-        }
+        const view = this.decode(dataViewOfBytes(target), target.byteOffset + at, byteLength)
+        for (const key in fields) (view as Record<string, unknown>)[key] = fields[key]
         return view
       },
     }
   }
 }
 
-/** A scalar type such as `u32`: read as its value */
-class ScalarStep<T> extends RecordStep<T, T | undefined> {
-  readonly type: ScalarType<T>
-  /** Whether the type's values are bigints, rather than numbers */
-  readonly #bigint: boolean
-  constructor(type: ScalarType<T>) {
-    super()
-    this.type = type
-    this.#bigint =
-      typeof type.decode(new DataView(new ArrayBuffer(type.BYTE_LENGTH)), 0) === "bigint"
+/**
+ * A self-delimiting codec as a step. The reader keeps what its scans have found, so that a retry
+ * once more bytes arrive does not scan the same bytes again.
+ */
+class DelimitedStep<Out, In> extends CodecStep<Out, In> {
+  readonly #measure: NonNullable<Codec<Out, In>["measure"]>
+  constructor(codec: Codec<Out, In>) {
+    super(codec)
+    this.#measure = codec.measure!
   }
-  /** `n` as a value of the type */
-  fromNumber(n: number): T {
-    return (this.#bigint ? BigInt(n) : n) as T
+  measure(data: Uint8Array, at: number, _before: StepValues, context: ReadContext): number {
+    if (context.found.size > 0) {
+      const known = context.found.get(at)
+      if (known !== undefined) return known
+    }
+    const searched = context.searched.size > 0 ? Math.max(at, context.searched.get(at) ?? at) : at
+    const base = data.byteOffset
+    const m = this.#measure(dataViewOfBytes(data), base + at, base + data.length, base + searched)
+    if (m < 0) {
+      context.searched.set(at, data.length)
+      return -1
+    }
+    if (context.searched.size > 0) context.searched.delete(at)
+    context.finished.push(at, m)
+    return m
   }
-  measure(data: Uint8Array, at: number): number {
-    const n = this.type.BYTE_LENGTH
-    return at + n <= data.length ? n : -1
+  read(data: Uint8Array, at: number, length: number): Out {
+    return this.decode(dataViewOfBytes(data), data.byteOffset + at, length)
   }
-  read(data: Uint8Array, at: number): T {
-    return this.type.decode(dataViewOf(data.buffer), data.byteOffset + at)
-  }
-  /** Without a value, it is written as zeros */
-  prepare(value: T | undefined): PreparedStep {
+  // Its own, so that each `write` calls fewer kinds of `encode`
+  override prepare(value: In | undefined): PreparedStep {
+    const codec = this.codec
+    const given = value === undefined ? codec.default : value
+    if (given === undefined) throw new TypeError("A value is needed")
+    const { encode, byteLengthOf } = codec
+    if (encode === undefined || byteLengthOf === undefined) {
+      throw new TypeError("This codec cannot write")
+    }
+    const byteLength = byteLengthOf(given)
     return {
-      byteLength: this.type.BYTE_LENGTH,
-      write: (target, at) => {
-        if (value === undefined) return this.read(target, at)
-        this.type.encode(dataViewOf(target.buffer), target.byteOffset + at, value)
-        return value
+      byteLength,
+      write: (target, at, wanted) => {
+        const dataView = dataViewOfBytes(target)
+        encode(dataView, target.byteOffset + at, given, byteLength)
+        return wanted ? this.decode(dataView, target.byteOffset + at, byteLength) : undefined
       },
     }
   }
+}
+
+function isStructCodec(codec: Codec<any, any>): boolean {
+  return typeof (codec as { ctor?: unknown }).ctor === "function"
 }
 
 /**
@@ -368,189 +442,52 @@ function checkByteLengthRef(ref: unknown): ByteLengthRef {
   return ref as ByteLengthRef
 }
 
-/**
- * A step whose size the record gives, rather than its value: in a field of an earlier step, as a
- * number, computed, or to the end of the input
- */
-abstract class RegionStep<Out, In> extends RecordStep<Out, In> {
-  readonly byteLengthRef: ByteLengthRef
-  constructor(byteLengthRef: ByteLengthRef) {
-    super()
-    this.byteLengthRef = byteLengthRef
-  }
-  /** The size, from the earlier steps' values; not for `"rest"` */
-  byteLengthFrom(before: StepValues): number {
-    return sizeFrom(this.byteLengthRef as Exclude<ByteLengthRef, "rest">, before, "byteLength")
-  }
-  override references(): readonly StepReference[] {
-    return referencesFor(this.byteLengthRef)
-  }
-  measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
-    if (this.byteLengthRef === "rest") return context.atEnd ? data.length - at : -1
-    const n = this.byteLengthFrom(before)
-    return at + n <= data.length ? n : -1
-  }
-}
-
-/** Options for `strz` */
-export type StrzOptions = {
-  /**
-   * The size in bytes, for a string in a field of a given size (like C's `char name[16]`), which
-   * ends at the first zero byte in it or else at the end of the field. Without it, the string ends
-   * at the first zero byte, whose size is then known only by finding it.
-   */
-  readonly byteLength?: ByteLengthRef
-}
-
-/** A string ending with a zero byte, in UTF-8 */
-class StrzStep extends RegionStep<string, string> {
-  /** Whether the string has no size of its own, and ends at the first zero byte */
-  readonly #scans: boolean
-  constructor(options: StrzOptions = {}) {
-    const ref = options.byteLength
-    super(ref === undefined ? 0 : checkByteLengthRef(ref))
-    this.#scans = ref === undefined
-  }
-  override references(): readonly StepReference[] {
-    return this.#scans ? [] : super.references()
-  }
-  override measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
-    if (!this.#scans) return super.measure(data, at, before, context)
-    if (context.found.size > 0) {
-      const known = context.found.get(at)
-      if (known !== undefined) return known
-    }
-    const from = context.searched.size > 0 ? Math.max(at, context.searched.get(at) ?? at) : at
-    const zero = data.indexOf(0, from)
-    if (zero < 0) {
-      context.searched.set(at, data.length)
-      return -1
-    }
-    if (context.searched.size > 0) context.searched.delete(at)
-    const length = zero - at + 1
-    context.finished.push(at, length)
-    return length
-  }
-  read(data: Uint8Array, at: number, length: number): string {
-    let end = at + length
-    if (this.#scans) end -= 1
-    else {
-      const zero = data.indexOf(0, at)
-      if (zero >= 0 && zero < end) end = zero
-    }
-    return decodeShortUtf8(data, at, end)
-  }
-  prepare(value: string): PreparedStep {
-    if (typeof value !== "string") throw new TypeError("A strz value must be a string")
-    if (value.includes("\0")) {
-      throw new RecordError("value", "A strz value cannot contain a zero character")
-    }
-    const length = utf8ByteLength(value)
-    const ref = this.byteLengthRef
-    // A string of a given size is padded with zeros; it fills the whole field without one
-    const byteLength = !this.#scans && typeof ref === "number" ? ref : length + 1
-    if (length > byteLength) {
-      throw new RecordError("value", `A ${length}-byte string does not fit in ${byteLength} bytes`)
-    }
-    return {
-      byteLength,
-      fills: this.#scans ? undefined : fillsFor(ref, byteLength, "the string's size"),
-      write: (target, at) => {
-        encodeUtf8Into(value, target.subarray(at, at + length))
-        return value
-      },
-    }
-  }
-}
-
-/** A string in UTF-8 that fills its whole size */
-class StrStep extends RegionStep<string, string> {
-  constructor(options: StrOptions) {
-    super(checkByteLengthRef(options?.byteLength))
-  }
-  read(data: Uint8Array, at: number, length: number): string {
-    return decodeShortUtf8(data, at, at + length)
-  }
-  prepare(value: string): PreparedStep {
-    if (typeof value !== "string") throw new TypeError("A str value must be a string")
-    const byteLength = utf8ByteLength(value)
-    const ref = this.byteLengthRef
-    if (typeof ref === "number" && byteLength !== ref) {
-      throw new RecordError("length", `A ${byteLength}-byte string, but the size is ${ref}`)
-    }
-    return {
-      byteLength,
-      fills: fillsFor(ref, byteLength, "the string's size"),
-      write: (target, at) => {
-        encodeUtf8Into(value, target.subarray(at, at + byteLength))
-        return value
-      },
-    }
-  }
-}
-
-/** Options for `str` */
-export type StrOptions = {
+/** Options for `sized` */
+export type SizedOptions = {
   /** The size in bytes */
   readonly byteLength: ByteLengthRef
 }
 
 /**
- * A string in UTF-8 of a size the record gives, like Kaitai Struct's `str` with `size` or
- * `size-eos`: all of its bytes, zeros included. Writing a string of another size than a fixed
- * `byteLength` throws a `RecordError`; with `[step]` or `[step, field]`, it sets that to the size.
+ * A run of bytes whose size the record gives, rather than its value: in an earlier step, as a
+ * number, computed, or to the end of the input. What is in it is a bounded codec, given all of the
+ * bytes, or another step, read from them as if the input ended where they do.
  */
-export function str(options: StrOptions): RecordStep<string> {
-  return new StrStep(options)
-}
-
-/**
- * Decode UTF-8 from `data[start, end)`. A short string of ASCII is decoded here, which costs far
- * less than calling `TextDecoder`.
- */
-function decodeShortUtf8(data: Uint8Array, start: number, end: number): string {
-  if (end - start <= 16) {
-    let ascii = ""
-    for (let i = start; i < end; i++) {
-      const byte = data[i]!
-      if (byte >= 0x80) return decodeUtf8(data.subarray(start, end))
-      ascii += String.fromCharCode(byte)
-    }
-    return ascii
-  }
-  return decodeUtf8(data.subarray(start, end))
-}
-
-/**
- * A string in UTF-8, like C's `char *` or Kaitai Struct's `strz`. Without options, it ends with a
- * zero byte. With a `byteLength`, it is a field of that size, ending at its first zero byte or else
- * at the end of the field, and is padded with zeros when written. Reading gives the string without
- * the zero; writing a string that contains one throws a `RecordError`.
- *
- * With `byteLength: [step]` or `[step, field]`, writing sets that to the string's size, with a zero
- * byte after it.
- */
-export function strz(options?: StrzOptions): RecordStep<string> {
-  return new StrzStep(options)
-}
-
-/** A run of bytes whose size the record gives, as bytes, a struct view, or another step */
-class SizedStep<Out, In> extends RegionStep<Out, In> {
-  readonly ctor: StructClass<object> | undefined
-  readonly #Maker: ViewMaker<Out> | undefined
-  /** The step read from the bytes, if not a struct class: it may not need all of them */
+class SizedStep<Out, In> extends RecordStep<Out, In> {
+  readonly byteLengthRef: ByteLengthRef
+  /** A bounded codec, given the whole region */
+  readonly #codec: Codec<Out, In> | undefined
+  /** Or a step, which may not need all of it */
   readonly #inner: RecordStep<Out, In> | undefined
   constructor(of: Readable | undefined, options: SizedOptions) {
-    super(checkByteLengthRef(options?.byteLength))
-    const isStruct = typeof of === "function" && of.prototype instanceof Struct
-    this.ctor = isStruct ? (of as StructClass<object>) : undefined
-    this.#Maker = isStruct ? viewMaker<Out>(of as StructClass<object>) : undefined
-    this.#inner = of === undefined || isStruct ? undefined : (toStep(of) as RecordStep<Out, In>)
+    super()
+    this.byteLengthRef = checkByteLengthRef(options?.byteLength)
+    const codec =
+      of === undefined
+        ? rawBytes
+        : isStructClass(of)
+          ? structCodec(of)
+          : isCodec(of) && of.BYTE_LENGTH === undefined && of.measure === undefined
+            ? of
+            : undefined
+    this.#codec = codec as Codec<Out, In> | undefined
+    this.#inner = codec === undefined ? (toStep(of!) as RecordStep<Out, In>) : undefined
   }
-  override measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
-    const n = super.measure(data, at, before, context)
+  /** The size, from the earlier steps' values; not for `"rest"` */
+  byteLengthFrom(before: StepValues): number {
+    return sizeFrom(this.byteLengthRef as Exclude<ByteLengthRef, "rest">, before, "byteLength")
+  }
+  measure(data: Uint8Array, at: number, before: StepValues, context: ReadContext): number {
+    let n: number
+    if (this.byteLengthRef === "rest") {
+      if (!context.atEnd) return -1
+      n = data.length - at
+    } else {
+      n = this.byteLengthFrom(before)
+      if (at + n > data.length) return -1
+    }
     const inner = this.#inner
-    if (n < 0 || inner === undefined) return n
+    if (inner === undefined) return n
     // The inner step's size, for `read`: in the region, the input ends where the region does
     const slot = context.count++
     const atEnd = context.atEnd
@@ -577,9 +514,7 @@ class SizedStep<Out, In> extends RegionStep<Out, In> {
       const m = context.sizes[context.next++]!
       return inner.read(data.subarray(0, at + length), at, m, before, context)
     }
-    const Maker = this.#Maker
-    if (Maker === undefined) return data.subarray(at, at + length) as Out
-    return viewIn(Maker, data, at, length)
+    return this.#codec!.decode(dataViewOfBytes(data), data.byteOffset + at, length)
   }
   prepare(value: In, input?: StepValues): PreparedStep {
     const ref = this.byteLengthRef
@@ -600,50 +535,54 @@ class SizedStep<Out, In> extends RegionStep<Out, In> {
         write: (target, at, wanted) => prepared.write(target, at, wanted),
       }
     }
-    const bytes =
-      value instanceof Uint8Array
-        ? value
-        : this.ctor !== undefined && value instanceof this.ctor
-          ? structBytes(value as Struct)
-          : undefined
-    if (bytes === undefined) {
-      throw new TypeError(
-        this.ctor === undefined
-          ? "A sized value must be a Uint8Array"
-          : `A sized value must be a Uint8Array or a ${this.ctor.name}`,
-      )
+    const codec = this.#codec!
+    if ((codec as Codec<unknown, unknown>) === rawBytes)
+      return this.#prepareBytes(value as Uint8Array)
+    const { encode, byteLengthOf } = codec
+    if (encode === undefined || byteLengthOf === undefined) {
+      throw new TypeError("This codec cannot write")
     }
-    if (typeof ref === "number" && bytes.length !== ref) {
-      throw new RecordError("length", `${bytes.length} bytes, but the size is ${ref}`)
-    }
+    // The codec checks that the value fits a size of its own
+    const byteLength = typeof ref === "number" ? ref : byteLengthOf(value)
     return {
-      byteLength: bytes.length,
-      fills: fillsFor(ref, bytes.length, "the size"),
+      byteLength,
+      fills: fillsFor(ref, byteLength, "the size"),
       write: (target, at, wanted) => {
-        target.set(bytes, at)
+        encode(dataViewOfBytes(target), target.byteOffset + at, value, byteLength)
         return wanted
-          ? this.read(target, at, bytes.length, NO_VALUES, undefined as never)
+          ? codec.decode(dataViewOfBytes(target), target.byteOffset + at, byteLength)
           : undefined
       },
     }
   }
-  override references(): readonly StepReference[] {
-    return [...super.references(), ...(this.#inner?.references() ?? [])]
+  /** Bytes as they are, copied in directly: the usual case, so kept quick */
+  #prepareBytes(value: Uint8Array): PreparedStep {
+    const ref = this.byteLengthRef
+    const byteLength = rawBytes.byteLengthOf!(value)
+    if (typeof ref === "number" && byteLength !== ref) {
+      throw new RecordError("length", `${byteLength} bytes, but the size is ${ref}`)
+    }
+    return {
+      byteLength,
+      fills: fillsFor(ref, byteLength, "the size"),
+      write: (target, at, wanted) => {
+        target.set(value, at)
+        return wanted ? target.subarray(at, at + byteLength) : undefined
+      },
+    }
   }
-}
-
-/** Options for `sized` */
-export type SizedOptions = {
-  /** The size in bytes */
-  readonly byteLength: ByteLengthRef
+  override references(): readonly StepReference[] {
+    return [...referencesFor(this.byteLengthRef), ...(this.#inner?.references() ?? [])]
+  }
 }
 
 /**
  * A run of bytes whose size the record gives: in an earlier step, as a number, computed, or
  * `"rest"` (see `rest`). Reading gives a `Uint8Array`; with a struct class, a view of that class
- * over the bytes; or with another step (a record, say), that step read from the bytes, as if the
- * input ended where they do (it need not use all of them). Writing takes the bytes (or a struct to
- * copy, or the other step's value), and with `[step]` or `[step, field]`, sets that to their size.
+ * over the bytes; with a bounded codec (such as `utf8`), its value, from all of the bytes; or with
+ * another step (a record, say), that step read from the bytes, as if the input ended where they do
+ * (it need not use all of them). Writing takes the value, and with `[step]` or `[step, field]`,
+ * sets that to its size.
  *
  * @example
  *   const Entry = defineRecord({
@@ -655,7 +594,7 @@ export function sized(options: SizedOptions): RecordStep<Uint8Array>
 export function sized<Item extends object>(
   of: StructClass<Item>,
   options: SizedOptions,
-): RecordStep<Item, Item | Uint8Array>
+): RecordStep<Item, Item | Partial<Item> | Uint8Array>
 export function sized<T extends Readable>(
   of: T,
   options: SizedOptions,
@@ -672,81 +611,60 @@ export function sized(
 /**
  * The rest of the input, like Kaitai Struct's `size-eos`: for the end of a record whose input ends
  * where it does, such as a framed payload read with `decodeRecord`, or a step in a `sized` one. A
- * reader of a stream has it only once the stream has ended. Reading gives a `Uint8Array`; with a
- * struct class, a view of that class over the bytes; or with another step, that step read from
- * them.
+ * reader of a stream has it only once the stream has ended. Reading gives a `Uint8Array`, or what
+ * `sized` gives with `of`.
  */
 export function rest(): RecordStep<Uint8Array>
 export function rest<Item extends object>(
   of: StructClass<Item>,
-): RecordStep<Item, Item | Uint8Array>
+): RecordStep<Item, Item | Partial<Item> | Uint8Array>
 export function rest<T extends Readable>(of: T): RecordStep<ReadValue<T>, WriteValue<T>>
 export function rest(of?: Readable): RecordStep<unknown, unknown> {
   return new SizedStep(of, { byteLength: "rest" })
 }
 
-/** Bytes that must be a given value, like Kaitai Struct's `contents` (a file's magic number) */
-class ContentsStep extends RecordStep<Uint8Array, Uint8Array | undefined> {
-  readonly bytes: Uint8Array
-  constructor(bytes: Uint8Array) {
-    super()
-    this.bytes = bytes
-  }
-  measure(data: Uint8Array, at: number): number {
-    const { bytes } = this
-    const available = Math.min(bytes.length, data.length - at)
-    for (let i = 0; i < available; i++) {
-      if (data[at + i] !== bytes[i]) {
-        throw new RecordError("contents", `Expected ${hex(bytes)}, but byte ${i} differs`)
-      }
-    }
-    return available === bytes.length ? bytes.length : -1
-  }
-  read(data: Uint8Array, at: number, length: number): Uint8Array {
-    return data.subarray(at, at + length)
-  }
-  /** Without a value, it writes its bytes */
-  prepare(value: Uint8Array | undefined): PreparedStep {
-    const { bytes } = this
-    if (
-      value !== undefined &&
-      !(value.length === bytes.length && value.every((byte, i) => byte === bytes[i]))
-    ) {
-      throw new RecordError("value", `Expected ${hex(bytes)}`)
-    }
-    return {
-      byteLength: bytes.length,
-      write: (target, at, wanted) => {
-        target.set(bytes, at)
-        return wanted ? this.read(target, at, bytes.length) : undefined
-      },
-    }
-  }
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(" ")
+/** Options for `strz` */
+export type StrzOptions = {
+  /**
+   * The size in bytes, for a string in a field of a given size (like C's `char name[16]`), which
+   * ends at the first zero byte in it or else at the end of the field. Without it, the string ends
+   * at the first zero byte, whose size is then known only by finding it.
+   */
+  readonly byteLength?: ByteLengthRef
 }
 
 /**
- * Bytes that must be `value`, like Kaitai Struct's `contents`: a string (in UTF-8), bytes, or both
- * in a list. Reading bytes that differ throws a `RecordError` (`"contents"`). Writing may leave the
- * value out.
+ * A string in UTF-8, like C's `char *` or Kaitai Struct's `strz`. Without options, it ends with a
+ * zero byte (the `cstring` codec). With a `byteLength`, it is a field of that size, ending at its
+ * first zero byte or else at the end of the field, and is padded with zeros when written (the
+ * `paddedUtf8` codec, in `sized`). Reading gives the string without the zero; writing a string that
+ * contains one throws a `RecordError`.
+ *
+ * With `byteLength: [step]` or `[step, field]`, writing sets that to the string's size, with a zero
+ * byte after it.
  */
-export function contents(
-  value: string | Uint8Array | readonly (number | string)[],
-): RecordStep<Uint8Array, Uint8Array | undefined> {
-  const parts = typeof value === "string" ? [value] : value instanceof Uint8Array ? [value] : value
-  const out: number[] = []
-  for (const part of parts) {
-    if (typeof part === "number") out.push(part)
-    else if (typeof part === "string") {
-      const bytes = new Uint8Array(utf8ByteLength(part))
-      encodeUtf8Into(part, bytes)
-      out.push(...bytes)
-    } else out.push(...part)
-  }
-  return new ContentsStep(Uint8Array.from(out))
+export function strz(options: StrzOptions = {}): RecordStep<string> {
+  return (
+    options.byteLength === undefined
+      ? toStep(cstring)
+      : sized(paddedUtf8, { byteLength: options.byteLength })
+  ) as RecordStep<string>
+}
+
+/** Options for `str` */
+export type StrOptions = {
+  /** The size in bytes */
+  readonly byteLength: ByteLengthRef
+}
+
+/**
+ * A string in UTF-8 of a size the record gives, like Kaitai Struct's `str` with `size` or
+ * `size-eos`: all of its bytes, zeros included (the `utf8` codec, in `sized`). Writing a string of
+ * another size than a fixed `byteLength` throws a `RecordError`; with `[step]` or `[step, field]`,
+ * it sets that to the size.
+ */
+export function str(options: StrOptions): RecordStep<string> {
+  return sized(utf8, options) as RecordStep<string>
 }
 
 /** What `oneOf` chooses between: a step for each value of what it switches on */
@@ -880,10 +798,7 @@ export type RepeatOptions = {
 
 /** The size of every value of `step`, if they all have the same */
 function fixedByteLength(step: RecordStep<unknown, unknown>): number | undefined {
-  if (step instanceof StructStep) return step.byteLength
-  if (step instanceof ScalarStep) return step.type.BYTE_LENGTH
-  if (step instanceof ContentsStep) return step.bytes.length
-  return undefined
+  return step instanceof CodecStep ? step.byteLength : undefined
 }
 
 /** A step again and again */
@@ -1034,7 +949,13 @@ export type RecordValue<Steps> = { readonly [K in keyof Steps]: ReadValue<Steps[
  * filled in, for a size), and steps that take `undefined`
  */
 type OptionalStep<T> =
-  T extends RecordStep<any, infer In> ? (undefined extends In ? true : false) : true
+  T extends RecordStep<any, infer In>
+    ? undefined extends In
+      ? true
+      : false
+    : T extends { readonly BYTE_LENGTH: number } | StructClass<object>
+      ? true
+      : false
 
 /** What writing a record with `Steps` takes: each step's value, by name */
 export type RecordInput<Steps> = {
@@ -1101,16 +1022,20 @@ export class RecordType<Steps extends RecordSteps> extends RecordStep<
         const target = list[index]![1]
         if (fills) {
           if (field === undefined) {
-            if (!(target instanceof ScalarStep)) {
+            if (!(target instanceof CodecStep && target.numberType !== undefined)) {
               throw new TypeError(`${name} refers to ${stepName}, which is not a scalar step`)
             }
           } else {
-            if (!(target instanceof StructStep)) {
+            const ctor =
+              target instanceof CodecStep
+                ? (target.codec as { readonly ctor?: StructClass<object> }).ctor
+                : undefined
+            if (ctor === undefined) {
               throw new TypeError(
                 `${name} refers to ${stepName}.${field}, but ${stepName} is not a struct step`,
               )
             }
-            const descriptor = findDescriptor(target.ctor.prototype, field)
+            const descriptor = findDescriptor(ctor.prototype, field)
             if (descriptor === undefined || typeof descriptor.set !== "function") {
               throw new TypeError(`${stepName} has no field ${field} that can be set`)
             }
@@ -1226,7 +1151,7 @@ export class RecordType<Steps extends RecordSteps> extends RecordStep<
         ;(done ??= []).push(fill as StepFill & { readonly ref: StepRef })
         if (ref.length === 1) {
           const index = this.#indexes.get(ref[0])!
-          const scalar = steps[index] as ScalarStep<unknown>
+          const scalar = steps[index] as CodecStep<unknown, unknown>
           prepared[index] = scalar.prepare(scalar.fromNumber(n))
         }
       }
@@ -1315,33 +1240,35 @@ export function defineRecord<const Steps extends RecordSteps>(
   return new RecordType(steps, options)
 }
 
-const structSteps = new WeakMap<object, RecordStep<unknown, unknown>>()
+const codecSteps = new WeakMap<object, RecordStep<unknown, unknown>>()
 
 /** The step for something a reader can read */
 function toStep<T extends Readable>(type: T): RecordStep<ReadValue<T>, WriteValue<T>> {
   if (type instanceof RecordStep) return type as RecordStep<ReadValue<T>, WriteValue<T>>
-  if (
-    (typeof type === "function" || typeof type === "object") &&
-    type !== null &&
-    typeof (type as ScalarType<any>).decode === "function" &&
-    typeof (type as ScalarType<any>).encode === "function"
-  ) {
-    let step = structSteps.get(type)
-    if (step === undefined) {
-      step = new ScalarStep(type as ScalarType<any>)
-      structSteps.set(type, step)
-    }
-    return step as RecordStep<ReadValue<T>, WriteValue<T>>
+  const codec = isStructClass(type) ? structCodec(type) : isCodec(type) ? type : undefined
+  if (codec === undefined) {
+    throw new TypeError("Expected a record step, a codec, or a struct class")
   }
-  if (typeof type === "function" && type.prototype instanceof Struct) {
-    let step = structSteps.get(type)
-    if (step === undefined) {
-      step = new StructStep(type as StructClass<object>)
-      structSteps.set(type, step)
+  let step = codecSteps.get(codec)
+  if (step === undefined) {
+    if (isStructClass(type) && codec.BYTE_LENGTH === undefined) {
+      throw new TypeError(
+        `A struct class in a record needs a static BYTE_LENGTH; ${type.name || "this one"} has none`,
+      )
     }
-    return step as RecordStep<ReadValue<T>, WriteValue<T>>
+    const c = codec as Codec<unknown, unknown>
+    if (isStructCodec(c) && c.BYTE_LENGTH !== undefined)
+      step = new StructStep(c as StructCodec<object>)
+    else if (c.BYTE_LENGTH !== undefined) step = new FixedStep(c)
+    else if (typeof c.measure === "function") step = new DelimitedStep(c)
+    else {
+      throw new TypeError(
+        "A codec without BYTE_LENGTH or measure takes the size it is given: put it in sized() or rest()",
+      )
+    }
+    codecSteps.set(codec, step)
   }
-  throw new TypeError("Expected a record step, a struct class, or a scalar type")
+  return step as RecordStep<ReadValue<T>, WriteValue<T>>
 }
 
 // -----------------------------------------------------------------------------------------------
