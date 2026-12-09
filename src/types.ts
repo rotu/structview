@@ -53,6 +53,9 @@ export type StructConstructor<T extends object> = {
  * or `u32be`, is also a scalar type, so it can be the `of` of `defineArray`. To use a scalar type
  * of your own as a field too, pass it to `fromDataView`.
  *
+ * `decode` and `encode` are plain functions, not methods: they may be called without `this` (a
+ * field calls them directly), so they must not use it.
+ *
  * @template T The JavaScript type of a value
  */
 export interface ScalarType<T> {
@@ -62,10 +65,16 @@ export interface ScalarType<T> {
    * Read the value that starts at `byteOffset`. For a field or array item, `dataView` covers the
    * struct's whole buffer, and `byteOffset` is where the value is in it.
    */
-  decode(dataView: DataView, byteOffset: number): T
+  readonly decode: ScalarDecode<T>
   /** Write `value` starting at `byteOffset`, as `decode` reads it */
-  encode(dataView: DataView, byteOffset: number, value: T): void
+  readonly encode: ScalarEncode<T>
 }
+
+/** How a scalar type reads a value: see `ScalarType` */
+export type ScalarDecode<T> = (dataView: DataView, byteOffset: number) => T
+
+/** How a scalar type writes a value: see `ScalarType` */
+export type ScalarEncode<T> = (dataView: DataView, byteOffset: number, value: T) => void
 
 /**
  * A field factory for a fixed-size value that is also a scalar type: `f32(4)` is a field at byte 4,
