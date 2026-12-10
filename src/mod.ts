@@ -11,6 +11,22 @@ export * from "./codec.ts"
 export * from "./records.ts"
 export * from "./slip.ts"
 export * from "./switch.ts"
+export * from "./c.ts"
+export * from "./wgsl.ts"
+export {
+  alignedScalar,
+  type Aligned,
+  type AlignedClass,
+  type AlignedScalar,
+  type LayoutArray,
+  type LayoutArrayClass,
+  type LayoutFields,
+  type LayoutRules,
+  type LayoutStructClass,
+  type LayoutStructInstance,
+  type LayoutStructOptions,
+  type LayoutType,
+} from "./layout.ts"
 
 type BigendianNamespace = Readonly<{
   f16be: typeof f16be
