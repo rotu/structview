@@ -13,14 +13,17 @@ export * from "./slip.ts"
 export * from "./switch.ts"
 export * from "./c.ts"
 export * from "./wgsl.ts"
+export * from "./kaitai-layout.ts"
 export {
   alignedScalar,
   type Aligned,
   type AlignedClass,
+  type AlignedField,
   type AlignedScalar,
   type LayoutArray,
   type LayoutArrayClass,
   type LayoutFields,
+  type LayoutMeta,
   type LayoutRules,
   type LayoutStructClass,
   type LayoutStructInstance,

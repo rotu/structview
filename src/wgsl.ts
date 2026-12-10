@@ -65,6 +65,9 @@ export type WgslLayout = {
   readonly [K in `mat${Size}x${Size}${FloatSuffix}`]: WgslMatrix
 }
 
+/** WGSL's memory is little-endian, and has no text */
+const WGSL_META = { endian: "little", encoding: "UTF-8" } as const
+
 let cached: WgslLayout | undefined
 
 /**
@@ -99,7 +102,7 @@ export function wgslLayout(): WgslLayout {
     struct: <const Fields extends LayoutFields>(
       fields: Fields,
       options?: LayoutStructOptions<Fields>,
-    ): LayoutStructClass<Fields> => layoutStruct(fields, {}, options),
+    ): LayoutStructClass<Fields> => layoutStruct(fields, {}, WGSL_META, {}, options),
   }
   const sizes = [2, 3, 4] as const
   for (const suffix of ["i", "u", "f", "h"] as const) {

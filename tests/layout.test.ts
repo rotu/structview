@@ -79,6 +79,41 @@ describe("cLayout", () => {
     expectTypeOf(o.list).toEqualTypeOf<StructArray<Inner>>()
   })
 
+  test("a struct's endian decides how its fields, and nested structs', read", () => {
+    class Header extends struct({ kind: uint16_t, length: uint32_t }) {
+      total(): number {
+        return this.kind + this.length
+      }
+    }
+    class Packet extends struct({ head: Header, tail: uint16_t }, { endian: "big" }) {}
+    const p = Packet.alloc()
+    p.head.kind = 0x0102
+    p.tail = 0x0304
+    const bytes = new Uint8Array(structDataView(p).buffer)
+    expect(bytes.slice(0, 2)).toEqual(new Uint8Array([1, 2]))
+    expect(bytes.slice(8, 10)).toEqual(new Uint8Array([3, 4]))
+    expect(p.head).toBeInstanceOf(Header)
+    expect(p.head.total()).toBe(0x0102)
+    // Header itself stays little-endian, and so does a struct that pins it
+    class Little extends struct({ kind: uint16_t }, { endian: "little" }) {}
+    class Mixed extends struct({ little: Little }, { endian: "big" }) {}
+    const m = Mixed.alloc()
+    m.little.kind = 1
+    expect([...new Uint8Array(structDataView(m).buffer)]).toEqual([1, 0])
+    expect(() => struct({ a: uint8_t }, { endian: "middle" as never })).toThrow(TypeError)
+  })
+
+  test("the big-endian namespace's types are the little-endian ones, remade", () => {
+    const big = cLayout({ endian: "big" })
+    expect(big.uint32_t).not.toBe(uint32_t)
+    expect(big.uint32_t.name).toBe("uint32_t")
+    expect(big.uint8_t.BYTE_LENGTH).toBe(1)
+    class InBig extends big.struct({ x: uint32_t }) {}
+    const v = InBig.alloc()
+    v.x = 1
+    expect([...new Uint8Array(structDataView(v).buffer)]).toEqual([0, 0, 0, 1])
+  })
+
   test("packed puts no padding between fields; align raises the alignment", () => {
     class Packed extends struct({ a: uint8_t, b: uint32_t, c: uint16_t }, { packed: true }) {}
     expect(Packed.FIELD_OFFSETS).toEqual({ a: 0, b: 1, c: 5 })
