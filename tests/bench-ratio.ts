@@ -7,9 +7,9 @@ import type { BenchStorage } from "vitest"
 const nodeMajor = Number(process.versions.node.split(".")[0])
 
 /**
- * Below this Node.js major version, ratios are printed but not checked. In Node 22 (V8 12.4), code
- * shared by many struct classes reads a struct's symbol-keyed properties the slow way, which makes
- * struct code several times slower there; that is accepted rather than tracked.
+ * Below this Node.js major version, ratios are printed but not checked. In Node 22 (V8 12.4), which
+ * this package no longer supports, code shared by many struct classes reads a struct's symbol-keyed
+ * properties the slow way, which makes struct code several times slower there.
  */
 const firstCheckedNodeMajor = 24
 

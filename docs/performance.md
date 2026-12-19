@@ -86,7 +86,7 @@ Object literals with `get`/`set`, anything from `Object.create(null)`, and objec
 
 ### 11. Node 22 specifically
 
-In V8 12.4, symbol-keyed and private-field reads in code shared by more than four classes are generic, even with a constant key; string-keyed reads stay fast. A `Maker` shared by more than four classes also no longer has its objects optimized away, with string or symbol keys. Accepted until Node 22's end of life.
+In V8 12.4, symbol-keyed and private-field reads in code shared by more than four classes are generic, even with a constant key; string-keyed reads stay fast. A `Maker` shared by more than four classes also no longer has its objects optimized away, with string or symbol keys. The reason this package requires Node 24 or later.
 
 ### 12. Benchmarking pitfalls
 

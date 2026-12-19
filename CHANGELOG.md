@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: Require Node 24 or later. In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (see 0.17.0), and CI no longer tests it.
 - Add `biguintbe` and `bigintbe`: big-endian integer fields of any byte length, like `biguintle` and `bigintle`.
 - `biguintle` and `bigintle` (and the new big-endian ones) take their byte length as a number, as `string` and `bytes` do: `biguintle(2, 12)`. `{ byteLength: 12 }` still works.
 - `bigintle` checks its byte length, as `biguintle` did: it throws a `TypeError` unless it is a positive integer. Before, a byte length of 0 made a field that always read `0n`.

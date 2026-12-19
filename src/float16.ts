@@ -1,7 +1,7 @@
 /**
  * @file Internal: read and write 16-bit floats (IEEE 754 binary16) in a DataView. Uses
  *   `DataView.prototype.getFloat16` and `setFloat16` where they exist, and a pure-JS version where
- *   they don't (Node 22, for example).
+ *   they don't (older browsers, for example).
  */
 
 const hasNative = typeof (DataView.prototype as Partial<Float16Methods>).getFloat16 === "function"
