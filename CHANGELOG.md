@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add `biguintbe` and `bigintbe`: big-endian integer fields of any byte length, like `biguintle` and `bigintle`.
+- `biguintle` and `bigintle` (and the new big-endian ones) take their byte length as a number, as `string` and `bytes` do: `biguintle(2, 12)`. `{ byteLength: 12 }` still works.
+- `bigintle` checks its byte length, as `biguintle` did: it throws a `TypeError` unless it is a positive integer. Before, a byte length of 0 made a field that always read `0n`.
+- Deprecate the `typedArray` field: use an `array` field, such as `array(f32, 4, { length: count })`. It can start at any byte offset and be big-endian, and takes its length from a field itself rather than the field's name.
+- Rename `substruct`'s third parameter from `bytelength` to `byteLength`, as everywhere else. Only the name changes.
+
 ## 0.17.0 — 2026-12-08
 
 - Add variable-length `string` field: `byteLength` is now optional and defaults to the end of the struct.
