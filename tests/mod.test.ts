@@ -4,7 +4,9 @@ import {
   defineStruct,
   Struct,
   structDataView,
+  bigintbe,
   bigintle,
+  biguintbe,
   biguintle,
   bytes,
   f32,
@@ -200,6 +202,46 @@ test("bigints", () => {
   expect(s.unsigned).toBe(0xffffffffffffffffffffffben)
   expect(s.signed).toBe(-0x42n)
   expect(uint8ArrayToHex(buf)).toBe("d6ffbeffffffffffffffffffffff0e0f10111213")
+})
+
+test("bigints take byteLength positionally, like string and bytes", () => {
+  const buf = hexToUint8Array("d6ffffffffffffffffffffff0c0d0e0f10111213")
+  class S extends defineStruct({
+    unsigned: biguintle(2, 12),
+    signed: bigintle(2, 12),
+  }) {}
+  const s = new S(buf)
+  expect(s.unsigned).toBe(0xd0cffffffffffffffffffffn)
+  expect(s.signed).toBe(0xd0cffffffffffffffffffffn)
+})
+
+test("big-endian bigints", () => {
+  const buf = hexToUint8Array("00fffffe0102030000")
+  class S extends defineStruct({
+    unsigned: biguintbe(1, 3),
+    signed: bigintbe(1, { byteLength: 3 }),
+    odd: biguintbe(4, 5),
+  }) {}
+  const s = new S(buf)
+  expect(s.unsigned).toBe(0xfffffen)
+  expect(s.signed).toBe(-2n)
+  expect(s.odd).toBe(0x0102030000n)
+
+  s.signed = -0x123456n
+  expect(uint8ArrayToHex(buf)).toBe("00edcbaa0102030000")
+  expect(s.unsigned).toBe(0xedcbaan)
+  s.odd = 0xaabbccddeen
+  expect(uint8ArrayToHex(buf)).toBe("00edcbaaaabbccddee")
+})
+
+test("bigint fields check byteLength", () => {
+  for (const make of [biguintle, bigintle, biguintbe, bigintbe]) {
+    expect(() => make(0, 0)).toThrow(TypeError)
+    expect(() => make(0, 1.5)).toThrow(TypeError)
+    expect(() => make(0, { byteLength: -1 })).toThrow(TypeError)
+    // @ts-expect-error byteLength is required
+    expect(() => make(0)).toThrow(TypeError)
+  }
 })
 
 test("typedArray", () => {

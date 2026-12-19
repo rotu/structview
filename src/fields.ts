@@ -160,55 +160,98 @@ export const i64: ScalarField<bigint> = scalarField<bigint>(
   (dv, o, v) => dv.setBigInt64(o, v, true),
 )
 
-/** Field for a little-endian unsigned integer of arbitrary byte length */
+/**
+ * The byte length of an arbitrary-width integer field: a number, or `{ byteLength }` as 0.17 took
+ * it
+ */
+type BigIntByteLength = number | { readonly byteLength: number }
+
+/**
+ * Field for a little-endian unsigned integer of arbitrary byte length
+ *
+ * @param fieldOffset Where the integer starts in the struct
+ * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ */
 export function biguintle(
   fieldOffset: number,
-  { byteLength }: { byteLength: number },
+  byteLength: BigIntByteLength,
 ): StructPropertyDescriptor<bigint> {
-  if (!Number.isInteger(byteLength) || !(0 < byteLength)) {
-    throw new TypeError("byteLength must be a positive integer")
-  }
-  return accessors({
-    get() {
-      const dv = this[DATAVIEW]
-      const start = this[OFFSET] + fieldOffset
-      let result = 0n
-      for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(dv.getUint8(start + i)) << BigInt(8 * i)
-      }
-      return result
-    },
-    set(value) {
-      const dv = this[DATAVIEW]
-      const start = this[OFFSET] + fieldOffset
-      for (let i = 0; i < byteLength; ++i) {
-        dv.setUint8(start + i, Number((value >> BigInt(8 * i)) & 0xffn))
-      }
-    },
-  })
+  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), true, false)
 }
 
-/** Field for a little-endian signed integer of arbitrary byte length */
+/**
+ * Field for a little-endian signed (two's complement) integer of arbitrary byte length
+ *
+ * @param fieldOffset Where the integer starts in the struct
+ * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ */
 export function bigintle(
-  offset: number,
-  options: { byteLength: number },
+  fieldOffset: number,
+  byteLength: BigIntByteLength,
 ): StructPropertyDescriptor<bigint> {
-  const { byteLength } = options
+  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), true, true)
+}
+
+/**
+ * Field for a big-endian unsigned integer of arbitrary byte length
+ *
+ * @param fieldOffset Where the integer starts in the struct
+ * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ */
+export function biguintbe(
+  fieldOffset: number,
+  byteLength: BigIntByteLength,
+): StructPropertyDescriptor<bigint> {
+  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), false, false)
+}
+
+/**
+ * Field for a big-endian signed (two's complement) integer of arbitrary byte length
+ *
+ * @param fieldOffset Where the integer starts in the struct
+ * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ */
+export function bigintbe(
+  fieldOffset: number,
+  byteLength: BigIntByteLength,
+): StructPropertyDescriptor<bigint> {
+  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), false, true)
+}
+
+/** The byte length an arbitrary-width integer field was given, checked */
+function bigIntByteLength(arg: BigIntByteLength): number {
+  const byteLength = typeof arg === "object" && arg !== null ? arg.byteLength : arg
+  if (!(Number.isInteger(byteLength) && 0 < byteLength)) {
+    throw new TypeError("byteLength must be a positive integer")
+  }
+  return byteLength
+}
+
+/** The accessors of an arbitrary-width integer field, one byte at a time */
+function bigIntAccessors(
+  fieldOffset: number,
+  byteLength: number,
+  littleEndian: boolean,
+  signed: boolean,
+): StructPropertyDescriptor<bigint> {
+  const bits = byteLength * 8
+  // Where byte i of the value (least significant first) is, relative to the field
+  const at = littleEndian ? (i: number) => i : (i: number) => byteLength - 1 - i
   return accessors({
     get() {
       const dv = this[DATAVIEW]
-      const start = this[OFFSET] + offset
+      const start = this[OFFSET] + fieldOffset
       let result = 0n
       for (let i = 0; i < byteLength; ++i) {
-        result |= BigInt(dv.getUint8(start + i)) << BigInt(8 * i)
+        result |= BigInt(dv.getUint8(start + at(i))) << BigInt(8 * i)
       }
-      return BigInt.asIntN(byteLength * 8, result)
+      return signed ? BigInt.asIntN(bits, result) : result
     },
     set(value) {
       const dv = this[DATAVIEW]
-      const start = this[OFFSET] + offset
+      const start = this[OFFSET] + fieldOffset
       for (let i = 0; i < byteLength; ++i) {
-        dv.setUint8(start + i, Number((value >> BigInt(8 * i)) & 0xffn))
+        dv.setUint8(start + at(i), Number((value >> BigInt(8 * i)) & 0xffn))
       }
     },
   })
@@ -442,7 +485,7 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
  *
  * @param ctor Constructor for the inner struct
  * @param byteOffset Where the inner struct starts relative to the outer struct
- * @param bytelength The length in bytes of the inner struct. Defaults to the inner struct class's
+ * @param byteLength The length in bytes of the inner struct. Defaults to the inner struct class's
  *   static `BYTE_LENGTH` if it has one (read when the field is defined), else to the rest of the
  *   outer struct.
  * @returns Property descriptor for a struct
@@ -450,9 +493,9 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
 export function substruct<T extends object>(
   ctor: StructConstructor<T>,
   byteOffset?: number,
-  bytelength?: number,
+  byteLength?: number,
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
-  const fixedLength = bytelength ?? (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
+  const fixedLength = byteLength ?? (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
   return accessors({
     enumerable: true,
     get: substructGetter(viewMaker<T>(ctor), byteOffset ?? 0, fixedLength, DATAVIEW, OFFSET),
@@ -483,12 +526,13 @@ function substructGetter<T>(
 /**
  * Field for a typed array
  *
- * @remarks
- *
- *   I'm not totally happy with this. - TypedArray does not support endianness. - Changing the
- *   length property of the parent struct will not change the length of the returned value. `a=x.ar;
- *   x.arlength=2;` will not change a's length (though it will still be a live view of the
- *   underlying buffer).
+ * @deprecated Use an `array` field: `array(f32, 4, { length: 2 })` for `typedArray(4, { species:
+ *   Float32Array, length: 2 })`, and the field itself, such as `count` in `const count = u8(0)`,
+ *   rather than its name `"count"` for a length from another field. An `array` field can start at
+ *   any byte offset and be big-endian, where a TypedArray must be aligned and is always in the
+ *   platform's byte order. It gives a `ScalarArray` rather than a TypedArray: call `item(i)` and
+ *   `setItem(i, value)` rather than indexing, and `Float32Array.from(arr)` for a copy as a
+ *   TypedArray.
  * @param fieldOffset Where the array starts relative to the parent struct
  */
 export function typedArray<T>(
