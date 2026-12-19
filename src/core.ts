@@ -7,6 +7,7 @@ import {
   OFFSET as importedOFFSET,
   bufferDataView as importedBufferDataView,
   byteLengthOf as importedByteLengthOf,
+  checkInteger,
   type StructInternals,
 } from "./internals.ts"
 
@@ -153,30 +154,21 @@ export class Struct {
     if (typeof arg !== "object" || arg === null) {
       throw new TypeError("Expected argument to be an object")
     }
-    const { byteOffset, byteLength } = arg
-    let buffer: ArrayBufferLike
-    if (arg.buffer) {
-      buffer = arg.buffer
-    } else if (typeof byteLength === "number") {
-      buffer = new ArrayBuffer(byteLength + (byteOffset ?? 0))
-    } else {
+    const { byteLength } = arg
+    if (!arg.buffer && byteLength === undefined) {
       throw new TypeError("Must provide either {buffer} or {byteLength}")
     }
+    // The same checks as the DataView constructor
+    const offset = checkInteger(arg.byteOffset ?? 0, "byteOffset", 0)
+    if (byteLength !== undefined) checkInteger(byteLength, "byteLength", 0)
+    const buffer: ArrayBufferLike = arg.buffer || new ArrayBuffer(offset + (byteLength ?? 0))
     // Throws a TypeError if `buffer` is not an ArrayBuffer or SharedArrayBuffer
     const dataView = bufferDataView(buffer)
-    const offset = byteOffset ?? 0
-    // The same checks as the DataView constructor
-    if (!(Number.isSafeInteger(offset) && offset >= 0)) {
-      throw new RangeError("byteOffset must be a non-negative integer")
-    }
     const bufferLength = dataView.byteLength
     if (offset > bufferLength) {
       throw new RangeError("byteOffset is past the end of the buffer")
     }
     if (byteLength !== undefined) {
-      if (!(Number.isSafeInteger(byteLength) && byteLength >= 0)) {
-        throw new RangeError("byteLength must be a non-negative integer")
-      }
       if (offset + byteLength > bufferLength) {
         throw new RangeError("byteOffset + byteLength is past the end of the buffer")
       }

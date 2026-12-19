@@ -132,3 +132,23 @@ function byteLengthOfWith(
 function throwOutOfBounds(): never {
   throw new TypeError("The struct is out of bounds of its buffer")
 }
+
+/**
+ * Check a size or position given where a struct, field, or array is defined, and return it. Not a
+ * number (missing, for example) is a TypeError; a number that is not a safe integer of at least
+ * `min` is a RangeError. Not for the code that reads and writes structs, which this would slow
+ * down.
+ *
+ * @param name The argument or option, for the message, such as `"byteOffset"`
+ * @param min 0 for a position or a length that can be empty, 1 for a size that cannot
+ */
+export function checkInteger(value: unknown, name: string, min: 0 | 1): number {
+  const expected = `${name} must be a ${min === 0 ? "non-negative" : "positive"} integer`
+  if (typeof value !== "number") {
+    throw new TypeError(`${expected}, not ${value === null ? "null" : typeof value}`)
+  }
+  if (!(Number.isSafeInteger(value) && value >= min)) {
+    throw new RangeError(`${expected}, not ${value}`)
+  }
+  return value
+}

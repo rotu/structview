@@ -11,6 +11,7 @@ import {
   DATAVIEW as importedDATAVIEW,
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
+  checkInteger,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -228,9 +229,7 @@ export function defineArray(options: {
 }): unknown {
   const { length } = options
   const of = options.struct === undefined ? options.of : ofFromStruct(options)
-  if (length !== undefined && !(Number.isInteger(length) && length >= 0)) {
-    throw new RangeError("length must be a non-negative integer")
-  }
+  if (length !== undefined) checkInteger(length, "length", 0)
   const { isStruct, byteStride } = itemLayout(of, options.byteStride)
   const ArrayClass = isStruct
     ? structArrayClass(of as StructClass<object>, byteStride, length)
@@ -273,20 +272,13 @@ function itemLayout(
   if (!isStruct && !isScalarType(of)) {
     throw new TypeError("of must be a struct class or a scalar type, such as f32")
   }
-  const itemByteLength = Reflect.get(of as object, "BYTE_LENGTH") as unknown
-  if (
-    itemByteLength !== undefined &&
-    !(typeof itemByteLength === "number" && Number.isInteger(itemByteLength) && itemByteLength > 0)
-  ) {
-    throw new RangeError("of.BYTE_LENGTH must be a positive integer")
-  }
-  const byteStride = byteStrideOption ?? itemByteLength
-  if (byteStride === undefined) {
+  const byteLengthOfItem = Reflect.get(of as object, "BYTE_LENGTH") as unknown
+  const itemByteLength =
+    byteLengthOfItem === undefined ? undefined : checkInteger(byteLengthOfItem, "of.BYTE_LENGTH", 1)
+  if (byteStrideOption === undefined && itemByteLength === undefined) {
     throw new TypeError("byteStride is required, because of has no static BYTE_LENGTH")
   }
-  if (!(Number.isInteger(byteStride) && byteStride > 0)) {
-    throw new RangeError("byteStride must be a positive integer")
-  }
+  const byteStride = checkInteger(byteStrideOption ?? itemByteLength, "byteStride", 1)
   if (itemByteLength !== undefined && byteStride < itemByteLength) {
     throw new RangeError("byteStride must be at least of.BYTE_LENGTH, so that items do not overlap")
   }
@@ -354,22 +346,28 @@ function countedArrayClass(of: object, isStruct: boolean, byteStride: number): u
  * @param options `length` (a number of items) or `byteLength` (a size in bytes, a whole number of
  *   strides), each a number or a numeric field (see `fromStruct` for a computed one); with neither,
  *   the array runs to the end of the struct. `byteStride` defaults to `of.BYTE_LENGTH`.
- * @throws {RangeError} When the field is read, if the length is not a non-negative integer, the
- *   byte length is not a whole number of strides, or the array does not fit in the struct
+ * @throws {RangeError} If `byteOffset`, `byteStride`, or a fixed `length` or `byteLength` is not a
+ *   non-negative integer (a positive one for `byteStride`), or a fixed `byteLength` is not a whole
+ *   number of strides; {TypeError} if one of them is not a number. When the field is read, a
+ *   RangeError if the length from a field is not a non-negative integer, the byte length is not a
+ *   whole number of strides, or the array does not fit in the struct.
  */
 export function array<const Of extends ArrayItemType>(
   of: Of,
   byteOffset: number,
   options: ArrayFieldOptions = {},
 ): StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>> {
-  if (!(Number.isInteger(byteOffset) && byteOffset >= 0)) {
-    throw new RangeError("byteOffset must be a non-negative integer")
-  }
+  checkInteger(byteOffset, "byteOffset", 0)
   const { isStruct, byteStride, itemByteLength } = itemLayout(of, options.byteStride)
-  const ArrayClass = countedArrayClass(of, isStruct, byteStride)
-  const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
   const lengthOption = options.length ?? options.byteLength
   const inBytes = options.length === undefined && options.byteLength !== undefined
+  // A fixed length is checked now, rather than each time the field is read
+  if (typeof lengthOption === "number") {
+    checkInteger(lengthOption, inBytes ? "byteLength" : "length", 0)
+    if (inBytes && lengthOption % byteStride !== 0) throwNotWholeStrides(lengthOption, byteStride)
+  }
+  const ArrayClass = countedArrayClass(of, isStruct, byteStride)
+  const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
   return {
     enumerable: true,
     get: arrayFieldGetter(
@@ -569,11 +567,12 @@ function throwIndexError(index: number): never {
   throw new RangeError(`Index ${index} is out of range`)
 }
 
-/** Throw a RangeError unless `source.length` items fit in `length` items from `offset` */
+/**
+ * Throw unless `offset` is a non-negative integer (see `checkInteger`) and `source.length` items
+ * fit in `length` items from it
+ */
 function checkSetRange(sourceLength: number, offset: number, length: number): void {
-  if (!(Number.isInteger(offset) && offset >= 0)) {
-    throw new RangeError("Invalid offset")
-  }
+  checkInteger(offset, "offset", 0)
   if (offset + sourceLength > length) {
     throw new RangeError("Source is too large")
   }

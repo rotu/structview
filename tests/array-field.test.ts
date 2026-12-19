@@ -121,6 +121,13 @@ test("reading an array field throws if its length is invalid or does not fit", (
 
 test("defining an array field checks its options", () => {
   expect(() => array(u8, -1)).toThrow(RangeError)
+  expect(() => array(u8, "1" as never)).toThrow(TypeError)
+  // A fixed length or byteLength is checked now, not when the field is read
+  expect(() => array(u8, 0, { length: -1 })).toThrow(RangeError)
+  expect(() => array(u8, 0, { length: 1.5 })).toThrow(RangeError)
+  expect(() => array(u16, 0, { byteLength: 3 })).toThrow(/not a multiple of byteStride 2/)
+  expect(() => array(u8, 0, { byteStride: 0 })).toThrow(RangeError)
+  expect(() => array(u8, 0, { byteStride: "1" as never })).toThrow(TypeError)
   expect(() => array(Vec3, 0, { byteStride: 8 })).toThrow(/at least of.BYTE_LENGTH/)
   // @ts-expect-error -- not an item type
   expect(() => array({}, 0)).toThrow(TypeError)
