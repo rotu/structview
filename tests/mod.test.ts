@@ -1,5 +1,6 @@
 import {
   bigendian,
+  bool,
   defineArray,
   defineStruct,
   Struct,
@@ -124,6 +125,10 @@ test("constructor checks the range like the DataView constructor", () => {
   expect(() => new Struct({ buffer, byteOffset: 0.5 })).toThrow(RangeError)
   expect(() => new Struct({ buffer, byteOffset: 4, byteLength: 5 })).toThrow(RangeError)
   expect(() => new Struct({ buffer, byteLength: -1 })).toThrow(RangeError)
+  // Not a number at all is a TypeError, and is checked before a buffer is allocated
+  expect(() => new Struct({ buffer, byteOffset: "1" as never })).toThrow(TypeError)
+  expect(() => new Struct({ byteLength: 4, byteOffset: "1" as never })).toThrow(TypeError)
+  expect(() => new Struct({ byteLength: -1 })).toThrow(/byteLength must be a non-negative integer/)
   // @ts-expect-error not a buffer
   expect(() => new Struct({ buffer: "bytes" })).toThrow(TypeError)
   // Up to and including the end of the buffer is fine
@@ -190,8 +195,8 @@ test("substruct", () => {
 test("bigints", () => {
   const buf = hexToUint8Array("d6ffffffffffffffffffffff0c0d0e0f10111213")
   class S extends defineStruct({
-    unsigned: biguintle(2, { byteLength: 12 }),
-    signed: bigintle(2, { byteLength: 12 }),
+    unsigned: biguintle(2, 12),
+    signed: bigintle(2, 12),
   }) {}
 
   const s = new S(buf)
@@ -204,11 +209,11 @@ test("bigints", () => {
   expect(uint8ArrayToHex(buf)).toBe("d6ffbeffffffffffffffffffffff0e0f10111213")
 })
 
-test("bigints take byteLength positionally, like string and bytes", () => {
+test("little-endian bigints still take a deprecated { byteLength }", () => {
   const buf = hexToUint8Array("d6ffffffffffffffffffffff0c0d0e0f10111213")
   class S extends defineStruct({
-    unsigned: biguintle(2, 12),
-    signed: bigintle(2, 12),
+    unsigned: biguintle(2, { byteLength: 12 }),
+    signed: bigintle(2, { byteLength: 12 }),
   }) {}
   const s = new S(buf)
   expect(s.unsigned).toBe(0xd0cffffffffffffffffffffn)
@@ -219,7 +224,7 @@ test("big-endian bigints", () => {
   const buf = hexToUint8Array("00fffffe0102030000")
   class S extends defineStruct({
     unsigned: biguintbe(1, 3),
-    signed: bigintbe(1, { byteLength: 3 }),
+    signed: bigintbe(1, 3),
     odd: biguintbe(4, 5),
   }) {}
   const s = new S(buf)
@@ -234,14 +239,42 @@ test("big-endian bigints", () => {
   expect(uint8ArrayToHex(buf)).toBe("00edcbaaaabbccddee")
 })
 
-test("bigint fields check byteLength", () => {
+test("bigint fields check fieldOffset and byteLength", () => {
   for (const make of [biguintle, bigintle, biguintbe, bigintbe]) {
-    expect(() => make(0, 0)).toThrow(TypeError)
-    expect(() => make(0, 1.5)).toThrow(TypeError)
-    expect(() => make(0, { byteLength: -1 })).toThrow(TypeError)
+    expect(() => make(0, 0)).toThrow(RangeError)
+    expect(() => make(0, 1.5)).toThrow(RangeError)
+    expect(() => make(-1, 1)).toThrow(RangeError)
+    expect(() => make(0, "2" as never)).toThrow(TypeError)
     // @ts-expect-error byteLength is required
     expect(() => make(0)).toThrow(TypeError)
   }
+  expect(() => biguintle(0, { byteLength: -1 })).toThrow(RangeError)
+  expect(() => bigintle(0, { byteLength: 1.5 })).toThrow(RangeError)
+  // Only the little-endian fields, which 0.17 had, take { byteLength }
+  expect(() => biguintbe(0, { byteLength: 3 } as never)).toThrow(TypeError)
+})
+
+test("fields check their offset and length when defined", () => {
+  for (const make of [u8, f32, u16be, bool]) {
+    expect(() => make(-1)).toThrow(RangeError)
+    expect(() => make(1.5)).toThrow(RangeError)
+    expect(() => make("2" as never)).toThrow(TypeError)
+  }
+  for (const make of [string, bytes]) {
+    expect(() => make(-1, 4)).toThrow(RangeError)
+    expect(() => make(0, -1)).toThrow(RangeError)
+    expect(() => make(0, "4" as never)).toThrow(TypeError)
+    expect(() => make(0, 0)).not.toThrow()
+  }
+  const Point = defineStruct({ x: u8(0) })
+  expect(() => substruct(Point, -1)).toThrow(RangeError)
+  expect(() => substruct(Point, 0, 1.5)).toThrow(RangeError)
+  expect(() => substruct(Point, "1" as never)).toThrow(TypeError)
+  const u24 = fromDataView({ BYTE_LENGTH: 3, decode: () => 0, encode: () => {} })
+  expect(() => u24(-1)).toThrow(RangeError)
+  expect(() =>
+    fromDataView({ BYTE_LENGTH: "3" as never, decode: () => 0, encode: () => {} }),
+  ).toThrow(TypeError)
 })
 
 test("typedArray", () => {

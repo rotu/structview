@@ -12,6 +12,7 @@ import {
   DATAVIEW as importedDATAVIEW,
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
+  checkInteger,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -73,6 +74,7 @@ function scalarField<T>(
   // A method of an object literal, so that the function is named after the type (`u8.name`)
   const field = {
     [name](fieldOffset: number): StructPropertyDescriptor<T> {
+      checkInteger(fieldOffset, "fieldOffset", 0)
       return scalarAccessors(decode, encode, fieldOffset, DATAVIEW, OFFSET)
     },
   }[name]
@@ -161,79 +163,83 @@ export const i64: ScalarField<bigint> = scalarField<bigint>(
 )
 
 /**
- * The byte length of an arbitrary-width integer field: a number, or `{ byteLength }` as 0.17 took
- * it
- */
-type BigIntByteLength = number | { readonly byteLength: number }
-
-/**
  * Field for a little-endian unsigned integer of arbitrary byte length
  *
  * @param fieldOffset Where the integer starts in the struct
- * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ * @param byteLength Its size in bytes, a positive integer
  */
+export function biguintle(fieldOffset: number, byteLength: number): StructPropertyDescriptor<bigint>
+/** @deprecated Pass the byte length as a number: `biguintle(fieldOffset, byteLength)` */
 export function biguintle(
   fieldOffset: number,
-  byteLength: BigIntByteLength,
+  options: { readonly byteLength: number },
+): StructPropertyDescriptor<bigint>
+export function biguintle(
+  fieldOffset: number,
+  byteLength: number | { readonly byteLength: number },
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), true, false)
+  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, false)
 }
 
 /**
  * Field for a little-endian signed (two's complement) integer of arbitrary byte length
  *
  * @param fieldOffset Where the integer starts in the struct
- * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ * @param byteLength Its size in bytes, a positive integer
  */
+export function bigintle(fieldOffset: number, byteLength: number): StructPropertyDescriptor<bigint>
+/** @deprecated Pass the byte length as a number: `bigintle(fieldOffset, byteLength)` */
 export function bigintle(
   fieldOffset: number,
-  byteLength: BigIntByteLength,
+  options: { readonly byteLength: number },
+): StructPropertyDescriptor<bigint>
+export function bigintle(
+  fieldOffset: number,
+  byteLength: number | { readonly byteLength: number },
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), true, true)
+  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, true)
 }
 
 /**
  * Field for a big-endian unsigned integer of arbitrary byte length
  *
  * @param fieldOffset Where the integer starts in the struct
- * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ * @param byteLength Its size in bytes, a positive integer
  */
 export function biguintbe(
   fieldOffset: number,
-  byteLength: BigIntByteLength,
+  byteLength: number,
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), false, false)
+  return bigIntAccessors(fieldOffset, byteLength, false, false)
 }
 
 /**
  * Field for a big-endian signed (two's complement) integer of arbitrary byte length
  *
  * @param fieldOffset Where the integer starts in the struct
- * @param byteLength Its size in bytes, a positive integer. `{ byteLength }` also works.
+ * @param byteLength Its size in bytes, a positive integer
  */
 export function bigintbe(
   fieldOffset: number,
-  byteLength: BigIntByteLength,
+  byteLength: number,
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, bigIntByteLength(byteLength), false, true)
+  return bigIntAccessors(fieldOffset, byteLength, false, true)
 }
 
-/** The byte length an arbitrary-width integer field was given, checked */
-function bigIntByteLength(arg: BigIntByteLength): number {
-  const byteLength = typeof arg === "object" && arg !== null ? arg.byteLength : arg
-  if (!(Number.isInteger(byteLength) && 0 < byteLength)) {
-    throw new TypeError("byteLength must be a positive integer")
-  }
-  return byteLength
+/** The byte length given to `biguintle` or `bigintle`, which 0.17 took as `{ byteLength }` */
+function byteLengthOption(arg: number | { readonly byteLength: number }): unknown {
+  return typeof arg === "object" && arg !== null ? arg.byteLength : arg
 }
 
 /** The accessors of an arbitrary-width integer field, one byte at a time */
 function bigIntAccessors(
   fieldOffset: number,
-  byteLength: number,
+  byteLengthArg: unknown,
   littleEndian: boolean,
   signed: boolean,
 ): StructPropertyDescriptor<bigint> {
+  checkInteger(fieldOffset, "fieldOffset", 0)
+  const byteLength = checkInteger(byteLengthArg, "byteLength", 1)
   const bits = byteLength * 8
   // Where byte i of the value (least significant first) is, relative to the field
   const at = littleEndian ? (i: number) => i : (i: number) => byteLength - 1 - i
@@ -287,6 +293,7 @@ export const f64: ScalarField<number> = scalarField<number>(
  * (variable-length).
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
+  checkOffsetAndLength(fieldOffset, byteLength)
   const TEXT_DECODER = new TextDecoder()
   const TEXT_ENCODER = new TextEncoder()
   return {
@@ -319,12 +326,19 @@ export function bytes(
   fieldOffset: number,
   byteLength?: number,
 ): StructPropertyDescriptor<Uint8Array> & ReadOnlyAccessorDescriptor<Uint8Array> {
+  checkOffsetAndLength(fieldOffset, byteLength)
   return {
     get() {
       const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
       return structBytes(this, fieldOffset, end)
     },
   }
+}
+
+/** Check the `fieldOffset` and optional `byteLength` of a `string` or `bytes` field */
+function checkOffsetAndLength(fieldOffset: number, byteLength: number | undefined): void {
+  checkInteger(fieldOffset, "fieldOffset", 0)
+  if (byteLength !== undefined) checkInteger(byteLength, "byteLength", 0)
 }
 
 /** Field for a boolean stored in a byte (0 = false, nonzero = true) True will be stored as 1 */
@@ -453,15 +467,13 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   if (typeof type !== "object" || type === null) {
     throw new TypeError("Expected a function or an object with BYTE_LENGTH, decode, and encode")
   }
-  const byteLength = type.BYTE_LENGTH
-  if (!(Number.isInteger(byteLength) && byteLength > 0)) {
-    throw new RangeError("BYTE_LENGTH must be a positive integer")
-  }
+  const byteLength = checkInteger(type.BYTE_LENGTH, "BYTE_LENGTH", 1)
   if (typeof type.decode !== "function" || typeof type.encode !== "function") {
     throw new TypeError("decode and encode must be functions")
   }
   // Accessors of its own, which call `decode` and `encode` as methods of `type`, as it may expect
   const field = function (fieldOffset: number): StructPropertyDescriptor<T> {
+    checkInteger(fieldOffset, "fieldOffset", 0)
     return accessors({
       enumerable: true,
       get() {
@@ -495,10 +507,14 @@ export function substruct<T extends object>(
   byteOffset?: number,
   byteLength?: number,
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
-  const fixedLength = byteLength ?? (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
+  const offset = checkInteger(byteOffset ?? 0, "byteOffset", 0)
+  const fixedLength =
+    byteLength !== undefined
+      ? checkInteger(byteLength, "byteLength", 0)
+      : (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
   return accessors({
     enumerable: true,
-    get: substructGetter(viewMaker<T>(ctor), byteOffset ?? 0, fixedLength, DATAVIEW, OFFSET),
+    get: substructGetter(viewMaker<T>(ctor), offset, fixedLength, DATAVIEW, OFFSET),
   }) as StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T>
 }
 
@@ -544,6 +560,7 @@ export function typedArray<T>(
     readonly species: TypedArraySpecies<T>
   },
 ): StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T> {
+  checkInteger(fieldOffset, "fieldOffset", 0)
   const { length, species } = kwargs
   return accessors({
     get() {
