@@ -19,6 +19,8 @@ import {
 } from "./internals.ts"
 import type {
   ReadOnlyAccessorDescriptor,
+  ScalarDecode,
+  ScalarEncode,
   ScalarField,
   ScalarType,
   StructConstructor,
@@ -27,6 +29,10 @@ import type {
   TypedArraySpecies,
 } from "./types.ts"
 import { getFloat16 as importedGetFloat16, setFloat16 as importedSetFloat16 } from "./float16.ts"
+import {
+  decodeUtf8 as importedDecodeUtf8,
+  encodeUtf8Into as importedEncodeUtf8Into,
+} from "./utf8.ts"
 
 // Module-local aliases on purpose. V8's optimizing compiler does not treat imported bindings as
 // constants, so using an import directly in the field getters below costs measurably more per
@@ -44,10 +50,9 @@ const structBytes = importedStructBytes
 // Native DataView getFloat16/setFloat16 where they exist, else a pure-JS version (see float16.ts)
 const getFloat16 = importedGetFloat16
 const setFloat16 = importedSetFloat16
-// TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
-// `lib`: declared here, as much of them as this file uses
-declare const TextDecoder: new () => { decode(bytes: Uint8Array): string }
-declare const TextEncoder: new () => { encodeInto(value: string, bytes: Uint8Array): unknown }
+// TextDecoder and TextEncoder where they exist, else a pure-JS version (see utf8.ts)
+const decodeUtf8 = importedDecodeUtf8
+const encodeUtf8Into = importedEncodeUtf8Into
 
 /**
  * A field's accessors, written against what a struct holds (see internals.ts): `this[DATAVIEW]` is
@@ -68,8 +73,8 @@ function accessors<T>(
 function scalarField<T>(
   name: string,
   byteLength: number,
-  decode: ScalarType<T>["decode"],
-  encode: ScalarType<T>["encode"],
+  decode: ScalarDecode<T>,
+  encode: ScalarEncode<T>,
 ): ScalarField<T> {
   // A method of an object literal, so that the function is named after the type (`u8.name`)
   const field = {
@@ -89,8 +94,8 @@ function scalarField<T>(
  * them against its budget (see docs/performance.md).
  */
 function scalarAccessors<T>(
-  decode: ScalarType<T>["decode"],
-  encode: ScalarType<T>["encode"],
+  decode: ScalarDecode<T>,
+  encode: ScalarEncode<T>,
   fieldOffset: number,
   DATAVIEW: typeof importedDATAVIEW,
   OFFSET: typeof importedOFFSET,
@@ -105,61 +110,72 @@ function scalarAccessors<T>(
   })
 }
 
+/**
+ * Throw for a value that an integer type cannot hold. Kept out of the setters, so that they stay
+ * small enough to inline (see docs/performance.md).
+ */
+function outOfRange(type: string, value: unknown): never {
+  throw new RangeError(`${String(value)} is not a ${type}: it must be an integer in its range`)
+}
+
 /** Field for a 8-bit unsigned integer */
 export const u8: ScalarField<number> = scalarField<number>(
   "u8",
   1,
   (dv, o) => dv.getUint8(o),
-  (dv, o, v) => dv.setUint8(o, v),
+  (dv, o, v) => ((v & 0xff) === v ? dv.setUint8(o, v) : outOfRange("u8", v)),
 )
 /** Field for a little-endian 16-bit unsigned integer */
 export const u16: ScalarField<number> = scalarField<number>(
   "u16",
   2,
   (dv, o) => dv.getUint16(o, true),
-  (dv, o, v) => dv.setUint16(o, v, true),
+  (dv, o, v) => ((v & 0xffff) === v ? dv.setUint16(o, v, true) : outOfRange("u16", v)),
 )
 /** Field for a little-endian 32-bit unsigned integer */
 export const u32: ScalarField<number> = scalarField<number>(
   "u32",
   4,
   (dv, o) => dv.getUint32(o, true),
-  (dv, o, v) => dv.setUint32(o, v, true),
+  (dv, o, v) => (v >>> 0 === v ? dv.setUint32(o, v, true) : outOfRange("u32", v)),
 )
 /** Field for a little-endian 64-bit unsigned integer */
 export const u64: ScalarField<bigint> = scalarField<bigint>(
   "u64",
   8,
   (dv, o) => dv.getBigUint64(o, true),
-  (dv, o, v) => dv.setBigUint64(o, v, true),
+  (dv, o, v) => (BigInt.asUintN(64, v) === v ? dv.setBigUint64(o, v, true) : outOfRange("u64", v)),
 )
 /** Field for a little-endian 8-bit signed integer */
 export const i8: ScalarField<number> = scalarField<number>(
   "i8",
   1,
   (dv, o) => dv.getInt8(o),
-  (dv, o, v) => dv.setInt8(o, v),
+  (dv, o, v) => ((v << 24) >> 24 === v ? dv.setInt8(o, v) : outOfRange("i8", v)),
 )
 /** Field for a little-endian 16-bit signed integer */
 export const i16: ScalarField<number> = scalarField<number>(
   "i16",
   2,
   (dv, o) => dv.getInt16(o, true),
-  (dv, o, v) => dv.setInt16(o, v, true),
+  (dv, o, v) => ((v << 16) >> 16 === v ? dv.setInt16(o, v, true) : outOfRange("i16", v)),
 )
 /** Field for a little-endian 32-bit signed integer */
 export const i32: ScalarField<number> = scalarField<number>(
   "i32",
   4,
   (dv, o) => dv.getInt32(o, true),
-  (dv, o, v) => dv.setInt32(o, v, true),
+  (dv, o, v) => ((v | 0) === v ? dv.setInt32(o, v, true) : outOfRange("i32", v)),
 )
 /** Field for a little-endian 64-bit signed integer */
 export const i64: ScalarField<bigint> = scalarField<bigint>(
   "i64",
   8,
   (dv, o) => dv.getBigInt64(o, true),
-  (dv, o, v) => dv.setBigInt64(o, v, true),
+  (dv, o, v) =>
+    v >= -0x8000_0000_0000_0000n && v <= 0x7fff_ffff_ffff_ffffn
+      ? dv.setBigInt64(o, v, true)
+      : outOfRange("i64", v),
 )
 
 /**
@@ -178,7 +194,7 @@ export function biguintle(
   fieldOffset: number,
   byteLength: number | { readonly byteLength: number },
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, false)
+  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, false, "biguintle")
 }
 
 /**
@@ -197,7 +213,7 @@ export function bigintle(
   fieldOffset: number,
   byteLength: number | { readonly byteLength: number },
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, true)
+  return bigIntAccessors(fieldOffset, byteLengthOption(byteLength), true, true, "bigintle")
 }
 
 /**
@@ -210,7 +226,7 @@ export function biguintbe(
   fieldOffset: number,
   byteLength: number,
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, byteLength, false, false)
+  return bigIntAccessors(fieldOffset, byteLength, false, false, "biguintbe")
 }
 
 /**
@@ -223,7 +239,7 @@ export function bigintbe(
   fieldOffset: number,
   byteLength: number,
 ): StructPropertyDescriptor<bigint> {
-  return bigIntAccessors(fieldOffset, byteLength, false, true)
+  return bigIntAccessors(fieldOffset, byteLength, false, true, "bigintbe")
 }
 
 /** The byte length given to `biguintle` or `bigintle`, which 0.17 took as `{ byteLength }` */
@@ -237,6 +253,7 @@ function bigIntAccessors(
   byteLengthArg: unknown,
   littleEndian: boolean,
   signed: boolean,
+  name: string,
 ): StructPropertyDescriptor<bigint> {
   checkInteger(fieldOffset, "fieldOffset", 0)
   const byteLength = checkInteger(byteLengthArg, "byteLength", 1)
@@ -254,6 +271,9 @@ function bigIntAccessors(
       return signed ? BigInt.asIntN(bits, result) : result
     },
     set(value) {
+      if ((signed ? BigInt.asIntN(bits, value) : BigInt.asUintN(bits, value)) !== value) {
+        outOfRange(name, value)
+      }
       const dv = this[DATAVIEW]
       const start = this[OFFSET] + fieldOffset
       for (let i = 0; i < byteLength; ++i) {
@@ -294,12 +314,10 @@ export const f64: ScalarField<number> = scalarField<number>(
  */
 export function string(fieldOffset: number, byteLength?: number): StructPropertyDescriptor<string> {
   checkOffsetAndLength(fieldOffset, byteLength)
-  const TEXT_DECODER = new TextDecoder()
-  const TEXT_ENCODER = new TextEncoder()
   return {
     get() {
       const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
-      const str = TEXT_DECODER.decode(structBytes(this, fieldOffset, end))
+      const str = decodeUtf8(structBytes(this, fieldOffset, end))
       let trimmedLength = str.length
       while (trimmedLength > 0 && str.charCodeAt(trimmedLength - 1) === 0) {
         trimmedLength -= 1
@@ -311,7 +329,7 @@ export function string(fieldOffset: number, byteLength?: number): StructProperty
       const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
       const bytes = structBytes(this, fieldOffset, end)
       bytes.fill(0)
-      TEXT_ENCODER.encodeInto(value, bytes)
+      encodeUtf8Into(value, bytes)
     },
   }
 }
@@ -471,22 +489,8 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   if (typeof type.decode !== "function" || typeof type.encode !== "function") {
     throw new TypeError("decode and encode must be functions")
   }
-  // Accessors of its own, which call `decode` and `encode` as methods of `type`, as it may expect
-  const field = function (fieldOffset: number): StructPropertyDescriptor<T> {
-    checkInteger(fieldOffset, "fieldOffset", 0)
-    return accessors({
-      enumerable: true,
-      get() {
-        return type.decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
-      },
-      set(value) {
-        type.encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
-      },
-    })
-  }
-  const decode: ScalarType<T>["decode"] = (dv, o) => type.decode(dv, o)
-  const encode: ScalarType<T>["encode"] = (dv, o, v) => type.encode(dv, o, v)
-  return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
+  // The same accessors as a built-in type's, calling `decode` and `encode` directly
+  return scalarField("field", byteLength, type.decode, type.encode)
 }
 
 /**
@@ -582,42 +586,46 @@ export const u16be: ScalarField<number> = scalarField<number>(
   "u16be",
   2,
   (dv, o) => dv.getUint16(o, false),
-  (dv, o, v) => dv.setUint16(o, v, false),
+  (dv, o, v) => ((v & 0xffff) === v ? dv.setUint16(o, v, false) : outOfRange("u16be", v)),
 )
 /** Field for a big-endian 32-bit unsigned integer */
 export const u32be: ScalarField<number> = scalarField<number>(
   "u32be",
   4,
   (dv, o) => dv.getUint32(o, false),
-  (dv, o, v) => dv.setUint32(o, v, false),
+  (dv, o, v) => (v >>> 0 === v ? dv.setUint32(o, v, false) : outOfRange("u32be", v)),
 )
 /** Field for a big-endian 64-bit unsigned integer */
 export const u64be: ScalarField<bigint> = scalarField<bigint>(
   "u64be",
   8,
   (dv, o) => dv.getBigUint64(o, false),
-  (dv, o, v) => dv.setBigUint64(o, v, false),
+  (dv, o, v) =>
+    BigInt.asUintN(64, v) === v ? dv.setBigUint64(o, v, false) : outOfRange("u64be", v),
 )
 /** Field for a big-endian 16-bit signed integer */
 export const i16be: ScalarField<number> = scalarField<number>(
   "i16be",
   2,
   (dv, o) => dv.getInt16(o, false),
-  (dv, o, v) => dv.setInt16(o, v, false),
+  (dv, o, v) => ((v << 16) >> 16 === v ? dv.setInt16(o, v, false) : outOfRange("i16be", v)),
 )
 /** Field for a big-endian 32-bit signed integer */
 export const i32be: ScalarField<number> = scalarField<number>(
   "i32be",
   4,
   (dv, o) => dv.getInt32(o, false),
-  (dv, o, v) => dv.setInt32(o, v, false),
+  (dv, o, v) => ((v | 0) === v ? dv.setInt32(o, v, false) : outOfRange("i32be", v)),
 )
 /** Field for a big-endian 64-bit signed integer */
 export const i64be: ScalarField<bigint> = scalarField<bigint>(
   "i64be",
   8,
   (dv, o) => dv.getBigInt64(o, false),
-  (dv, o, v) => dv.setBigInt64(o, v, false),
+  (dv, o, v) =>
+    v >= -0x8000_0000_0000_0000n && v <= 0x7fff_ffff_ffff_ffffn
+      ? dv.setBigInt64(o, v, false)
+      : outOfRange("i64be", v),
 )
 
 /** Field for a big-endian 16-bit binary float (float16_t) */

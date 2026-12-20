@@ -6,6 +6,7 @@
  */
 
 import { Struct, structBytes as importedStructBytes } from "./core.ts"
+import { defineInspect } from "./inspect.ts"
 import {
   COUNT as importedCOUNT,
   DATAVIEW as importedDATAVIEW,
@@ -43,7 +44,7 @@ export type StructClass<Item extends object> = StructConstructor<Item> & {
 }
 
 /** What an array can hold: a struct class (its items are views) or a scalar type (values) */
-export type ArrayItemType = StructClass<object> | ScalarType<unknown>
+export type ArrayItemType = StructClass<object> | ScalarType<any>
 
 /** An array of structs. Its items are live views into the array's memory. */
 export interface StructArray<Item extends object> extends Struct, Iterable<Item> {
@@ -233,7 +234,7 @@ export function defineArray(options: {
   const { isStruct, byteStride } = itemLayout(of, options.byteStride)
   const ArrayClass = isStruct
     ? structArrayClass(of as StructClass<object>, byteStride, length)
-    : scalarArrayClass(of as ScalarType<unknown>, byteStride, length)
+    : scalarArrayClass(of as ScalarType<any>, byteStride, length)
   if (length !== undefined) {
     // Like `static BYTE_LENGTH = ...` in a class body
     Object.defineProperty(ArrayClass, "BYTE_LENGTH", {
@@ -321,7 +322,7 @@ function countedArrayClass(of: object, isStruct: boolean, byteStride: number): u
   if (ArrayClass === undefined) {
     ArrayClass = isStruct
       ? structArrayClass(of as StructClass<object>, byteStride, COUNTED)
-      : scalarArrayClass(of as ScalarType<unknown>, byteStride, COUNTED)
+      : scalarArrayClass(of as ScalarType<any>, byteStride, COUNTED)
     byStride.set(byteStride, ArrayClass)
   }
   return ArrayClass
@@ -485,7 +486,7 @@ class ArrayIterator<T> implements IterableIterator<T, T> {
   }
 }
 
-function isScalarType(of: unknown): of is ScalarType<unknown> {
+function isScalarType(of: unknown): of is ScalarType<any> {
   return (
     (typeof of === "object" || typeof of === "function") &&
     of !== null &&
@@ -654,6 +655,14 @@ function structArrayClassWith<Item extends object>(
   }
 
   class StructArray extends Struct {
+    static {
+      defineInspect(this.prototype, (self) => ({
+        kind: "items",
+        length: self.length,
+        item: (i) => self.item(i),
+      }))
+    }
+
     declare readonly length: number
 
     item(index: number): Item {
@@ -745,6 +754,14 @@ function scalarArrayClassWith<T>(
   }
 
   class ScalarArray extends Struct {
+    static {
+      defineInspect(this.prototype, (self) => ({
+        kind: "items",
+        length: self.length,
+        item: (i) => self.item(i),
+      }))
+    }
+
     declare readonly length: number
 
     item(index: number): T {
