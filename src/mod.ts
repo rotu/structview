@@ -6,6 +6,54 @@ export * from "./types.ts"
 export * from "./core.ts"
 export * from "./arrays.ts"
 export * from "./fields.ts"
+export {
+  binary,
+  type Binary,
+  type BinaryFactory,
+  type BinaryOptions,
+  type RefName,
+} from "./binary.ts"
+export {
+  check,
+  layout,
+  update,
+  type AccessOf,
+  type AllocArguments,
+  type AllocOf,
+  type AllocValues,
+  type AnyMember,
+  type AnyStructClass,
+  type ArrayInfo,
+  type BytesInfo,
+  type CheckResult,
+  type ChecksumInfo,
+  type Codec,
+  type CodecInfo,
+  type ConstantInfo,
+  type Endian,
+  type ExplicitStructClass,
+  type FenceInfo,
+  type LengthSource,
+  type Member,
+  type MemberInfo,
+  type MemberTypes,
+  type Members,
+  type OptionalInfo,
+  type RefTargets,
+  type RefsOf,
+  type RefsOfMember,
+  type Scalar,
+  type ScalarInfo,
+  type StructFields,
+  type StructInfo,
+  type StructInstance,
+  type StructOf,
+  type StructSource,
+  type StructType,
+  type TypeInfo,
+  type TypeInfoBase,
+  type ValueOf,
+} from "./layout.ts"
 
 type BigendianNamespace = Readonly<{
   f16be: typeof f16be

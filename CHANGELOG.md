@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `binary({ endian })`, a first version of struct types made from combinators (see docs/design/combinators.md): `le.struct({ ... })` returns a class whose members are placed one after another, with sizes that may come from earlier members by name (`le.bytes({ length: "payload_length" })`). `new Type(buffer)` resolves the layout once, checks that the bytes cover it, and ignores any bytes past it; fields that sizes come from are then read-only. Also `optional`, `constant`, `array`, fences (`le.as(region, contents)`) with the `utf8` and `cstring` codecs, `Type.alloc(values)`, checksums (`le.u16.check(algorithm, span)`) with `check` and `update`, and each type's layout information under the `layout` symbol. Experimental: the API may change.
 - BREAKING: Require Node 24 or later. In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (see 0.17.0), and CI no longer tests it.
 - Add `biguintbe` and `bigintbe`: big-endian integer fields of any byte length, like `biguintle` and `bigintle`.
 - `biguintle` and `bigintle` (and the new big-endian ones) take their byte length as a number, as `string` and `bytes` do: `biguintle(2, 12)`. Deprecate the `{ byteLength: 12 }` form, which still works for `biguintle` and `bigintle`.

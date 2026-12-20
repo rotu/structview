@@ -24,6 +24,11 @@ const lengthKey: unique symbol = Symbol("structview.length")
 export const LENGTH: typeof lengthKey = lengthKey
 /** An array's number of items, on arrays from an `array` field, whose count each struct gives */
 export const COUNT: unique symbol = Symbol("structview.count")
+/**
+ * What a struct from a combinator worked out about its layout when it was made, if the layout
+ * depends on its bytes (see layout.ts)
+ */
+export const STATE: unique symbol = Symbol("structview.state")
 
 /** A struct, seen from inside the library */
 export interface StructInternals {

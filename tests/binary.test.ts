@@ -1,0 +1,375 @@
+import {
+  binary,
+  check,
+  defineStruct,
+  f32,
+  layout,
+  structByteLength,
+  structBytes,
+  structByteOffset,
+  Struct,
+  update,
+  u16,
+  type StructInfo,
+} from "#src/mod.ts"
+import { describe, expect, expectTypeOf, test } from "vitest"
+
+const le = binary({ endian: "little" })
+const be = binary({ endian: "big" })
+
+/** Sum of the bytes, modulo 2^16 */
+function sum16(bytes: Uint8Array): number {
+  let sum = 0
+  for (const b of bytes) sum = (sum + b) & 0xffff
+  return sum
+}
+
+class Packet extends le.struct({
+  start: le.constant(le.u16, 0x5242),
+  payload_length: le.u16,
+  packet_id: le.u16,
+  src_device_id: le.u8,
+  dst_device_id: le.u8,
+  payload: le.bytes({ length: "payload_length" }),
+  checksum: le.u16.check(sum16, { from: "start", to: "payload" }),
+}) {}
+
+function packetBytes(payload: number[], extra: number[] = []): Uint8Array {
+  const header = [0x42, 0x52, payload.length, 0, 0x14, 0x05, 1, 2]
+  const sum = sum16(new Uint8Array([...header, ...payload]))
+  return new Uint8Array([...header, ...payload, sum & 0xff, sum >> 8, ...extra])
+}
+
+describe("making a view", () => {
+  test("resolves the layout from the bytes", () => {
+    const p = new Packet(packetBytes([9, 8, 7]))
+    expect(p.start).toBe(0x5242)
+    expect(p.payload_length).toBe(3)
+    expect(p.packet_id).toBe(0x0514)
+    expect(p.src_device_id).toBe(1)
+    expect(p.dst_device_id).toBe(2)
+    expect([...p.payload]).toEqual([9, 8, 7])
+    expect(p.checksum).toBe(sum16(packetBytes([9, 8, 7]).subarray(0, 11)))
+    expect(structByteLength(p)).toBe(13)
+  })
+
+  test("takes an ArrayBuffer, a typed array, or a region", () => {
+    const bytes = packetBytes([1, 2])
+    expect(new Packet(bytes.buffer).payload_length).toBe(2)
+    const padded = new Uint8Array(20)
+    padded.set(bytes, 5)
+    const p = new Packet(padded.subarray(5))
+    expect(structByteOffset(p)).toBe(5)
+    expect([...p.payload]).toEqual([1, 2])
+    expect(new Packet({ buffer: padded.buffer, byteOffset: 5 }).payload_length).toBe(2)
+  })
+
+  test("ignores bytes past what the layout needs", () => {
+    const p = new Packet(packetBytes([1, 2], [0xff, 0xff, 0xff]))
+    expect(structByteLength(p)).toBe(12)
+    expect([...p.payload]).toEqual([1, 2])
+  })
+
+  test("throws a RangeError if the bytes are too short", () => {
+    expect(() => new Packet(new Uint8Array(4))).toThrow(RangeError)
+    // The header says 200 bytes of payload
+    const bytes = packetBytes([1, 2])
+    bytes[2] = 200
+    expect(() => new Packet(bytes)).toThrow(/payload needs 200 bytes, but only 4 are left/)
+  })
+
+  test("throws a TypeError for something that is not a buffer", () => {
+    // @ts-expect-error not a buffer
+    expect(() => new Packet(3)).toThrow(TypeError)
+    // @ts-expect-error not a buffer
+    expect(() => new Packet()).toThrow(TypeError)
+  })
+
+  test("fields that set the layout are read-only and keep their value", () => {
+    const bytes = packetBytes([1, 2])
+    const p = new Packet(bytes)
+    expectTypeOf(p.payload_length).toBeNumber()
+    // @ts-expect-error read-only
+    expect(() => (p.payload_length = 5)).toThrow(TypeError)
+    bytes[2] = 9
+    expect(p.payload_length).toBe(2)
+    expect(p.payload.length).toBe(2)
+  })
+
+  test("other fields read and write in place", () => {
+    const bytes = packetBytes([1, 2])
+    const p = new Packet(bytes)
+    p.packet_id = 1300
+    expect(bytes[4] | (bytes[5]! << 8)).toBe(1300)
+    p.checksum = 7
+    expect(bytes[10]).toBe(7)
+    p.payload[1] = 99
+    expect(bytes[9]).toBe(99)
+    // @ts-expect-error constants are read-only
+    expect(() => (p.start = 1)).toThrow(TypeError)
+    // @ts-expect-error bytes members are read-only; change the bytes
+    expect(() => (p.payload = new Uint8Array(2))).toThrow(TypeError)
+  })
+
+  test("a view is an instance of its class and of Struct", () => {
+    const p = new Packet(packetBytes([]))
+    expect(p).toBeInstanceOf(Packet)
+    expect(p).toBeInstanceOf(Struct)
+    expectTypeOf(p).toExtend<Struct>()
+  })
+})
+
+describe("check and update", () => {
+  test("check compares a checksum with the bytes it covers", () => {
+    const p = new Packet(packetBytes([5, 6, 7]))
+    expect(check(p, "checksum")).toEqual({ actual: p.checksum, expected: p.checksum, ok: true })
+    p.packet_id = 1
+    const result = check(p, "checksum")
+    expect(result.ok).toBe(false)
+    expectTypeOf(result.actual).toBeNumber()
+    expect(update(p, "checksum")).toBe(result.expected)
+    expect(check(p, "checksum").ok).toBe(true)
+  })
+
+  test("check compares a constant with its value, and update writes it", () => {
+    const bytes = packetBytes([])
+    bytes[0] = 0
+    const p = new Packet(bytes)
+    expect(check(p, "start")).toEqual({ actual: 0x5200, expected: 0x5242, ok: false })
+    update(p, "start")
+    expect(p.start).toBe(0x5242)
+  })
+
+  test("check throws a TypeError for other members", () => {
+    const p = new Packet(packetBytes([]))
+    expect(() => check(p, "packet_id")).toThrow(TypeError)
+    // @ts-expect-error not a member
+    expect(() => check(p, "nope")).toThrow(TypeError)
+  })
+
+  test("a checksum covers the members before it by default", () => {
+    const S = le.struct({ a: le.u8, b: le.u8, sum: le.u8.check((b) => b[0]! + b[1]!) })
+    const s = S.alloc({ a: 3, b: 4 })
+    update(s, "sum")
+    expect(s.sum).toBe(7)
+  })
+})
+
+describe("alloc", () => {
+  test("needs the fields that set the layout, and writes them and the constants", () => {
+    const q = Packet.alloc({ payload_length: 12, packet_id: 1300 })
+    expect(q).toBeInstanceOf(Packet)
+    expect(structByteLength(q)).toBe(8 + 12 + 2)
+    expect(q.start).toBe(0x5242)
+    expect(q.payload_length).toBe(12)
+    expect(q.packet_id).toBe(1300)
+    expect(check(q, "start").ok).toBe(true)
+    // @ts-expect-error payload_length is required
+    expect(() => Packet.alloc({})).toThrow(TypeError)
+    // @ts-expect-error not a member
+    expect(() => Packet.alloc({ payload_length: 1, nope: 1 })).toThrow(TypeError)
+  })
+
+  test("takes the bytes of a bytes member", () => {
+    const q = Packet.alloc({ payload_length: 2, payload: new Uint8Array([4, 5]) })
+    expect([...q.payload]).toEqual([4, 5])
+    expect(() => Packet.alloc({ payload_length: 3, payload: new Uint8Array([4, 5]) })).toThrow(
+      RangeError,
+    )
+  })
+
+  test("sizes a member that takes the rest from its value", () => {
+    const Frame = le.struct({ kind: le.u8, body: le.bytes() })
+    expect(structByteLength(Frame.alloc())).toBe(1)
+    const f = Frame.alloc({ kind: 2, body: new Uint8Array([1, 2, 3]) })
+    expect(structByteLength(f)).toBe(4)
+    expect([...f.body]).toEqual([1, 2, 3])
+  })
+
+  test("needs no values for a fixed struct", () => {
+    const Point = le.struct({ x: le.f32, y: le.f32 })
+    const p = Point.alloc()
+    expect(structByteLength(p)).toBe(8)
+    p.x = 1.5
+    expect(p.x).toBe(1.5)
+  })
+})
+
+describe("members", () => {
+  test("scalars take the namespace's byte order", () => {
+    const S = be.struct({ a: be.u16, b: be.f32, c: be.i64 })
+    const s = S.alloc({ a: 0x0102, b: 1, c: -2n })
+    const bytes = structBytes(s)
+    expect([...bytes.subarray(0, 2)]).toEqual([1, 2])
+    expect([...bytes.subarray(6)]).toEqual([255, 255, 255, 255, 255, 255, 255, 254])
+    expect(s.c).toBe(-2n)
+    expect(le.u16).not.toBe(be.u16)
+    expect(binary({ endian: "little" })).toBe(le)
+  })
+
+  test("a nested struct of fixed size", () => {
+    const Point = le.struct({ x: le.f32, y: le.f32 })
+    const Line = le.struct({ from: Point, to: Point })
+    expect(Line[layout].byteLength).toBe(16)
+    const line = Line.alloc({ from: { x: 1, y: 2 }, to: { x: 3 } })
+    expectTypeOf(line.from.x).toBeNumber()
+    expect(line.to.x).toBe(3)
+    line.to.y = 4
+    expect(line.to.y).toBe(4)
+  })
+
+  test("a nested struct that resolves its own layout", () => {
+    const Name = le.struct({ n: le.u8, text: le.as(le.bytes({ length: "n" }), le.utf8) })
+    const Person = le.struct({ name: Name, age: le.u8 })
+    const p = Person.alloc({ name: { n: 3, text: "Ann" }, age: 40 })
+    expect(structByteLength(p)).toBe(5)
+    expect(p.name.text).toBe("Ann")
+    expect(p.age).toBe(40)
+    expect(p.name).toBe(p.name)
+  })
+
+  test("arrays of scalars and structs", () => {
+    const Point = le.struct({ x: le.i16, y: le.i16 })
+    const Shape = le.struct({
+      count: le.u8,
+      points: le.array(Point, { length: "count" }),
+      tags: le.array(le.u16, { length: 2 }),
+      rest: le.array(le.u8),
+    })
+    const s = Shape.alloc({ count: 2 })
+    expect(structByteLength(s)).toBe(1 + 8 + 4)
+    s.points.item(1).y = -5
+    expect([...s.points].map((p) => p.y)).toEqual([0, -5])
+    s.tags.set([7, 8])
+    expect([...s.tags]).toEqual([7, 8])
+    expect(s.rest.length).toBe(0)
+    const view = new Shape(new Uint8Array([1, 1, 0, 2, 0, 9, 0, 9, 0, 5, 6, 7]))
+    expect(view.points.item(0).y).toBe(2)
+    expect([...view.rest]).toEqual([5, 6, 7])
+  })
+
+  test("an array with a stride longer than its items", () => {
+    const S = le.struct({ a: le.array(le.u8, { length: 3, byteStride: 2 }) })
+    expect(S[layout].byteLength).toBe(6)
+    const s = new S(new Uint8Array([1, 0, 2, 0, 3, 0]))
+    expect([...s.a]).toEqual([1, 2, 3])
+  })
+
+  test("a fence holds a string", () => {
+    const Device = le.struct({
+      name: le.as(le.bytes({ length: 8 }), le.cstring),
+      label: le.as(le.bytes({ length: 4 }), binary.utf8),
+    })
+    const d = Device.alloc({ name: "sonar" })
+    expect(d.name).toBe("sonar")
+    expectTypeOf(d.name).toBeString()
+    d.name = "abcdefgh"
+    expect(d.name).toBe("abcdefgh")
+    expect(() => (d.name = "abcdefghi")).toThrow(RangeError)
+    d.label = "ab"
+    expect(d.label).toBe("ab")
+  })
+
+  test("a fence holds a struct, sized by the outer struct", () => {
+    const Inner = le.struct({ a: le.u8, more: le.optional(le.u8) })
+    const Outer = le.struct({
+      n: le.u8,
+      inner: le.as(le.bytes({ length: "n" }), Inner),
+      after: le.u8,
+    })
+    const short = new Outer(new Uint8Array([1, 10, 99]))
+    expect(short.inner.a).toBe(10)
+    expect(short.inner.more).toBeUndefined()
+    expect(short.after).toBe(99)
+    const long = new Outer(new Uint8Array([3, 10, 11, 12, 99]))
+    expect(long.inner.more).toBe(11)
+    expect(long.after).toBe(99)
+  })
+
+  test("optional members are there if the space covers them", () => {
+    const Report = le.struct({ pitch: le.f32, roll: le.f32, heave_m: le.optional(le.f32) })
+    expect(Report[layout].byteLength).toBeUndefined()
+    expect(Report[layout].minByteLength).toBe(8)
+    const v1 = new Report(new Uint8Array(10))
+    expectTypeOf(v1.heave_m).toEqualTypeOf<number | undefined>()
+    expect(v1.heave_m).toBeUndefined()
+    expect(structByteLength(v1)).toBe(8)
+    expect(() => (v1.heave_m = 1)).toThrow(RangeError)
+    const v2 = new Report(new Uint8Array(12))
+    v2.heave_m = 2.5
+    expect(v2.heave_m).toBe(2.5)
+    expect(structByteLength(Report.alloc())).toBe(12)
+  })
+
+  test("a class from defineStruct with a BYTE_LENGTH can be a member", () => {
+    class Vec2 extends defineStruct({ x: f32(0), y: f32(4) }) {
+      static BYTE_LENGTH = 8
+    }
+    const S = le.struct({ id: le.u8, at: Vec2, n: u16 })
+    expect(S[layout].byteLength).toBe(11)
+    const s = S.alloc({ n: 3 })
+    s.at.y = 2
+    expect(s.at.y).toBe(2)
+    expect(s.at).toBeInstanceOf(Vec2)
+    expect(s.n).toBe(3)
+  })
+})
+
+describe("definition errors", () => {
+  test("a size must come from an earlier scalar member", () => {
+    expect(() =>
+      // @ts-expect-error n is not a member
+      le.struct({ data: le.bytes({ length: "n" }) }),
+    ).toThrow(TypeError)
+    expect(() => le.struct({ data: le.bytes({ length: "n" }), n: le.u8 })).toThrow(/earlier/)
+  })
+
+  test("a member that takes the rest must be last", () => {
+    expect(() => le.struct({ data: le.bytes(), n: le.u8 })).toThrow(/last/)
+  })
+
+  test("members after an optional one must be optional", () => {
+    expect(() => le.struct({ a: le.optional(le.u8), b: le.u8 })).toThrow(/optional/)
+  })
+
+  test("member names must not look like array indices, which JavaScript reorders", () => {
+    expect(() => le.struct({ a: le.u8, 1: le.u8 })).toThrow(/array index/)
+  })
+
+  test("array items must have a fixed size", () => {
+    const Var = le.struct({ n: le.u8, data: le.bytes({ length: "n" }) })
+    expect(() => le.array(Var, { length: 2 })).toThrow(TypeError)
+  })
+})
+
+describe("layout information", () => {
+  test("lists members, with their offsets while those are fixed", () => {
+    const info: StructInfo = Packet[layout]
+    expect(Object.isFrozen(info)).toBe(true)
+    expect(info.byteLength).toBeUndefined()
+    expect(info.minByteLength).toBe(10)
+    expect(info.members.map((m) => [m.name, m.byteOffset, m.readOnly, m.setsLayout])).toEqual([
+      ["start", 0, true, false],
+      ["payload_length", 2, true, true],
+      ["packet_id", 4, false, false],
+      ["src_device_id", 6, false, false],
+      ["dst_device_id", 7, false, false],
+      ["payload", 8, true, false],
+      ["checksum", undefined, false, false],
+    ])
+    expect(info.members[1]!.type).toBe(le.u16)
+    expect(le.u16[layout]).toMatchObject({ kind: "scalar", name: "u16", endian: "little" })
+  })
+})
+
+test("a subclass keeps its methods, and alloc makes one", () => {
+  class Point extends le.struct({ x: le.f32, y: le.f32 }) {
+    get norm(): number {
+      return Math.hypot(this.x, this.y)
+    }
+  }
+  const p = Point.alloc({ x: 3, y: 4 })
+  expectTypeOf(p).toEqualTypeOf<Point>()
+  expect(p.norm).toBe(5)
+  expect(Point[layout]).toBe(Object.getPrototypeOf(Point)[layout])
+})
