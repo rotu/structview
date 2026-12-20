@@ -7,6 +7,9 @@
     "type": "git",
     "url": "git+https://github.com/rotu/structview.git"
   },
+  "bin": {
+    "structview-doc": "./dist/cli/structview-doc.js"
+  },
   "files": [
     "dist",
     "README.md",
@@ -20,6 +23,7 @@
   "exports": {
     ".": "./dist/mod.js",
     "./bigendian": "./dist/bigendian.js",
+    "./doc": "./dist/doc.js",
     "./package.json": "./package.json"
   },
   "scripts": {

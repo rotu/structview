@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    // The command-line tool runs in Node, and uses Node's APIs
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

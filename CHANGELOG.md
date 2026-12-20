@@ -11,6 +11,8 @@
 - The `Struct` constructor checks `byteOffset` and `byteLength` before it allocates a buffer.
 - Deprecate the `typedArray` field: use an `array` field, such as `array(f32, 4, { length: count })`. It can start at any byte offset and be big-endian, and takes its length from a field itself rather than the field's name.
 - Rename `substruct`'s third parameter from `bytelength` to `byteLength`, as everywhere else. Only the name changes.
+- Add a documentation generator. `structview-doc <module>...` (or `toMarkdown` from `@rotu/structview/doc`) writes Markdown for the struct and array classes the modules export: each class's remarks and size, and a table of its fields with their offsets, types, and remarks. A field that holds a struct, or an array of them, links to that struct's section. `structToMarkdown` writes the section for one struct, for documents you put together yourself. `describeStruct` gives the same information as data, for other formats.
+- A field's descriptor may have a `remarks` key, as in `{ ...u8(0), remarks: "Major version" }`, and a struct or array class a `static REMARKS`, for the generated documentation. `defineStruct` ignores `remarks`.
 
 ## 0.17.0 — 2026-12-08
 

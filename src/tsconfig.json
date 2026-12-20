@@ -6,5 +6,7 @@
     // instead of quietly adding that package's globals (Node's, for example).
     "noResolve": true
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts"],
+  // The command-line tool runs in Node, and has its own tsconfig.json
+  "exclude": ["cli"]
 }

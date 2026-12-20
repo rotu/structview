@@ -8,6 +8,7 @@ import {
   bufferDataView as importedBufferDataView,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
+  structFieldMaps,
   type StructInternals,
 } from "./internals.ts"
 
@@ -101,6 +102,11 @@ export class Struct {
   declare static readonly BYTE_LENGTH?: number
   /** Default `maxByteLength` for `alloc`, if a subclass declares one */
   declare static readonly MAX_BYTE_LENGTH?: number
+  /**
+   * What the struct is for, for the documentation that `@rotu/structview/doc` generates. A subclass
+   * declares it, as in `static REMARKS = "A packet of samples from one device"`. Markdown.
+   */
+  declare static readonly REMARKS?: string
 
   /**
    * Create a new instance of this Struct in a newly allocated buffer
@@ -225,5 +231,7 @@ export function defineStruct<const Props extends PropertyDescriptorMap>(
   ])
   const newDescriptors = Object.fromEntries(newDescriptorEntries) as Props
 
-  return subclassWithProperties(Struct, newDescriptors)
+  const ctor = subclassWithProperties(Struct, newDescriptors)
+  structFieldMaps.set(ctor.prototype, propertyDescriptors)
+  return ctor
 }

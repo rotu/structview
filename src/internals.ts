@@ -152,3 +152,76 @@ export function checkInteger(value: unknown, name: string, min: 0 | 1): number {
   }
   return value
 }
+
+// What the field factories and `defineStruct` and `defineArray` record about the structs they
+// define, for the documentation generator (doc.ts). Only written when a field or class is defined,
+// never read on the struct-access path.
+
+/** What a field factory knows about the field it made */
+export type FieldInfo =
+  | {
+      /** A fixed-size value: `type` is a scalar type, such as `u8`, or `biguintle` and `bigintle` */
+      readonly kind: "scalar"
+      readonly type: object
+      readonly byteOffset: number
+      readonly byteLength: number
+    }
+  | {
+      readonly kind: "string" | "bytes"
+      readonly byteOffset: number
+      /** `undefined` if the field runs to the end of the struct */
+      readonly byteLength: number | undefined
+    }
+  | {
+      readonly kind: "substruct"
+      readonly of: object
+      readonly byteOffset: number
+      /** `undefined` if the field runs to the end of the struct */
+      readonly byteLength: number | undefined
+    }
+  | {
+      readonly kind: "array"
+      readonly of: object
+      readonly byteOffset: number
+      readonly byteStride: number
+      /** The `length` or `byteLength` option: a number, a field's descriptor, or `undefined` */
+      readonly length: unknown
+      /** Whether `length` is in bytes (the `byteLength` option) */
+      readonly inBytes: boolean
+    }
+  | {
+      readonly kind: "typedArray"
+      readonly species: object
+      readonly byteOffset: number
+      /** A number of items, a property name, or `undefined` to run to the end of the struct */
+      readonly length: number | string | undefined
+    }
+  | {
+      /** `fromStruct`: computed from other fields, with no bytes of its own */
+      readonly kind: "computed"
+    }
+  | {
+      /** `fromDataView` with functions: reads and writes bytes the library does not know */
+      readonly kind: "dataView"
+    }
+
+/** What each field factory made, keyed by the field's getter, which spreading the descriptor keeps */
+export const fieldInfos: WeakMap<object, FieldInfo> = new WeakMap()
+
+/** Record what a field is, and return its descriptor unchanged */
+export function recordField<D extends { readonly get?: unknown }>(
+  descriptor: D,
+  info: FieldInfo,
+): D {
+  if (typeof descriptor.get === "function") fieldInfos.set(descriptor.get, info)
+  return descriptor
+}
+
+/** The descriptors given to `defineStruct`, in order, keyed by the prototype of the class it made */
+export const structFieldMaps: WeakMap<object, PropertyDescriptorMap> = new WeakMap()
+
+/** What `defineArray` was given, keyed by the prototype of the class it made */
+export const arrayDefinitions: WeakMap<
+  object,
+  { readonly of: object; readonly byteStride: number; readonly length: number | undefined }
+> = new WeakMap()

@@ -119,6 +119,16 @@ packet.samples.set([0.5, -2, 1024])
 console.log(packet.address.toString(16), [...packet.samples]) // c0ffee [0.5, -2, 1024]
 ```
 
+# Documenting a binary format
+
+`structview-doc` writes Markdown documentation for the struct and array classes that modules export: for each, a heading, its remarks, its size, and a table of its fields with their offsets, types, and remarks. A field that holds a struct, or an array of structs, names that struct and links to its own section; a struct the modules use without exporting it gets a section after the exported ones.
+
+Give a field remarks with a `remarks` key on its descriptor, by spreading the field, as in `{ ...u8(0), remarks: "Major version" }`, and a struct or array class with `static REMARKS = "..."`. Remarks change nothing else about the class.
+
+Run `npx structview-doc structs.js > structs.md`, with `--title` for a heading over the whole document, `--heading-level` for the level of the first heading, or `--out` to write to a file. TypeScript modules work too. Classes are documented in order of export name, and a scalar type of your own from `fromDataView` is named after its export. [examples/surveyor240.js](examples/surveyor240.js) and its documentation, [examples/surveyor240.md](examples/surveyor240.md), are an example.
+
+From JavaScript, `toMarkdown(moduleExports, options)` from `@rotu/structview/doc` gives the same Markdown. To put a document together yourself, `structToMarkdown(StructClass, { href })` writes the section for one struct, with links to wherever `href` says each struct it holds is documented. `describeStruct(StructClass)` gives what a struct is made from, for other formats.
+
 # Gotchas and rough edges
 
 1. Resizable structs are not yet implemented. Resizable `Arraybuffer`s only allow you to add or remove bytes at the end which is not the best experience. You can still create a `Struct` on top of a resizable `ArrayBuffer` at your own risk.
