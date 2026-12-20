@@ -45,7 +45,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Fields that set the layout | **Read-only** on the view; they return the value resolved when it was made. |
 | Writing | **Alloc, then edit**: give the values that set the layout, get a view, set the rest in place. |
 | Later-version fields | `optional(type)`, present if the space given covers it. A new version that should be a separate type is a new struct of the same fields plus more (`binary.struct({ ...v1, heave_m: f32 })`); no API for it. |
-| Checks when a view is made | **Bounds only**, against what the layout needs; more bytes than that are allowed. Invariants (checksums, magic numbers) are checked when asked, by a function such as `throwIfInvalid(view)`; their fields read as plain values like any other. |
+| Checks when a view is made | **Bounds only**, against what the layout needs; more bytes than that are allowed. The library does not check invariants such as checksums and magic numbers: their fields are plain fields, and checking them is up to the code that uses the view. |
 | References to an enclosing struct | **None.** A struct refers only to its own earlier fields. A length that sits outside goes in the outer struct, around the inner one. |
 | Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | One frozen, symbol-keyed object on the class (`T[layout]`), with minimum size, alignment, fields and offsets, and docs. No statics that change behavior. |
@@ -59,31 +59,30 @@ These came up and were dropped or moved to a layer above, because the core does 
 - **Self-sizing members in views** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Sibling references cover the formats at hand (a checksum after a payload). Self-sizing members belong to sequences and streams.
 - **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top: it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
 - **`withFields` on struct types:** spreading the fields of one struct into another does the same.
-- **Invariant fields as objects** (`p.checksum.value`, `p.checksum.throwIfInvalid()`): they made those fields read differently from the rest, and made an object on each read.
+- **Validation** (`throwIfInvalid`, checksum and magic-number field types, or fields that read as objects with a validity check): what is valid is up to the code that uses the views, which can read the fields and check them itself.
 
 ## Sketch: Surveyor packet
 
 ```ts
-import { binary, throwIfInvalid } from "@rotu/structview"
+import { binary } from "@rotu/structview"
 const le = binary({ endian: "little" })
 
 const reportFields = { pitch: le.f32, roll: le.f32, heave_m: le.optional(le.f32) } // heave_m: added in v2
 
 class Packet extends le.struct({
   // `extends` optional; `const Packet = le.struct(...)` works too
-  start: le.magic("BR"), // must read "BR"; checked by throwIfInvalid
+  start: le.u16, // "BR" (0x5242); checking it is up to the caller
   payload_length: le.u16, // sets the layout: read-only on views
   packet_id: le.u16,
   src_device_id: le.u8,
   dst_device_id: le.u8,
   payload: le.bytes({ length: "payload_length" }),
-  checksum: le.checksum(le.u16, sumOfBytesBefore), // a number; checked by throwIfInvalid
+  checksum: le.u16, // so is checking this
 }) {}
 
 const p = new Packet(buffer) // resolve the layout, check bounds, return the view
 p.payload_length // number, read-only
 p.packet_id = 1300 // other fields are writable in place
-throwIfInvalid(p) // invariants are checked only when asked
 const report = new (le.struct(reportFields))(p.payload) // a v1 report (8 bytes) or v2 (12): both read
 report.heave_m // number, or undefined if the payload is only 8 bytes
 const q = Packet.alloc({ payload_length: 12 }) // alloc, then edit
