@@ -1,26 +1,32 @@
 /**
  * @file An IPv4 packet (RFC 791): the header's length, in 32-bit words, is the low nibble of its
  *   first byte, and the total length covers the header and the payload. So the options' and the
- *   payload's lengths are expressions over two fields of the header.
+ *   payload's lengths are expressions over two fields of the header. An expression is a value, so
+ *   one the two lengths share is written once.
  */
 import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const be = binary({ endian: "big" })
 
-class Ipv4 extends be.struct({
-  version_ihl: be.u8, // the version (4) in the high nibble, the header's length in words in the low
-  dscp_ecn: be.u8,
-  total_length: be.u16, // header and payload, in bytes
-  identification: be.u16,
-  flags_fragment_offset: be.u16,
-  ttl: be.u8,
-  protocol: be.u8,
-  header_checksum: be.u16,
-  source: be.u32,
-  destination: be.u32,
-  options: be.bytes({ length: ["*", ["-", ["&", "version_ihl", 0xf], 5], 4] }),
-  payload: be.bytes({ length: ["-", "total_length", ["*", ["&", "version_ihl", 0xf], 4]] }),
+class Ipv4 extends be.def((d) => {
+  const version_ihl = d.u8() // the version (4) in the high nibble, the header's length in words in the low
+  const total_length = d.u16() // header and payload, in bytes
+  const header_length = d.mul(d.bitAnd(version_ihl, 0xf), 4)
+  return d.struct({
+    version_ihl,
+    dscp_ecn: be.u8,
+    total_length,
+    identification: be.u16,
+    flags_fragment_offset: be.u16,
+    ttl: be.u8,
+    protocol: be.u8,
+    header_checksum: be.u16,
+    source: be.u32,
+    destination: be.u32,
+    options: be.bytes({ length: d.sub(header_length, 20) }),
+    payload: be.bytes({ length: d.sub(total_length, header_length) }),
+  })
 }) {}
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
@@ -97,14 +103,14 @@ describe("IPv4", () => {
     expect(() => new Ipv4(bytes)).toThrow(/payload needs 20 bytes, but only 8 are left/)
   })
 
-  test("alloc makes a packet from the header's length and the total length", () => {
+  test("alloc needs the header's length and the total length", () => {
     const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28, ttl: 64, protocol: 17 })
     expect(structByteLength(ip)).toBe(28)
     expect(ip.options.length).toBe(0)
     expect(ip.payload.length).toBe(8)
     ip.payload.set(udpHeader)
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    // @ts-expect-error total_length is needed: the payload's length comes from it
+    // @ts-expect-error total_length is needed: it is a handle, read by the payload's length
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(TypeError)
   })
 
@@ -126,7 +132,11 @@ describe("IPv4", () => {
     ])
     expect(layoutOf(members[10]!.type)).toMatchObject({
       kind: "bytes",
-      length: ["*", ["-", ["&", "version_ihl", 15], 5], 4],
+      length: ["-", ["*", ["&", "version_ihl", 15], 4], 20],
+    })
+    expect(layoutOf(members[11]!.type)).toMatchObject({
+      kind: "bytes",
+      length: ["-", "total_length", ["*", ["&", "version_ihl", 15], 4]],
     })
   })
 })

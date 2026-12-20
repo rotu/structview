@@ -34,7 +34,7 @@ Making a view fails if the space given is shorter than the layout needs.
 
 | Topic | Decision |
 | --- | --- |
-| Declaring types | Combinators that return a **class**. No `extends defineStruct` needed; subclassing is possible but not encouraged. |
+| Declaring types | Combinators that return a **class**. A struct whose members read one another is defined in a scope: `le.def((d) => ...)` returns the class of the struct the callback returns. No `extends defineStruct` needed; subclassing is possible but not encouraged. |
 | Layout rules | Chosen by the namespace: `binary` (packed), `c`, `wgsl`, `kaitai`. Each has two combinators, as C does: `struct`, each member after the one before by the namespace's rules, and `union`, every member at the start, as long as its longest member. A `union` is a C union: every member has a fixed size, and none takes its size from another. A choice that depends on the data is a tagged union (below). Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
 | Explicit offsets | **Not a layout.** Members are placed by a namespace's rules, not by offsets written next to them. Instead every struct's layout information gives each member's offset wherever it does not depend on the bytes (`Packet[layout].members[2].byteOffset`). |
 | Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. It could be a parameter (see [Types with parameters](#types-with-parameters-and-their-context)), but types generic over byte order are not needed for now. |
@@ -45,20 +45,20 @@ Making a view fails if the space given is shorter than the layout needs.
 | Alignment | Every type has an alignment (1 for most packed types), kept in its type info. Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in a streaming layout (`binary.struct`, `kaitai.seq`) it may come from a sibling field (`le.as(le.bytes({ length: "name_length" }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. |
 | Regions | **One sizing primitive.** A region is a size (fixed, an expression, or the rest of the space) and a way to read its bytes (as bytes, through a codec, as a struct, or as items). `bytes`, a fence (`as`), a member that takes the rest, an array (a count of items, each `byteStride` apart), and a Kaitai substream are each a region, spelled for what it is used for. |
-| Variable sizes | A member's size comes from earlier sibling fields: by name (`bytes({ length: "payload_length" })`), by a path into a nested struct (`"head.n"`; so member names cannot contain dots), or by an expression, a tuple `[operator, ...operands]` whose operands are names, numbers, and other expressions: `["*", "count", 4]`, `["-", ["&", "version_ihl", 0xf], 5]`. The tuple form is provisional: one parser turns it into the core's own expression form, and one type finds the names it reads, so another form means changing those two. The operators are a subset of Kaitai's, with its integer semantics (`/` and `%` round toward negative infinity). An expression is data, not code: TypeScript infers the names it reads, so a typo is a type error and a field it reads is typed read-only; the docs can show it; and `alloc` can work out a name's value from a member's where the expression is a name with constants added or multiplied. A function stays as an escape hatch for anything else: it shows as "computed", and the values it reads must be given on alloc. |
+| Variable sizes | A member's size comes from fields read before it, through **handles**: `const count = d.u16()` declares a field, which is placed by its key in a struct (`d.struct({ count, ... })`) and read by other members: `le.bytes({ length: count })`, or an expression, `d.mul(count, 4)`, `d.sub(d.bitAnd(version_ihl, 0xf), 5)`. A handle placed in a nested struct is read from outside it the same way, so there are no paths. References are values, not names, so a typo is a JavaScript error and the types need nothing more. The operators are a subset of Kaitai's, with its integer semantics (`/` and `%` round toward negative infinity). Layout information describes an expression as data, its operator and operands with members by name (`["*", "count", 4]`), so the docs can show it. A function stays as an escape hatch for anything else: it shows as "computed", and the values it reads must be given on alloc. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Making a view | **`new Type(buffer)`** resolves the layout. Nested structs and array items are made internally, without running constructors. |
-| Fields that set the layout | **Read-only** on the view; they return the value resolved when it was made. |
+| Fields that set the layout | **Read-only** on the view; they return the value resolved when it was made. These are the fields declared as handles: a handle exists to be read by the layout, so a field declared with one is read-only and needed by `alloc`, and its type says both. A field declared with a type (`le.u16`) is writable. |
 | Writing | **Alloc, then edit**: give the values that set the layout, get a view, set the rest in place. |
 | Later-version fields | `optional(type)`, present if the space given covers it: a conditional member (below) whose condition is the space left. It comes last, as now: a condition on the space anywhere else would make the members after it ambiguous. A new version that should be a separate type is a new struct of the same fields plus more (`binary.struct({ ...v1, heave_m: f32 })`); no API for it. |
 | Conditional members | **One primitive: the tagged union.** A member whose type is chosen by a value read earlier (Kaitai's `switch-on`). A member present only when a condition holds (Kaitai's `if`) is a tagged union of that member and nothing, and `optional` is one whose condition is the space left. One combinator, `le.switch(tag, cases, otherwise?)`: the tag is a name or an expression, the cases are keyed by its value, and a condition is a switch too (`le.switch(["&", "flags", 1], { 1: le.u64 })`). The view is the union: its type is one type per case, so checking a sibling tag narrows the member (`if (m.kind === 1) m.body.celsius`). What happens when no case matches is open (question 1 below). |
 | Checks when a view is made | **Bounds only**, against what the layout needs; more bytes than that are allowed. Nothing else is checked, and nothing else throws: what to do about a wrong checksum or magic number is the caller's decision. |
 | Checksums | The type declares a checksum field's **span and algorithm** (`le.u16.check(sum16, { from: "start", to: "payload" })`), so the docs can say what it covers. The caller asks per field: `check(p, "checksum")` gives `{ actual, expected, ok }` and never throws. After editing, the caller writes a fresh value with `update(p, "checksum")`; nothing updates it automatically. |
 | Constants | Magic numbers, version tags, and must-be-zero bytes are their own field type (`le.constant(...)`), separate from checksums. `alloc` writes them. `check(p, "start")` compares one with its value and `update(p, "start")` writes it, as for a checksum. |
-| Checksum spans | A range of members by name, both included: `from` defaults to the first member, `to` to the member just before the checksum. A span cannot include the checksum itself, or an optional member. |
+| Checksum spans | A range of members by name (names of the struct's own members, as for `check`, `update` and `alloc`), both included: `from` defaults to the first member, `to` to the member just before the checksum. A span cannot include the checksum itself, or an optional member. |
 | Reading from a bigger buffer | Extra bytes are accepted without asking. A view covers what its layout resolved to, not the whole buffer, so `structByteLength(p)` is where the next record would start. Only a member that takes the rest of the space (`le.bytes()` with no length) makes the view as long as the space it is given. |
-| References from outside a struct | **Explicit inputs.** A struct refers to its own earlier fields and to inputs it declares in its options (`le.struct(members, { inputs: { channels: le.u16 } })`), and to nothing else outside it. An input takes no bytes; a view reads it like a read-only field. The struct that places it binds each input: to a sibling by name, to an expression, or to a constant (`Frame.with({ channels: "channels" })`). Kaitai's `params` are inputs, and its `_parent` and `_root` compile to inputs (see [Kaitai](#kaitai-meta-and-context)). The value an input is bound to is read when the view is made and does not change, like any field that sets the layout. |
-| Complete types | **Only a complete type makes views.** A type with a free parameter or an unbound input has no layout of its own. Making a view of it, allocating it, or placing it where nothing binds what it needs is a type error, and also an error when the type is defined, never a layout that depends on circumstance. Binding everything, with `.with(...)` or by a struct that binds it, gives a complete type. |
+| References from outside a struct | **Lexical scope.** A struct made in a `def` reads that `def`'s handles wherever in it they are placed, if they are read before it: a `Tile` struct inside a sprite sheet's `def` reads the sheet's `tile_width`. That is Kaitai's `_parent` and `_root`, made explicit. A handle in an array's item has a value per item, so only that item reads it. A type used in several places, reading different handles, is a JavaScript function that takes them (`frame(d, channels)`): binding is calling it. The values read are snapshots taken when the view is made, like any field that sets the layout. Checked when the `def` runs: each handle is placed once, in its own `def`, before what reads it. |
+| Complete types | **Only a complete type makes views.** A struct that reads handles placed outside it has no layout of its own: inside the `def` it is a member type, not a class, and only what the `def` returns makes views. (For now; it could become a class that makes no views, so that it can be extended.) A type with a free parameter is not complete either (see [Types with parameters](#types-with-parameters-and-their-context)): making a view of it, allocating it, or placing it where nothing binds the parameter is a type error, and an error when the type is defined. |
 | Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | One frozen, symbol-keyed object on the class (`T[layout]`), with minimum size, alignment, fields and offsets, and docs. No statics that change behavior. |
 | `defineStruct` | **Kept as it is, and described by the core.** Its classes keep their own accessors and behavior (a length field stays writable, and fields read their positions each time). What the field factories say about each field becomes the class's layout information, `rules: "defineStruct"`, and such a class can be a member of a struct from a combinator. `defineArray` is unchanged. |
@@ -80,7 +80,7 @@ Making a view fails if the space given is shorter than the layout needs.
 - **Fences** take their size from the region; a struct inside resolves within it, and a codec reads and writes all of it.
 - **`alloc(values)`** needs the fields that sizes come from, makes every optional member, writes constants, and takes starting values for writable members, the bytes of `bytes` members (which also size one that takes the rest), and nested structs' values, by name. A name that is not a member is a `TypeError`.
 - **Member names** that look like array indices are rejected: JavaScript lists them first, whatever order they were written in.
-- **Decided since, not implemented yet:** regions as the one sizing primitive (the code has a plan for each kind); unions of fixed-size members only (the code also allows sizes from siblings, optional members, and members that take the rest); expressions; inputs; complete types; tagged unions.
+- **Decided since, not implemented yet:** regions as the one sizing primitive (the code has a plan for each kind); unions of fixed-size members only (the code also allows sizes from siblings, optional members, and members that take the rest); handles, `def` and expressions, in place of sizes by name; complete types; tagged unions.
 - **Not yet:** C, WGSL, and Kaitai (see [Kaitai: meta and context](#kaitai-meta-and-context)), [types with parameters](#types-with-parameters-and-their-context), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
 
 ## Kept out of the core, for now
@@ -100,15 +100,18 @@ const le = binary({ endian: "little" })
 
 const reportFields = { pitch: le.f32, roll: le.f32, heave_m: le.optional(le.f32) } // heave_m: added in v2
 
-class Packet extends le.struct({
-  // `extends` optional; `const Packet = le.struct(...)` works too
-  start: le.constant(le.u16, 0x5242), // "BR"; written by alloc
-  payload_length: le.u16, // sets the layout: read-only on views
-  packet_id: le.u16,
-  src_device_id: le.u8,
-  dst_device_id: le.u8,
-  payload: le.bytes({ length: "payload_length" }),
-  checksum: le.u16.check(sum16, { from: "start", to: "payload" }), // reads as a number
+class Packet extends le.def((d) => {
+  // `extends` optional; `const Packet = le.def(...)` works too
+  const payload_length = d.u16() // a handle: the payload's size reads it, so it is read-only on views
+  return d.struct({
+    start: le.constant(le.u16, 0x5242), // "BR"; written by alloc
+    payload_length,
+    packet_id: le.u16,
+    src_device_id: le.u8,
+    dst_device_id: le.u8,
+    payload: le.bytes({ length: payload_length }),
+    checksum: le.u16.check(sum16, { from: "start", to: "payload" }), // reads as a number
+  })
 }) {}
 
 const p = new Packet(buffer) // resolve the layout, check bounds, return the view
@@ -145,7 +148,7 @@ So far every type has been complete when defined: `wgsl.mat3x3f` is one type. Bu
 - **Which context passes through:** a layout's structs bind and pass on the parameters of that layout; a fence blocks all of them, so a type in a fence is bound inside the fence or not at all. Whether a struct of one layout passes on another layout's parameters depends on how layouts mix (open question 3).
 - **A type with no parameters is a complete type,** so the binary layout is unchanged, and `wgsl.mat3x3f` stays as a name for `mat3x3` bound to `f32`. Types generic over byte order are not planned for now.
 
-Values are not parameters: Kaitai's `_parent.x` are inputs, values resolved per view (below), and one class serves them all.
+Values are not parameters: a handle read from an enclosing scope (Kaitai's `_parent.x`, below) is a value resolved per view, and one class serves them all.
 
 ## Kaitai: meta and context
 
@@ -169,12 +172,12 @@ type KaitaiMeta = {
 
 They are bound by the namespace object used to define a type, as Kaitai's `types:` tree binds them: `kaitai({ endian: "be", encoding: "ASCII" })` makes one, and `.meta({ endian: "le" })` makes a nested one that changes only the keys it names. `k.u4` has a free `endian` until something binds it. A key nothing binds is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead. These parameters are the Kaitai layout's own: other layouts' structs neither bind nor pass them on, and a fence blocks them, so a type in a fence starts from its own meta.
 
-**`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. It then becomes an **input**, a value passed to the type's resolve, and no view holds a link to its parent:
+**`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. It then becomes a **handle** of an enclosing scope, a value passed to the type's resolve, and no view holds a link to its parent:
 
-- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The Kaitai struct that places the type binds the input to its own member, under the rules for any sibling reference (earlier in a struct; then a read-only snapshot). An input a struct cannot bind moves up: `_parent._parent.x` becomes the struct's own `_parent.x`, and `_root.x` moves up to the type `new` is called on. These are the binary layout's explicit inputs, worked out from the expressions and bound where the type is placed; Kaitai's written `params` are inputs too. A type with inputs still open is not complete: to make a view of it on its own, bind them with `.with(...)`.
+- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The importer makes a type in the `def` of the type that uses it, reading that type's handle; a type used by several types is a function of the handles it reads, as Kaitai's written `params` are. `_parent._parent.x` and `_root.x` are handles of scopes further out. The rules for any handle apply: read before it is used, then a read-only snapshot.
 - **`_io.size`, `_io.pos` and `_io.eof`** in sizes, counts and conditions: the size of the region being resolved and the offset in it.
 - **`_root._io`, for absolute positions:** every view already holds the DataView of the whole buffer, so this is a base offset, a number.
-- **A calculated endianness:** the parent's resolved endianness is an implicit input of each nested type that sets none.
+- **A calculated endianness:** each nested type that sets none reads the parent's resolved endianness the same way.
 
 What does not compile out:
 
@@ -182,20 +185,19 @@ What does not compile out:
 - **Instances, through `_parent` or not.** Kaitai's laziness lets an instance read anywhere, even instances that depend on each other in a cycle, and file formats with large offset tables (ELF, ZIP) are usable only lazily. Evaluating them while resolving would read data nobody asked for; a lazy, live version needs a link to the parent's view.
 - **`repeat-until` with `_` and `_index`:** the sequence layer, not struct layouts.
 
-Only the Kaitai layout works out inputs and binds them for you; in the binary layout they are declared and bound explicitly. Nothing binds or passes on inputs across a fence or from another layout's struct, so a type placed there must be complete. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and inputs pass through it, and `_io` is the substream.
+No struct reads handles across a fence or from another layout's struct, so a type placed there must be complete. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and handles pass through it, and `_io` is the substream.
 
 **Order.** Most of this is worth doing only once the core has the layout features every namespace needs:
 
 1. Regions as the one sizing primitive, and unions of fixed-size members only, in the code as it is.
-2. Expressions for sizes and counts.
+2. Handles, `def`, and expressions, in place of sizes by name.
 3. Tagged unions (`switch-on`, `if`, and a calculated endianness), with `optional` rebuilt on them.
-4. Inputs, and complete types.
-5. Parameters, for WGSL's and C's generic types and for Kaitai's meta, which concerns definitions only, nothing at run time.
-6. Kaitai import for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
-7. `_parent`, `_root` and `_io` as inputs, after counting how many formats in Kaitai's gallery need them, and in which form.
-8. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
+4. Parameters, for WGSL's and C's generic types and for Kaitai's meta, which concerns definitions only, nothing at run time.
+5. Kaitai import for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
+6. `_parent`, `_root` and `_io` as handles, after counting how many formats in Kaitai's gallery need them, and in which form.
+7. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
 
-A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is a snapshot too, like every input, so `scale` is read-only once an instance reads it. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
+A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is a snapshot too, like every handle, so `scale` is read-only once an instance reads it. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
 
 ## Not decided yet
 

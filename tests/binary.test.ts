@@ -35,14 +35,17 @@ function sum16(bytes: Uint8Array): number {
   return sum
 }
 
-class Packet extends le.struct({
-  start: le.constant(le.u16, 0x5242),
-  payload_length: le.u16,
-  packet_id: le.u16,
-  src_device_id: le.u8,
-  dst_device_id: le.u8,
-  payload: le.bytes({ length: "payload_length" }),
-  checksum: le.u16.check(sum16, { from: "start", to: "payload" }),
+class Packet extends le.def((d) => {
+  const payload_length = d.u16()
+  return d.struct({
+    start: le.constant(le.u16, 0x5242),
+    payload_length,
+    packet_id: le.u16,
+    src_device_id: le.u8,
+    dst_device_id: le.u8,
+    payload: le.bytes({ length: payload_length }),
+    checksum: le.u16.check(sum16, { from: "start", to: "payload" }),
+  })
 }) {}
 
 function packetBytes(payload: number[], extra: number[] = []): Uint8Array {
@@ -230,7 +233,10 @@ describe("members", () => {
   })
 
   test("a nested struct that resolves its own layout", () => {
-    const Name = le.struct({ n: le.u8, text: le.as(le.bytes({ length: "n" }), le.utf8) })
+    const Name = le.def((d) => {
+      const n = d.u8()
+      return d.struct({ n, text: le.as(le.bytes({ length: n }), le.utf8) })
+    })
     const Person = le.struct({ name: Name, age: le.u8 })
     const p = Person.alloc({ name: { n: 3, text: "Ann" }, age: 40 })
     expect(structByteLength(p)).toBe(5)
@@ -241,11 +247,14 @@ describe("members", () => {
 
   test("arrays of scalars and structs", () => {
     const Point = le.struct({ x: le.i16, y: le.i16 })
-    const Shape = le.struct({
-      count: le.u8,
-      points: le.array(Point, { length: "count" }),
-      tags: le.array(le.u16, { length: 2 }),
-      rest: le.array(le.u8),
+    const Shape = le.def((d) => {
+      const count = d.u8()
+      return d.struct({
+        count,
+        points: le.array(Point, { length: count }),
+        tags: le.array(le.u16, { length: 2 }),
+        rest: le.array(le.u8),
+      })
     })
     const s = Shape.alloc({ count: 2 })
     expect(structByteLength(s)).toBe(1 + 8 + 4)
@@ -283,10 +292,9 @@ describe("members", () => {
 
   test("a fence holds a struct, sized by the outer struct", () => {
     const Inner = le.struct({ a: le.u8, more: le.optional(le.u8) })
-    const Outer = le.struct({
-      n: le.u8,
-      inner: le.as(le.bytes({ length: "n" }), Inner),
-      after: le.u8,
+    const Outer = le.def((d) => {
+      const n = d.u8()
+      return d.struct({ n, inner: le.as(le.bytes({ length: n }), Inner), after: le.u8 })
     })
     const short = new Outer(new Uint8Array([1, 10, 99]))
     expect(short.inner.a).toBe(10)
@@ -324,14 +332,6 @@ describe("members", () => {
 })
 
 describe("definition errors", () => {
-  test("a size must come from an earlier scalar member", () => {
-    expect(() =>
-      // @ts-expect-error n is not a member
-      le.struct({ data: le.bytes({ length: "n" }) }),
-    ).toThrow(TypeError)
-    expect(() => le.struct({ data: le.bytes({ length: "n" }), n: le.u8 })).toThrow(/earlier/)
-  })
-
   test("a member that takes the rest must be last", () => {
     expect(() => le.struct({ data: le.bytes(), n: le.u8 })).toThrow(/last/)
   })
@@ -345,7 +345,10 @@ describe("definition errors", () => {
   })
 
   test("array items must have a fixed size", () => {
-    const Var = le.struct({ n: le.u8, data: le.bytes({ length: "n" }) })
+    const Var = le.def((d) => {
+      const n = d.u8()
+      return d.struct({ n, data: le.bytes({ length: n }) })
+    })
     expect(() => le.array(Var, { length: 2 })).toThrow(TypeError)
   })
 })
@@ -396,7 +399,12 @@ describe("unions", () => {
 
   test("is a C union: every member has a fixed size", () => {
     // a size from another member, a member that takes the rest, and an optional member
-    expect(() => le.union({ data: le.bytes({ length: "n" }), n: le.u8 })).toThrow(TypeError)
+    expect(() =>
+      le.def((d) => {
+        const n = d.u8()
+        return d.union({ data: le.bytes({ length: n }), n })
+      }),
+    ).toThrow(TypeError)
     expect(() => le.union({ tag: le.u8, rest: le.bytes() })).toThrow(TypeError)
     expect(() => le.union({ short: le.u8, long: le.optional(le.u32) })).toThrow(TypeError)
   })
