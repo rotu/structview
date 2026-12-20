@@ -42,7 +42,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | C layout | One `c.struct`, plus combinators that emulate GCC and Clang's `packed` and C's `alignas`, for members and for whole structs; no separate packed-struct combinator. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | `wgsl.struct`, plus `align` and `size` combinators for `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
 | Alignment | Every type has an alignment (1 for most packed types), kept in its type info. Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
-| Types that are not in the language | C and WGSL structs hold only what their language can declare. Something the language has no type for, such as a zero-terminated string or a length-prefixed list, can only sit inside a **fenced region**: a member of constant size and alignment 1 (as `char name[16]` is in C), whose contents are read by any type of the neutral namespaces, exempt from C's and WGSL's memory layout conventions. |
+| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions, like a Kaitai substream. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in a streaming layout (`binary.struct`, `kaitai.seq`) it may come from a sibling field (`le.as(le.bytes({ length: "name_length" }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. |
 | Variable sizes | A member's size comes from an earlier sibling field: by name (`bytes({ length: "payload_length" })`, `["head", "n"]`), which can be documented and filled in on alloc, or by a function, an escape hatch for arithmetic that shows as "computed" and whose value must be given on alloc. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Making a view | **`new Type(buffer)`** resolves the layout. Nested structs and array items are made internally, without running constructors. |
@@ -62,7 +62,7 @@ Making a view fails if the space given is shorter than the layout needs.
 
 These came up and were dropped or moved to a layer above, because the core does not need them:
 
-- **Self-sizing members in views** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Sibling references cover the formats at hand (a checksum after a payload). Self-sizing members belong to sequences and streams.
+- **Self-sizing members in views, outside a fence** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. Sibling references cover the formats at hand (a checksum after a payload). Outside fences, self-sizing members belong to sequences and streams.
 - **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top, for the binary and Kaitai layouts (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
 - **`withFields` on struct types:** spreading the fields of one struct into another does the same.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
@@ -100,6 +100,14 @@ const q = Packet.alloc({ payload_length: 12 }) // alloc, then edit
 
 - **#15** (`claude/bold-hopper-l26ucc`) has much of the machinery: `cLayout`, `wgslLayout`, and `kaitaiLayout` work out fixed offsets by a language's rules; records (`sized`, `rest`, `repeat`, `oneOf`, codecs) resolve data-dependent sizes in a `measure` pass, read from streams, and fill in length fields on write. Records give copied snapshots, not live views, and live outside the struct classes; this design brings the two together.
 - **#14** (documentation generator) reads what field factories record about each field. The type info object (`T[layout]`) would be its source, and the generator would document sibling references by name. Its `remarks` and #15's `doc` still need to be reconciled into one form.
+
+## Fences: reading and writing the contents
+
+The fence's size is outside-in and the contents' size inside-out, reconciled as everywhere else:
+
+- **Contents shorter than the fence:** the rest of the fence is ignored when reading (a string ends at its zero byte) and zero-filled when writing, as `strncpy` does.
+- **Contents that would need more than the fence** (a string with no zero byte in its 16 bytes): the content type decides, by an option: read all of the fence, as `strnlen` does, or fail when the view is made.
+- **Writing a value too long for the fence** throws, or truncates if the content type says so.
 
 ## Not decided yet
 
