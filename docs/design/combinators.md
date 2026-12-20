@@ -97,7 +97,11 @@ const q = Packet.alloc({ payload_length: 12 }) // alloc, then edit
 ## Not decided yet
 
 1. **Explicit offsets plus variable parts:** in the explicit-offset namespace, may only the tail vary (a flexible last member, `optional` fields), may sizes come from siblings while offsets stay constant (as `array` fields do today), or may offsets come from siblings too?
-2. **Tagged unions:** `p.body` as `{ kind: 1, value: Point } | …` narrows naturally in TypeScript, but makes a wrapper object on every read of a live view. The alternative returns the case's view directly (`Point | Label`), with the tag field as the discriminant, which is cheaper but harder to type.
+2. **Tagged unions:** the tag sets the layout, so it is read-only and the case is fixed when the view is made. How `p.body` shows the case:
+   - **A. Wrapper:** `p.body` is `{ kind: 1, value: Point } | { kind: 2, value: Label } | { kind: "other", tag: number, value: Uint8Array }`. TypeScript narrows it with no help, and unknown tags have a discriminant of their own. But it is an extra layer (`p.body.value.x`), the tag appears twice, and each read makes a wrapper unless the view makes it once and keeps it.
+   - **B. The case's view:** `p.body` is `Point | Label | Uint8Array`. Cheapest and reads naturally (`p.body.x`), but TypeScript cannot connect `p.kind` to `p.body`: users need a cast, `instanceof`, or a type guard.
+   - **C. The view is the union:** the view's type is `{ kind: 1; body: Point } | { kind: 2; body: Label } | …`, so `if (p.kind === 1) p.body.x` narrows with TypeScript's own discriminated unions, and nothing is wrapped. It works only for a tag that is a direct sibling with literal values (`p.head.kind` narrows `p.head`, not `p`; a tag from a function narrows nothing), and a catch-all for unknown tags (`kind: number`) overlaps the literal cases and spoils narrowing.
+   - Leaning: C where the tag is a direct sibling, A for tags in nested structs or from functions.
 3. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
 4. **Reading from a bigger buffer:** whether `new Type(buffer)` accepts extra bytes by default or only when asked (say, with an option), and whether a view's length is then the type's or the buffer's.
 5. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
