@@ -1,0 +1,162 @@
+/**
+ * @file A 24-bit, uncompressed BMP image: a file header, an info header (`BITMAPINFOHEADER`), and
+ *   the pixels, where each row is padded to a multiple of 4 bytes. The rows' count and width come
+ *   from the info header, a nested struct, so they are paths; the row's stride is an expression.
+ */
+import { binary, check, structByteLength } from "#src/mod.ts"
+import { describe, expect, test } from "vitest"
+
+const le = binary({ endian: "little" })
+
+const FileHeader = le.struct({
+  magic: le.constant(le.u16, 0x4d42), // "BM"
+  file_size: le.u32,
+  reserved: le.u32,
+  pixel_offset: le.u32, // where the pixels start, from the start of the file
+})
+
+const InfoHeader = le.struct({
+  header_size: le.u32, // 40, or more for a newer header
+  width: le.i32,
+  height: le.i32, // positive: the rows run from the bottom up
+  planes: le.constant(le.u16, 1),
+  bits_per_pixel: le.u16,
+  compression: le.u32,
+  image_size: le.u32,
+  x_pixels_per_meter: le.i32,
+  y_pixels_per_meter: le.i32,
+  colors_used: le.u32,
+  colors_important: le.u32,
+})
+
+const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
+
+/** A row of pixels. How many there are comes from the info header. */
+class Row extends le.struct(
+  { pixels: le.array(Bgr, { length: "width" }) },
+  { inputs: { width: le.i32 } },
+) {}
+
+class Bitmap extends le.struct({
+  file: FileHeader,
+  info: InfoHeader,
+  // the rest of a header longer than BITMAPINFOHEADER, or anything else before the pixels
+  gap: le.bytes({ length: ["-", "file.pixel_offset", 54] }),
+  rows: le.array(Row.with({ width: "info.width" }), {
+    length: "info.height",
+    // each row is padded to a multiple of 4 bytes
+    byteStride: ["*", ["/", ["+", ["*", "info.width", "info.bits_per_pixel"], 31], 32], 4],
+  }),
+}) {}
+
+/** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
+function bitmapBytes(rows: number[][][], { headerSize = 40 } = {}): Uint8Array {
+  const width = rows[0]!.length
+  const stride = Math.ceil((width * 3) / 4) * 4
+  const pixelOffset = 14 + headerSize
+  const bytes = new Uint8Array(pixelOffset + stride * rows.length)
+  const view = new DataView(bytes.buffer)
+  view.setUint16(0, 0x4d42, true)
+  view.setUint32(2, bytes.length, true)
+  view.setUint32(10, pixelOffset, true)
+  view.setUint32(14, headerSize, true)
+  view.setInt32(18, width, true)
+  view.setInt32(22, rows.length, true)
+  view.setUint16(26, 1, true)
+  view.setUint16(28, 24, true)
+  rows.forEach((row, y) => bytes.set(row.flat(), pixelOffset + y * stride))
+  return bytes
+}
+
+const pixels = [
+  [
+    [1, 2, 3],
+    [4, 5, 6],
+    [7, 8, 9],
+  ],
+  [
+    [10, 11, 12],
+    [13, 14, 15],
+    [16, 17, 18],
+  ],
+]
+
+describe("BMP", () => {
+  test("reads the headers", () => {
+    const bmp = new Bitmap(bitmapBytes(pixels))
+    expect(check(bmp.file, "magic").ok).toBe(true)
+    expect(bmp.file.file_size).toBe(78)
+    expect(bmp.info.width).toBe(3)
+    expect(bmp.info.height).toBe(2)
+    expect(bmp.info.bits_per_pixel).toBe(24)
+    expect(structByteLength(bmp)).toBe(78)
+  })
+
+  test("reads the pixels row by row; each row of 9 bytes is padded to 12", () => {
+    const bmp = new Bitmap(bitmapBytes(pixels))
+    expect(bmp.rows.length).toBe(2)
+    const top = bmp.rows.item(1)
+    expect(top).toBeInstanceOf(Row)
+    expect(top.pixels.length).toBe(3)
+    expect({ ...top.pixels.item(2) }).toEqual({ b: 16, g: 17, r: 18 })
+    expect([...bmp.rows].map((row) => [...row.pixels].map((p) => p.r))).toEqual([
+      [3, 6, 9],
+      [12, 15, 18],
+    ])
+  })
+
+  test("a row reads its width, which came from the info header", () => {
+    const bmp = new Bitmap(bitmapBytes(pixels))
+    expect(bmp.rows.item(0).width).toBe(3)
+  })
+
+  test("edits pixels in place", () => {
+    const bytes = bitmapBytes(pixels)
+    const bmp = new Bitmap(bytes)
+    bmp.rows.item(1).pixels.item(2).r = 255
+    expect(bytes[54 + 12 + 8]).toBe(255)
+  })
+
+  test("a width of 2 pixels, 6 bytes, is padded to 8", () => {
+    const bmp = new Bitmap(
+      bitmapBytes([
+        [
+          [1, 2, 3],
+          [4, 5, 6],
+        ],
+        [
+          [7, 8, 9],
+          [10, 11, 12],
+        ],
+      ]),
+    )
+    expect(structByteLength(bmp)).toBe(54 + 2 * 8)
+    expect(bmp.rows.item(1).pixels.item(0).b).toBe(7)
+  })
+
+  test("a newer, longer info header reads as its first 40 bytes; the rest is in the gap", () => {
+    const bmp = new Bitmap(bitmapBytes(pixels, { headerSize: 124 })) // BITMAPV5HEADER
+    expect(bmp.info.header_size).toBe(124)
+    expect(bmp.gap.length).toBe(124 - 40)
+    expect(bmp.rows.item(0).pixels.item(0).b).toBe(1)
+  })
+
+  test("alloc makes an image of the size given, and writes the constants", () => {
+    const bmp = Bitmap.alloc({
+      file: { pixel_offset: 54 },
+      info: { width: 2, height: 2, bits_per_pixel: 24 },
+    })
+    expect(structByteLength(bmp)).toBe(54 + 2 * 8)
+    expect(bmp.file.magic).toBe(0x4d42)
+    expect(bmp.info.planes).toBe(1)
+    expect(bmp.rows.item(1).pixels.length).toBe(2)
+    expect(() =>
+      // @ts-expect-error info.height is needed: the number of rows comes from it
+      Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, bits_per_pixel: 24 } }),
+    ).toThrow(TypeError)
+  })
+
+  test.todo(
+    "a field of a nested struct that sizes an outer member (info.width): read-only on the nested view, or only a snapshot?",
+  )
+})
