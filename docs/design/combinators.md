@@ -77,7 +77,7 @@ Making a view fails if the space given is shorter than the layout needs.
 - **Fences** take their size from the region; a struct inside resolves within it, and a codec reads and writes all of it.
 - **`alloc(values)`** needs the fields that sizes come from, makes every optional member, writes constants, and takes starting values for writable members, the bytes of `bytes` members (which also size one that takes the rest), and nested structs' values, by name. A name that is not a member is a `TypeError`.
 - **Member names** that look like array indices are rejected: JavaScript lists them first, whatever order they were written in.
-- **Not yet:** C, WGSL, and Kaitai, tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
+- **Not yet:** C, WGSL, and Kaitai (see [Kaitai: meta and context](#kaitai-meta-and-context)), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
 
 ## Kept out of the core, for now
 
@@ -129,6 +129,35 @@ The fence's size is outside-in and the contents' size inside-out, reconciled as 
 - **Contents shorter than the fence:** the rest of the fence is ignored when reading (a string ends at its zero byte) and zero-filled when writing, as `strncpy` does.
 - **Contents that would need more than the fence** (a string with no zero byte in its 16 bytes): the content type decides, by an option: read all of the fence, as `strnlen` does, or fail when the view is made.
 - **Writing a value too long for the fence** throws, or truncates if the content type says so.
+
+## Kaitai: meta and context
+
+A Kaitai type depends on its context in two ways, and the `kaitai` namespace has to model both while a layout is being built, even where the struct class it makes shows neither:
+
+- **`meta` (`endian`, `bit-endian`, `encoding`) follows how the types are written:** a type under `types:` takes each key it does not set from the type it is written in, key by key.
+- **`_parent`, `_root` and `_io` follow where the type is used:** the instance whose member it is, the outermost instance, and the region it is read from.
+- **A calculated endianness (`endian: { switch-on: … }`) is both:** a nested type with no endian of its own takes the parent's decision, made per instance.
+
+So a Kaitai definition is a **template**, specialized when a Kaitai struct places it:
+
+```ts
+type KaitaiMeta = {
+  endian?: "le" | "be" | EndianSwitch // a switch is decided per view, when the layout is resolved
+  bitEndian?: "le" | "be"
+  encoding?: string
+}
+```
+
+- **Meta is carried by the namespace object used to define a type**, as Kaitai's `types:` tree carries it. `kaitai({ endian: "be", encoding: "ASCII" })` makes one; `.meta({ endian: "le" })` makes a nested one that changes only the keys it names. `k.u4` is neutral until a struct places it. A key nothing sets is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead.
+- **`_parent`, `_root` and `_io` are inputs a type declares, not properties.** A type whose expressions read `_parent.entry_size` has an input of that name; neither its class nor its views have a `_parent` property. The Kaitai struct that places it binds the input to its own member `entry_size`, under the rules for any sibling reference (earlier in a struct; then a read-only snapshot). An input a struct cannot bind moves up: `_parent._parent.x` becomes the struct's own `_parent.x`, and `_root.x` moves up to the type `new` is called on. A type with inputs still open is made on its own only if they are passed (`new Entry(buffer, { inputs: { "_parent.entry_size": 16 } })`), and its type says so. This is Kaitai's `params`, worked out from the expressions; written `params` use the same mechanism. `_io.size` and `_io.pos` are the size of the region the type is resolved in and its offset there.
+- **A calculated endianness travels the same way:** the parent's resolved endianness is an implicit input of each nested type that sets none.
+- **One class per template and meta.** Bound inputs are values, resolved with the parent and kept in the view's state, so one class serves every place a type is used; only meta makes separate classes (an `le` and a `be` class, cached per template). A calculated endianness is a tagged union of the two.
+
+**Only the Kaitai layout has these.** `KaitaiMeta` and the inputs are not part of the core's other layouts: `binary`, `c` and `wgsl` members are already complete when defined, and their structs neither pass meta down nor bind or forward inputs. A fence blocks them entirely: a type in a fence starts from its own meta, whatever surrounds the fence, and a Kaitai type placed in a fence or in another layout's struct must have no inputs left open. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and inputs pass through it, and `_io` is the substream.
+
+What the core needs for this: members that are templates (`instantiate(context)`, called by the Kaitai struct with its meta and a scope of its members), plans with inputs they do not define, and a resolve that takes input values from the enclosing resolve or the constructor. Sizes from paths and expressions, already planned, come first. The other layouts are unchanged.
+
+Not decided: whether a value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is also a snapshot, which makes `scale` read-only because an instance reads it, or is read through a hidden link to the parent's view. Leaning: a snapshot.
 
 ## Not decided yet
 
