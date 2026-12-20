@@ -12,6 +12,7 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
+  recordField,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -368,20 +369,31 @@ export function array<const Of extends ArrayItemType>(
   }
   const ArrayClass = countedArrayClass(of, isStruct, byteStride)
   const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
-  return {
-    enumerable: true,
-    get: arrayFieldGetter(
-      Maker,
-      byteOffset,
-      byteStride,
-      itemByteLength,
-      lengthFunction(lengthOption),
-      inBytes,
-      DATAVIEW,
-      OFFSET,
-      COUNT,
-    ),
-  } as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
+  const record = {
+    kind: "array",
+    byteOffset,
+    of,
+    byteStride,
+    length: lengthOption,
+    inBytes,
+  } as const
+  return recordField(
+    {
+      enumerable: true,
+      get: arrayFieldGetter(
+        Maker,
+        byteOffset,
+        byteStride,
+        itemByteLength,
+        lengthFunction(lengthOption),
+        inBytes,
+        DATAVIEW,
+        OFFSET,
+        COUNT,
+      ),
+    },
+    record,
+  ) as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
 }
 
 /** A function giving a struct's array length from an `ArrayFieldLength`; undefined for none */

@@ -35,7 +35,8 @@ Making a view fails if the space given is shorter than the layout needs.
 | Topic | Decision |
 | --- | --- |
 | Declaring types | Combinators that return a **class**. No `extends defineStruct` needed; subclassing is possible but not encouraged. |
-| Layout rules | Chosen by the namespace's struct combinator: explicit offsets, `binary.struct` (packed), `c.struct`, `wgsl.struct`, `kaitai.seq`. Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
+| Layout rules | Chosen by the namespace: `binary` (packed), `c`, `wgsl`, `kaitai`. Each has two combinators, as C does: `struct`, each member after the one before by the namespace's rules, and `union`, every member at the start, as long as its longest member. Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
+| Explicit offsets | **Not a layout.** Members are placed by a namespace's rules, not by offsets written next to them. Instead every struct's layout information gives each member's offset wherever it does not depend on the bytes (`Packet[layout].members[2].byteOffset`). |
 | Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. |
 | Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
@@ -57,14 +58,17 @@ Making a view fails if the space given is shorter than the layout needs.
 | References to an enclosing struct | **None.** A struct refers only to its own earlier fields. A length that sits outside goes in the outer struct, around the inner one. |
 | Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | One frozen, symbol-keyed object on the class (`T[layout]`), with minimum size, alignment, fields and offsets, and docs. No statics that change behavior. |
-| `defineStruct`/`defineArray` | **Rebuilt on top** of the new core as the explicit-offsets combinator. |
-| First namespaces | Explicit offsets and binary (packed). Then C and WGSL, which are small once the core exists. Kaitai last: it brings its own expression language and parameters. |
+| `defineStruct` | **Kept as it is, and described by the core.** Its classes keep their own accessors and behavior (a length field stays writable, and fields read their positions each time). What the field factories say about each field becomes the class's layout information, `rules: "defineStruct"`, and such a class can be a member of a struct from a combinator. `defineArray` is unchanged. |
+| First namespaces | Binary (packed). Then C and WGSL, which are small once the core exists. Kaitai last: it brings its own expression language and parameters. |
 
 ## Implemented so far
 
-`binary({ endian })` gives a frozen namespace, one per byte order: scalars (`u8` to `f64`, `bool`), `struct`, `bytes`, `array`, `as` (fences), `optional`, `constant`, and the codecs `utf8` and `cstring` (also `binary.utf8` and `binary.cstring`). `check`, `update`, and the `layout` symbol are exported beside it. Rules the first version settles, beyond the decisions above:
+`binary({ endian })` gives a frozen namespace, one per byte order: scalars (`u8` to `f64`, `bool`), `struct`, `union`, `bytes`, `array`, `as` (fences), `optional`, `constant`, and the codecs `utf8` and `cstring` (also `binary.utf8` and `binary.cstring`). `check`, `update`, the `layout` symbol, and `layoutOf(type)` are exported beside it. Rules the first version settles, beyond the decisions above:
 
-- **Members** are the namespace's types, struct classes from combinators, and, for interop, any scalar type (`u16` from the field factories, a type of your own) and `defineStruct` classes with a static `BYTE_LENGTH`.
+- **Members** are the namespace's types, struct classes from combinators, and, for interop, any scalar type (`u16` from the field factories, a type of your own), classes from `defineStruct`, and other `Struct` subclasses with a static `BYTE_LENGTH`. A nested struct is an instance of the class given, so a subclass's methods work on it.
+- **Unions** place every member at 0 and are as long as their longest member. A size may come from any other member, as all of them overlap. A union with an optional member or one that takes the rest takes the rest itself. A checksum cannot be a member of a union: it would cover itself.
+- **Layout information** of a struct lists its members in order, each with its type, its offset where that does not depend on the bytes, whether it is read-only, and whether another member's size comes from it. `layoutOf(type)` gives any member type's information, including scalar types with none of their own.
+- **`defineStruct` classes** list the fields their field factories made: scalars (`f32(0)`, `biguintle`, `fromDataView(type)`), `bytes`, `string` (as a fence read as UTF-8), `substruct`, and `array` with a length that is a number or another field. Fields of other kinds (`fromStruct`, `typedArray`, hand-written descriptors) are not members. The class's size is its static `BYTE_LENGTH` if it declares one, else where its last field ends when every field has a fixed size; with neither, it takes the rest of the space it is given, as a `substruct` field does.
 - **Sizes from siblings** are by name only, and name an earlier scalar member that is not optional. Paths into nested structs (`["head", "n"]`) and functions are not implemented yet. A length read from the bytes that is not a non-negative integer is a `RangeError` when the view is made, as a short buffer is.
 - **Taking the rest:** a member with no length (`le.bytes()`, `le.array(le.u8)`) takes the rest of the space, so it must be the last member. So does a struct whose last member takes the rest or is optional: nested, it must be last, or in a fence.
 - **Optional members** come last: every member after an optional one is optional. One is there if the space left covers its minimum size; if it is there but its own layout does not fit, making the view fails. An optional member cannot take the rest.
@@ -73,7 +77,7 @@ Making a view fails if the space given is shorter than the layout needs.
 - **Fences** take their size from the region; a struct inside resolves within it, and a codec reads and writes all of it.
 - **`alloc(values)`** needs the fields that sizes come from, makes every optional member, writes constants, and takes starting values for writable members, the bytes of `bytes` members (which also size one that takes the rest), and nested structs' values, by name. A name that is not a member is a `TypeError`.
 - **Member names** that look like array indices are rejected: JavaScript lists them first, whatever order they were written in.
-- **Not yet:** explicit offsets (and rebuilding `defineStruct` on the core), C, WGSL, and Kaitai, tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
+- **Not yet:** C, WGSL, and Kaitai, tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
 
 ## Kept out of the core, for now
 
@@ -128,14 +132,13 @@ The fence's size is outside-in and the contents' size inside-out, reconciled as 
 
 ## Not decided yet
 
-1. **Explicit offsets plus variable parts:** in the explicit-offset namespace, may only the tail vary (a flexible last member, `optional` fields), may sizes come from siblings while offsets stay constant (as `array` fields do today), or may offsets come from siblings too?
-2. **Tagged unions:** the tag sets the layout, so it is read-only and the case is fixed when the view is made. How `p.body` shows the case:
+1. **Tagged unions:** the tag sets the layout, so it is read-only and the case is fixed when the view is made. How `p.body` shows the case:
    - **A. Wrapper:** `p.body` is `{ kind: 1, value: Point } | { kind: 2, value: Label } | { kind: "other", tag: number, value: Uint8Array }`. TypeScript narrows it with no help, and unknown tags have a discriminant of their own. But it is an extra layer (`p.body.value.x`), the tag appears twice, and each read makes a wrapper unless the view makes it once and keeps it.
    - **B. The case's view:** `p.body` is `Point | Label | Uint8Array`. Cheapest and reads naturally (`p.body.x`), but TypeScript cannot connect `p.kind` to `p.body`: users need a cast, `instanceof`, or a type guard.
    - **C. The view is the union:** the view's type is `{ kind: 1; body: Point } | { kind: 2; body: Label } | …`, so `if (p.kind === 1) p.body.x` narrows with TypeScript's own discriminated unions, and nothing is wrapped. It works only for a tag that is a direct sibling with literal values (`p.head.kind` narrows `p.head`, not `p`; a tag from a function narrows nothing), and a catch-all for unknown tags (`kind: number`) overlaps the literal cases and spoils narrowing.
    - Leaning: C where the tag is a direct sibling, A for tags in nested structs or from functions.
-3. **Checksum spans beyond a range of members:** byte offsets, or several ranges.
-4. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
-5. **Spelling of the C combinators:** for example `c.packed(c.struct({ ... }))` and `c.alignas(8, c.uint32_t)`, or options on `c.struct`; and whether to emulate MSVC's `#pragma pack(n)` too, which caps alignment at `n` rather than 1.
-6. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
-7. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
+2. **Checksum spans beyond a range of members:** byte offsets, or several ranges.
+3. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
+4. **Spelling of the C combinators:** for example `c.packed(c.struct({ ... }))` and `c.alignas(8, c.uint32_t)`, or options on `c.struct`; and whether to emulate MSVC's `#pragma pack(n)` too, which caps alignment at `n` rather than 1.
+5. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
+6. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.

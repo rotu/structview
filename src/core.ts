@@ -1,6 +1,5 @@
 /** @file Tools for declaring a binary struct as a class with properties */
 
-import type { Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
 import {
   DATAVIEW as importedDATAVIEW,
   LENGTH as importedLENGTH,
@@ -186,44 +185,4 @@ function isResizable(buffer: ArrayBufferLike): boolean {
   return Boolean(
     (buffer as { resizable?: boolean }).resizable || (buffer as { growable?: boolean }).growable,
   )
-}
-
-/**
- * Subclass a type by adding the given property descriptors
- *
- * @param ctor Constructor for the base class
- * @param propertyDescriptors Properties to add to subclass instances
- * @returns A new class, inheriting from the base class, with the new property descriptors added
- */
-function subclassWithProperties<
-  const Ctor extends Constructor<object>,
-  const Props extends PropertyDescriptorMap,
->(ctor: Ctor, propertyDescriptors: Props): SubclassWithProperties<Ctor, MixinFromProps<Props>> {
-  return class extends ctor {
-    static {
-      Object.defineProperties(this.prototype, propertyDescriptors)
-    }
-  } as SubclassWithProperties<Ctor, MixinFromProps<Props>>
-}
-
-/**
- * Subclass struct by adding the given property descriptors
- *
- * @param propertyDescriptors Properties to add to subclass instances. If enumerable is not
- *   specified, it will default to true.
- * @returns A new class, inheriting from `Struct`, with the new property descriptors added
- */
-export function defineStruct<const Props extends PropertyDescriptorMap>(
-  propertyDescriptors: Props,
-): SubclassWithProperties<typeof Struct, MixinFromProps<Props>> {
-  function defaultEnumerable(descriptor: PropertyDescriptor) {
-    return Object.create(descriptor, { enumerable: { value: descriptor.enumerable ?? true } })
-  }
-  const newDescriptorEntries = Object.entries(propertyDescriptors).map(([name, value]) => [
-    name,
-    defaultEnumerable(value),
-  ])
-  const newDescriptors = Object.fromEntries(newDescriptorEntries) as Props
-
-  return subclassWithProperties(Struct, newDescriptors)
 }

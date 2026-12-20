@@ -1,9 +1,16 @@
 import {
+  array,
   binary,
+  bytes,
+  fromStruct,
+  string,
+  substruct,
+  u8,
   check,
   defineStruct,
   f32,
   layout,
+  layoutOf,
   structByteLength,
   structBytes,
   structByteOffset,
@@ -15,6 +22,10 @@ import {
 import { describe, expect, expectTypeOf, test } from "vitest"
 
 const le = binary({ endian: "little" })
+
+class Vec2 extends defineStruct({ x: f32(0), y: f32(4) }) {
+  static BYTE_LENGTH = 8
+}
 const be = binary({ endian: "big" })
 
 /** Sum of the bytes, modulo 2^16 */
@@ -302,9 +313,6 @@ describe("members", () => {
   })
 
   test("a class from defineStruct with a BYTE_LENGTH can be a member", () => {
-    class Vec2 extends defineStruct({ x: f32(0), y: f32(4) }) {
-      static BYTE_LENGTH = 8
-    }
     const S = le.struct({ id: le.u8, at: Vec2, n: u16 })
     expect(S[layout].byteLength).toBe(11)
     const s = S.alloc({ n: 3 })
@@ -372,4 +380,113 @@ test("a subclass keeps its methods, and alloc makes one", () => {
   expectTypeOf(p).toEqualTypeOf<Point>()
   expect(p.norm).toBe(5)
   expect(Point[layout]).toBe(Object.getPrototypeOf(Point)[layout])
+})
+
+describe("unions", () => {
+  test("every member starts at 0, and the union is as long as its longest", () => {
+    const Word = le.union({ value: le.u32, half: le.u16, bytes: le.array(le.u8, { length: 4 }) })
+    expect(Word[layout]).toMatchObject({ kind: "union", byteLength: 4, minByteLength: 4 })
+    expect(Word[layout].members.map((m) => m.byteOffset)).toEqual([0, 0, 0])
+    const w = Word.alloc({ value: 0x01020304 })
+    expect(w.half).toBe(0x0304)
+    expect([...w.bytes]).toEqual([4, 3, 2, 1])
+    w.half = 0
+    expect(w.value).toBe(0x01020000)
+  })
+
+  test("a member's size may come from any other member", () => {
+    const U = le.union({ data: le.bytes({ length: "n" }), n: le.u8 })
+    const u = new U(new Uint8Array([3, 9, 9, 9, 9]))
+    expect(u.n).toBe(3)
+    expect([...u.data]).toEqual([3, 9, 9])
+    expect(structByteLength(u)).toBe(3)
+  })
+
+  test("optional members are there if the space covers them", () => {
+    const U = le.union({ short: le.u8, long: le.optional(le.u32) })
+    expect(new U(new Uint8Array(2)).long).toBeUndefined()
+    expect(new U(new Uint8Array([1, 0, 0, 0])).long).toBe(1)
+  })
+
+  test("a union can be a member of a struct", () => {
+    const Value = le.union({ i: le.i32, f: le.f32 })
+    const Tagged = le.struct({ tag: le.u8, value: Value })
+    const t = Tagged.alloc({ value: { f: 1 } })
+    expect(Tagged[layout].byteLength).toBe(5)
+    expect(t.value.i).toBe(0x3f800000)
+  })
+
+  test("a checksum cannot be a member, as it would cover itself", () => {
+    expect(() => le.union({ a: le.u8, sum: le.u8.check(() => 0, { from: "a", to: "a" }) })).toThrow(
+      TypeError,
+    )
+  })
+})
+
+describe("defineStruct's layout information", () => {
+  const count = u8(0)
+  class Mesh extends defineStruct({
+    count,
+    flags: u16(2),
+    name: string(4, 8),
+    origin: substruct(Vec2, 12),
+    points: array(Vec2, 20, { length: count }),
+    total: fromStruct((m: { count: number }) => m.count * 2),
+  }) {
+    static BYTE_LENGTH = 64
+  }
+
+  test("lists the fields its field factories made, with their offsets", () => {
+    const info = Mesh[layout]
+    expect(info).toMatchObject({ kind: "struct", rules: "defineStruct", byteLength: 64 })
+    expect(info.members.map((m) => [m.name, m.byteOffset, m.readOnly, m.setsLayout])).toEqual([
+      ["count", 0, false, true],
+      ["flags", 2, false, false],
+      ["name", 4, false, false],
+      ["origin", 12, true, false],
+      ["points", 20, true, false],
+    ])
+    expect(info.members[0]!.type).toBe(u8)
+    expect(layoutOf(u8)).toMatchObject({ kind: "scalar", name: "u8", byteLength: 1 })
+    expect(info.members[3]!.type).toBe(Vec2)
+    expect(layoutOf(info.members[4]!.type)).toMatchObject({ kind: "array", length: "count" })
+  })
+
+  test("its size is where its fields end, without a BYTE_LENGTH", () => {
+    const Pair = defineStruct({ a: u16(0), b: f32(4) })
+    expect(Pair[layout]).toMatchObject({ byteLength: 8, minByteLength: 8 })
+    const Tail = defineStruct({ a: u16(0), rest: bytes(2) })
+    expect(Tail[layout]).toMatchObject({ byteLength: undefined, minByteLength: 2 })
+  })
+
+  test("its fields keep their behavior: a length field stays writable", () => {
+    const mesh = Mesh.alloc()
+    mesh.count = 2
+    expect(mesh.points.length).toBe(2)
+    mesh.count = 3
+    expect(mesh.points.length).toBe(3)
+    expect(mesh.total).toBe(6)
+  })
+
+  test("it can be a member of a struct from a combinator, without a BYTE_LENGTH", () => {
+    const Pair = defineStruct({ a: u16(0), b: f32(4) })
+    const S = le.struct({ id: le.u8, pair: Pair, after: le.u8 })
+    expect(S[layout].byteLength).toBe(10)
+    const s = S.alloc({ pair: { a: 7 }, after: 1 })
+    expect(s.pair.a).toBe(7)
+    expect(s.after).toBe(1)
+    expect(s.pair).toBeInstanceOf(Pair)
+  })
+})
+
+test("a nested struct is an instance of the class given, with its methods", () => {
+  class Point extends le.struct({ x: le.f32, y: le.f32 }) {
+    get norm(): number {
+      return Math.hypot(this.x, this.y)
+    }
+  }
+  const Line = le.struct({ from: Point, to: Point })
+  const line = Line.alloc({ to: { x: 3, y: 4 } })
+  expect(line.to).toBeInstanceOf(Point)
+  expect(line.to.norm).toBe(5)
 })

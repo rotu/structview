@@ -157,3 +157,54 @@ export function checkInteger(value: unknown, name: string, min: 0 | 1): number {
   }
   return value
 }
+
+/**
+ * What a field factory says about the field it made, for `defineStruct` to describe the struct's
+ * layout. Fields of other kinds, such as `fromStruct` ones, have none.
+ */
+export type FieldRecord =
+  | {
+      readonly kind: "scalar"
+      readonly byteOffset: number
+      /** A scalar type: `BYTE_LENGTH`, `decode`, and `encode` */
+      readonly type: object
+    }
+  | {
+      readonly kind: "bytes" | "string"
+      readonly byteOffset: number
+      /** `undefined` for the rest of the struct */
+      readonly byteLength: number | undefined
+    }
+  | {
+      readonly kind: "struct"
+      readonly byteOffset: number
+      /** The struct class */
+      readonly type: object
+      /** `undefined` for the rest of the struct */
+      readonly byteLength: number | undefined
+    }
+  | {
+      readonly kind: "array"
+      readonly byteOffset: number
+      readonly of: object
+      readonly byteStride: number
+      /** A number, a field's descriptor, or `undefined` for as many as fit */
+      readonly length: unknown
+      /** Whether `length` counts bytes rather than items */
+      readonly inBytes: boolean
+    }
+
+const fieldRecords = new WeakMap<object, FieldRecord>()
+
+/** Record what a field factory made, and return the field's descriptor */
+export function recordField<D extends object>(descriptor: D, record: FieldRecord): D {
+  fieldRecords.set(descriptor, record)
+  return descriptor
+}
+
+/** What the field factory that made `descriptor` said about it, if any did */
+export function fieldRecord(descriptor: unknown): FieldRecord | undefined {
+  return typeof descriptor === "object" && descriptor !== null
+    ? fieldRecords.get(descriptor)
+    : undefined
+}

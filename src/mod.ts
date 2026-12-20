@@ -4,6 +4,7 @@ import { f16be, f32be, f64be, i16be, i32be, i64be, u16be, u32be, u64be } from ".
 
 export * from "./types.ts"
 export * from "./core.ts"
+export * from "./define-struct.ts"
 export * from "./arrays.ts"
 export * from "./fields.ts"
 export {
@@ -16,6 +17,7 @@ export {
 export {
   check,
   layout,
+  layoutOf,
   update,
   type AccessOf,
   type AllocArguments,
@@ -31,7 +33,7 @@ export {
   type CodecInfo,
   type ConstantInfo,
   type Endian,
-  type ExplicitStructClass,
+  type DefinedStructClass,
   type FenceInfo,
   type LengthSource,
   type Member,
