@@ -8,6 +8,8 @@
 import { Struct, structBytes as importedStructBytes } from "./core.ts"
 import {
   COUNT as importedCOUNT,
+  arrayDefinitions,
+  recordField,
   DATAVIEW as importedDATAVIEW,
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
@@ -243,6 +245,11 @@ export function defineArray(options: {
       configurable: true,
     })
   }
+  arrayDefinitions.set((ArrayClass as { prototype: object }).prototype, {
+    of: of as object,
+    byteStride,
+    length,
+  })
   return ArrayClass
 }
 
@@ -368,7 +375,8 @@ export function array<const Of extends ArrayItemType>(
   }
   const ArrayClass = countedArrayClass(of, isStruct, byteStride)
   const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
-  return {
+  const info = { kind: "array", of, byteOffset, byteStride, length: lengthOption, inBytes } as const
+  const descriptor = {
     enumerable: true,
     get: arrayFieldGetter(
       Maker,
@@ -382,6 +390,7 @@ export function array<const Of extends ArrayItemType>(
       COUNT,
     ),
   } as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
+  return recordField(descriptor, info)
 }
 
 /** A function giving a struct's array length from an `ArrayFieldLength`; undefined for none */

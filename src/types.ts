@@ -13,6 +13,12 @@ export type SubclassWithProperties<Ctor extends Constructor<object>, Mixin> = {
 }
 
 export type TPropertyDescriptor<T> = {
+  /**
+   * What the field means, for the documentation that `@rotu/structview/doc` generates. Not part of
+   * JavaScript's property descriptors: `defineStruct` ignores it. Add it to a field by spreading,
+   * as in `{ ...u8(0), remarks: "Major version" }`. Markdown, on one line.
+   */
+  remarks?: string
   enumerable?: boolean
   configurable?: boolean
   get?(): T
