@@ -14,15 +14,21 @@ So making a struct over bytes has three stages:
 
 A format must be able to grow: a later version may append fields, so a struct has to accept bytes beyond the fields it knows about, at the top level and wherever it is nested.
 
-## Sizes and regions
+## Sizes: inside-out and outside-in
 
-**A type's size and a view's length are separate.** A type knows its _minimum size_: the least space its fields need. A view covers a _region_ whose length comes from outside the type: the buffer, a length field of the struct around it (`payload_length`), or an array's stride. The region may be longer than the minimum size; bytes past the known fields are ignored. Making a view fails only if the region is shorter than the layout needs.
+A type's size and the space it is given are separate, and the two can come from different directions:
 
-This is how today's structs already work (a struct holds its own length), and it is what makes appended fields cheap:
+- **Inside-out:** a type knows its _minimum size_, the least space its fields need.
+- **Outside-in:** where a struct is used, the space it is given comes from outside the type: the buffer, a length field of the struct around it (`payload_length`), or an array's stride.
 
-- A field added in a later version is `optional(f32)`: present if the view's region covers it, decided once when the view is made. Otherwise it reads `undefined`.
-- A struct nested in another is placed in the region the outer struct gives it, which must be at least the inner type's minimum size. A packet whose payload holds a newer, longer report still reads with the older report type.
-- An array's stride may be larger than its item's minimum size, so items can grow too.
+**The layout reconciles the two.** Each layout decides whether a type may sit in more space than its minimum size, and what happens to the rest. In C and WGSL, an array's stride follows from the element's size and alignment, so there is nothing to reconcile. In another layout, a stride larger than the element might be padding, or room for fields of a later version; that is the layout's rule, not a general one.
+
+**Reading a struct from a bigger buffer is supported.** `new Type(buffer)` can be given more bytes than the type needs, and the bytes past its known fields are ignored. That is how a format can grow:
+
+- A field added in a later version is `optional(f32)`: present if the space given covers it, decided once when the view is made. Otherwise it reads `undefined`.
+- A packet whose payload holds a newer, longer report still reads with the older report type, viewed over the payload's bytes.
+
+Making a view fails if the space given is shorter than the layout needs.
 
 ## Decisions
 
@@ -31,17 +37,17 @@ This is how today's structs already work (a struct holds its own length), and it
 | Declaring types | Combinators that return a **class**. No `extends defineStruct` needed; subclassing is possible but not encouraged. |
 | Layout rules | Chosen by the namespace's struct combinator: explicit offsets, `binary.struct` (packed), `c.struct`, `wgsl.struct`, `kaitai.seq`. Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
 | Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. |
-| Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment, and gives it a region at least that long (see above). |
+| Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
 | C and WGSL structs | Fixed minimum size, like the real languages, with at most one flexible last member. |
 | Variable sizes | A member's size comes from an earlier sibling field: by name (`bytes({ length: "payload_length" })`, `["head", "n"]`), which can be documented and filled in on alloc, or by a function, an escape hatch for arithmetic that shows as "computed" and whose value must be given on alloc. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Making a view | **`new Type(buffer)`** resolves the layout. Nested structs and array items are made internally, without running constructors. |
 | Fields that set the layout | **Read-only** on the view; they return the value resolved when it was made. |
 | Writing | **Alloc, then edit**: give the values that set the layout, get a view, set the rest in place. |
-| Later-version fields | `optional(type)`, present if the region covers it. A new version that should be a separate type is a new struct of the same fields plus more (`binary.struct({ ...v1, heave_m: f32 })`); no API for it. |
-| Checks when a view is made | **Bounds only.** Invariants (checksums, magic numbers) are checked when asked, by a function such as `throwIfInvalid(view)`; their fields read as plain values like any other. |
+| Later-version fields | `optional(type)`, present if the space given covers it. A new version that should be a separate type is a new struct of the same fields plus more (`binary.struct({ ...v1, heave_m: f32 })`); no API for it. |
+| Checks when a view is made | **Bounds only**, against what the layout needs; more bytes than that are allowed. Invariants (checksums, magic numbers) are checked when asked, by a function such as `throwIfInvalid(view)`; their fields read as plain values like any other. |
 | References to an enclosing struct | **None.** A struct refers only to its own earlier fields. A length that sits outside goes in the outer struct, around the inner one. |
-| Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`), with a stride of at least the item's minimum size. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
+| Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | One frozen, symbol-keyed object on the class (`T[layout]`), with minimum size, alignment, fields and offsets, and docs. No statics that change behavior. |
 | `defineStruct`/`defineArray` | **Rebuilt on top** of the new core as the explicit-offsets combinator. |
 | First namespaces | Explicit offsets and binary (packed). Then C and WGSL, which are small once the core exists. Kaitai last: it brings its own expression language and parameters. |
@@ -93,4 +99,5 @@ const q = Packet.alloc({ payload_length: 12 }) // alloc, then edit
 1. **Explicit offsets plus variable parts:** in the explicit-offset namespace, may only the tail vary (a flexible last member, `optional` fields), may sizes come from siblings while offsets stay constant (as `array` fields do today), or may offsets come from siblings too?
 2. **Tagged unions:** `p.body` as `{ kind: 1, value: Point } | …` narrows naturally in TypeScript, but makes a wrapper object on every read of a live view. The alternative returns the case's view directly (`Point | Label`), with the tag field as the discriminant, which is cheaper but harder to type.
 3. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
-4. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
+4. **Reading from a bigger buffer:** whether `new Type(buffer)` accepts extra bytes by default or only when asked (say, with an option), and whether a view's length is then the type's or the buffer's.
+5. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
