@@ -38,7 +38,8 @@ Making a view fails if the space given is shorter than the layout needs.
 | Layout rules | Chosen by the namespace's struct combinator: explicit offsets, `binary.struct` (packed), `c.struct`, `wgsl.struct`, `kaitai.seq`. Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
 | Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. |
 | Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
-| C and WGSL structs | Fixed minimum size, like the real languages, with at most one flexible last member. |
+| C and WGSL structs | Fixed minimum size, like the real languages, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
+| Alignment | Every type has an alignment (1 for most packed types), kept in its type info. It must be respected wherever the type is placed: in a struct of any layout, as an array item (with the stride), and where a view is made over a buffer. |
 | Variable sizes | A member's size comes from an earlier sibling field: by name (`bytes({ length: "payload_length" })`, `["head", "n"]`), which can be documented and filled in on alloc, or by a function, an escape hatch for arithmetic that shows as "computed" and whose value must be given on alloc. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Making a view | **`new Type(buffer)`** resolves the layout. Nested structs and array items are made internally, without running constructors. |
@@ -59,7 +60,7 @@ Making a view fails if the space given is shorter than the layout needs.
 These came up and were dropped or moved to a layer above, because the core does not need them:
 
 - **Self-sizing members in views** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Sibling references cover the formats at hand (a checksum after a payload). Self-sizing members belong to sequences and streams.
-- **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top: it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
+- **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top, for the binary and Kaitai layouts (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
 - **`withFields` on struct types:** spreading the fields of one struct into another does the same.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 
@@ -107,6 +108,7 @@ const q = Packet.alloc({ payload_length: 12 }) // alloc, then edit
    - Leaning: C where the tag is a direct sibling, A for tags in nested structs or from functions.
 3. **Checking constants:** whether `check(p, "start")` also works for constant fields, or constants are compared some other way (their expected value is in the type info).
 4. **Checksum spans:** which forms a span can take: a range of fields (`from`/`to`), everything before the checksum field, byte offsets, or several ranges.
-5. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
-6. **Reading from a bigger buffer:** whether `new Type(buffer)` accepts extra bytes by default or only when asked (say, with an option), and whether a view's length is then the type's or the buffer's.
-7. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
+5. **Enforcing alignment:** when an aligned type (a C or WGSL struct, say) is placed where its alignment does not hold, whether the layout pads to the next aligned offset, rejects the definition, or (for a view over a buffer, or an offset only known from the data) fails when the view is made. The answer may differ by layout: a packed layout pads nothing by definition.
+6. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
+7. **Reading from a bigger buffer:** whether `new Type(buffer)` accepts extra bytes by default or only when asked (say, with an option), and whether a view's length is then the type's or the buffer's.
+8. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
