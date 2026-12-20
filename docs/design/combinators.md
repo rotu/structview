@@ -77,7 +77,7 @@ Making a view fails if the space given is shorter than the layout needs.
 - **Fences** take their size from the region; a struct inside resolves within it, and a codec reads and writes all of it.
 - **`alloc(values)`** needs the fields that sizes come from, makes every optional member, writes constants, and takes starting values for writable members, the bytes of `bytes` members (which also size one that takes the rest), and nested structs' values, by name. A name that is not a member is a `TypeError`.
 - **Member names** that look like array indices are rejected: JavaScript lists them first, whatever order they were written in.
-- **Not yet:** C, WGSL, and Kaitai (see [Kaitai: meta and context](#kaitai-meta-and-context)), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
+- **Not yet:** C, WGSL, and Kaitai (see [Kaitai: meta and context](#kaitai-meta-and-context)), [types with parameters](#types-with-parameters-and-their-context), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
 
 ## Kept out of the core, for now
 
@@ -130,6 +130,19 @@ The fence's size is outside-in and the contents' size inside-out, reconciled as 
 - **Contents that would need more than the fence** (a string with no zero byte in its 16 bytes): the content type decides, by an option: read all of the fence, as `strnlen` does, or fail when the view is made.
 - **Writing a value too long for the fence** throws, or truncates if the content type says so.
 
+## Types with parameters, and their context
+
+So far every type has been complete when defined: `wgsl.mat3x3f` is one type. But WGSL writes `mat3x3<T>`, and a struct written once should serve for `f32` and for `f16`, with `T` given by where the struct is used. Kaitai's `meta` is the same idea. So a type may have **parameters**, and the **context** it is used in binds them.
+
+- **A parameter is an object, not a name:** `const T = wgsl.param({ of: [wgsl.f32, wgsl.f16] })`, used as `wgsl.mat3x3(T)`. Two libraries' `T`s cannot collide, and TypeScript can track which parameters a type still has and what each may be bound to. A namespace can predefine its own (Kaitai's `endian`, `bitEndian`, `encoding`). Leaning; the spelling is not decided.
+- **A type's free parameters** are its own unbound ones and its members'. They are bound explicitly (`Particle.with(T, wgsl.f16)`, which is a type) or by the context: a struct binds its members' free parameters to its own bindings, and those it has not bound stay free and become its own. A binding made inside wins over one from outside, so a type that fixes `endian` keeps it wherever it is used (Kaitai's meta inheritance), and a free one is filled in where it is used.
+- **Parameters are static: one class per type and bindings.** Bound parameters change accessors, sizes and alignments, so binding them makes a separate class, planned for those bindings and cached, so that the same bindings always give the same class (for `instanceof`, and one `Maker` per class for speed). A parameter whose value comes from the data, such as Kaitai's calculated endianness, makes a tagged union of its classes.
+- **A view needs every parameter bound.** `new Particle(buffer)` with `T` free is a type error, and throws.
+- **Which context passes through:** a layout's structs bind and pass on the parameters of that layout; a fence blocks all of them, so a type in a fence is bound inside the fence or not at all. Whether a struct of one layout passes on another layout's parameters depends on how layouts mix (open question 3).
+- **A type with no parameters is a complete type,** so the binary layout is unchanged, and `wgsl.mat3x3f` stays as a name for `mat3x3` bound to `f32`.
+
+Values are not parameters: Kaitai's `_parent.x` are inputs, values resolved per view (below), and one class serves them all.
+
 ## Kaitai: meta and context
 
 A Kaitai type depends on its context in two ways, and the `kaitai` namespace has to model both while a layout is being built, even where the struct class it makes shows neither:
@@ -138,7 +151,9 @@ A Kaitai type depends on its context in two ways, and the `kaitai` namespace has
 - **`_parent`, `_root` and `_io` follow where the type is used:** the instance whose member it is, the outermost instance, and the region it is read from.
 - **A calculated endianness (`endian: { switch-on: … }`) is both:** a nested type with no endian of its own takes the parent's decision, made per instance.
 
-So a Kaitai definition is a **template**, specialized when a Kaitai struct places it:
+In Kaitai's own generated code, `_parent` and `_root` are pointers held by every object, and `seq` is read eagerly, in order, while instances are read lazily. Its expressions cannot change anything: a child reads its parent and never writes it.
+
+**Meta is parameters.** The `kaitai` namespace predefines them:
 
 ```ts
 type KaitaiMeta = {
@@ -148,16 +163,33 @@ type KaitaiMeta = {
 }
 ```
 
-- **Meta is carried by the namespace object used to define a type**, as Kaitai's `types:` tree carries it. `kaitai({ endian: "be", encoding: "ASCII" })` makes one; `.meta({ endian: "le" })` makes a nested one that changes only the keys it names. `k.u4` is neutral until a struct places it. A key nothing sets is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead.
-- **`_parent`, `_root` and `_io` are inputs a type declares, not properties.** A type whose expressions read `_parent.entry_size` has an input of that name; neither its class nor its views have a `_parent` property. The Kaitai struct that places it binds the input to its own member `entry_size`, under the rules for any sibling reference (earlier in a struct; then a read-only snapshot). An input a struct cannot bind moves up: `_parent._parent.x` becomes the struct's own `_parent.x`, and `_root.x` moves up to the type `new` is called on. A type with inputs still open is made on its own only if they are passed (`new Entry(buffer, { inputs: { "_parent.entry_size": 16 } })`), and its type says so. This is Kaitai's `params`, worked out from the expressions; written `params` use the same mechanism. `_io.size` and `_io.pos` are the size of the region the type is resolved in and its offset there.
-- **A calculated endianness travels the same way:** the parent's resolved endianness is an implicit input of each nested type that sets none.
-- **One class per template and meta.** Bound inputs are values, resolved with the parent and kept in the view's state, so one class serves every place a type is used; only meta makes separate classes (an `le` and a `be` class, cached per template). A calculated endianness is a tagged union of the two.
+They are bound by the namespace object used to define a type, as Kaitai's `types:` tree binds them: `kaitai({ endian: "be", encoding: "ASCII" })` makes one, and `.meta({ endian: "le" })` makes a nested one that changes only the keys it names. `k.u4` has a free `endian` until something binds it. A key nothing binds is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead. These parameters are the Kaitai layout's own: other layouts' structs neither bind nor pass them on, and a fence blocks them, so a type in a fence starts from its own meta.
 
-**Only the Kaitai layout has these.** `KaitaiMeta` and the inputs are not part of the core's other layouts: `binary`, `c` and `wgsl` members are already complete when defined, and their structs neither pass meta down nor bind or forward inputs. A fence blocks them entirely: a type in a fence starts from its own meta, whatever surrounds the fence, and a Kaitai type placed in a fence or in another layout's struct must have no inputs left open. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and inputs pass through it, and `_io` is the substream.
+**`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. It then becomes an **input**, a value passed to the type's resolve, and no view holds a link to its parent:
 
-What the core needs for this: members that are templates (`instantiate(context)`, called by the Kaitai struct with its meta and a scope of its members), plans with inputs they do not define, and a resolve that takes input values from the enclosing resolve or the constructor. Sizes from paths and expressions, already planned, come first. The other layouts are unchanged.
+- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The Kaitai struct that places the type binds the input to its own member, under the rules for any sibling reference (earlier in a struct; then a read-only snapshot). An input a struct cannot bind moves up: `_parent._parent.x` becomes the struct's own `_parent.x`, and `_root.x` moves up to the type `new` is called on. A type with inputs still open is made on its own only if they are passed (`new Entry(buffer, { inputs: { "_parent.entry_size": 16 } })`), and its type says so. This is Kaitai's `params`, worked out from the expressions; written `params` use the same mechanism.
+- **`_io.size`, `_io.pos` and `_io.eof`** in sizes, counts and conditions: the size of the region being resolved and the offset in it.
+- **`_root._io`, for absolute positions:** every view already holds the DataView of the whole buffer, so this is a base offset, a number.
+- **A calculated endianness:** the parent's resolved endianness is an implicit input of each nested type that sets none.
 
-Not decided: whether a value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is also a snapshot, which makes `scale` read-only because an instance reads it, or is read through a hidden link to the parent's view. Leaning: a snapshot.
+What does not compile out:
+
+- **A field read later.** Kaitai reads it as null; here it is an error when the type is defined.
+- **Instances, through `_parent` or not.** Kaitai's laziness lets an instance read anywhere, even instances that depend on each other in a cycle, and file formats with large offset tables (ELF, ZIP) are usable only lazily. Evaluating them while resolving would read data nobody asked for; a lazy, live version needs a link to the parent's view.
+- **`repeat-until` with `_` and `_index`:** the sequence layer, not struct layouts.
+
+Inputs exist only in the Kaitai layout. A Kaitai type placed in a fence or in another layout's struct must have no inputs left open. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and inputs pass through it, and `_io` is the substream.
+
+**Order.** Most of this is worth doing only once the core has more of the layout features every namespace needs:
+
+1. Sizes and counts from paths and expressions, in the core.
+2. Tagged unions (`switch-on`, and a calculated endianness).
+3. Parameters, for WGSL's and C's generic types and for Kaitai's meta, which concerns definitions only, nothing at run time.
+4. Kaitai import for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
+5. `_parent`, `_root` and `_io` as inputs, after counting how many formats in Kaitai's gallery need them, and in which form.
+6. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
+
+Not decided: whether a value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is also a snapshot, which makes `scale` read-only because an instance reads it, or is read through a hidden link to the parent's view. A snapshot matches Kaitai, where a changed field does not reach instances already computed until they are invalidated; a link is the only way to reach a parent field read lazily. Leaning: a snapshot.
 
 ## Not decided yet
 
