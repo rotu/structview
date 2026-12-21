@@ -365,7 +365,12 @@ describe("positions, and the struct's size", () => {
     const sum8 = (bytes: Uint8Array) => bytes.reduce((s, x) => (s + x) & 0xff, 0)
     const Frame = le.struct((d) => {
       const kind = d.u8()
-      const sum = d.abs({ end: d.space }, d.checksum(d.u8, sum8)) // the last byte
+      // the last byte, over the bytes before it
+      const before = d.span(
+        0,
+        d.calc([d.space], (s) => s - 1),
+      )
+      const sum = d.abs({ end: d.space }, d.checksum(d.u8, sum8, before))
       const body = d.abs(
         d.end(kind),
         d.bytes({ length: d.calc([d.offset(sum), d.end(kind)], (s, k) => s - k) }),
@@ -443,7 +448,10 @@ describe("constraints", () => {
 
   test("update writes nested structs' constraints before the ones whose span covers them", () => {
     const Frame = le.struct((d) => {
-      const header = d.struct((h) => ({ kind: h.u8(), header_sum: h.checksum(h.u8, sum8) }))
+      const header = d.struct((h) => {
+        const kind = h.u8()
+        return { kind, header_sum: h.checksum(h.u8, sum8, h.span(kind, kind)) }
+      })
       const body = d.bytes({ length: 2 })
       return { header, body, frame_sum: d.checksum(d.u8, sum8, d.span(header, body)) }
     })
@@ -466,20 +474,49 @@ describe("constraints", () => {
     expect(update(s, "sum")).toBe(5)
   })
 
-  test("a span's ends are members or byte offsets in the struct", () => {
+  test("a span's ends are positions: values the layout gives, with members as shorthand", () => {
     const S = le.struct((d) => {
+      const n = d.static(d.u8)
       const a = d.u8()
-      const b = d.u8()
+      const b = d.bytes({ length: n })
+      const length = (x: Uint8Array) => x.length
       return {
+        n,
         a,
         b,
-        by_members: d.checksum(d.u8, (x) => x.length, d.span(a, b)),
-        by_offsets: d.checksum(d.u8, (x) => x.length, d.span(0, 2)),
-        mixed: d.checksum(d.u8, (x) => x.length, d.span(1, b)),
+        by_members: d.checksum(d.u8, length, d.span(a, b)), // from where a starts to where b ends
+        by_positions: d.checksum(d.u8, length, d.span(d.offset(a), d.end(b))),
+        by_offsets: d.checksum(d.u8, length, d.span(1, 4)),
+        by_calcs: d.checksum(
+          d.u8,
+          length,
+          d.span(
+            d.calc([n], (x) => x),
+            d.calc([d.space], (s) => s - 5), // 10 bytes in all
+          ),
+        ),
+        mixed: d.checksum(d.u8, length, d.span(2, b)),
       }
     })
-    const s = update(S.alloc())
-    expect([s.by_members, s.by_offsets, s.mixed]).toEqual([2, 2, 1])
+    const s = update(S.alloc({ n: 3 }))
+    expect([s.by_members, s.by_positions, s.by_offsets, s.by_calcs, s.mixed]).toEqual([
+      4, 4, 3, 2, 3,
+    ])
+  })
+
+  test("a span's ends read no writable field, and the span lies in the struct", () => {
+    expect(() =>
+      le.struct((d) => {
+        const at = d.u8()
+        const where = d.calc([at], (x) => x)
+        // @ts-expect-error a span's end reads only what the layout reads
+        return { at, sum: d.checksum(d.u8, sum8, d.span(where, 1)) }
+      }),
+    ).toThrow(TypeError)
+    const S = le.struct((d) => ({ a: d.u8(), sum: d.checksum(d.u8, sum8, d.span(0, 3)) }))
+    expect(() => check(new S(new Uint8Array(2)))).toThrow(RangeError)
+    const T = le.struct((d) => ({ a: d.u8(), sum: d.checksum(d.u8, sum8, d.span(2, 1)) }))
+    expect(() => check(new T(new Uint8Array(2)))).toThrow(RangeError)
   })
 
   test("expect makes a field whose value follows from others", () => {

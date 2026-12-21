@@ -139,10 +139,9 @@ interface CalcNode {
 interface SpanNode {
   readonly kind: "span"
   readonly root: Root
+  /** Where it starts and ends: positions, or members for where they start and end */
   readonly from: unknown
   readonly to: unknown
-  /** For a checksum's default span: the struct's bytes before this member */
-  readonly before: object | undefined
 }
 interface SpaceNode {
   readonly kind: "space"
@@ -481,26 +480,14 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
       static: (type: unknown) => field("static", type),
       const: (type: unknown, value: unknown) => field("const", type, { value }),
       expect: (type: unknown, value: unknown) => field("expect", type, { expected: value }),
-      checksum(type: unknown, algorithm: unknown, span?: unknown) {
+      checksum(type: unknown, algorithm: unknown, span: unknown) {
         if (typeof algorithm !== "function") throw new TypeError("algorithm must be a function")
-        const handle = {}
-        const covers =
-          span ?? newNode({ kind: "span", root, from: 0, to: undefined, before: handle })
-        const expected = newNode({
-          kind: "calc",
-          root,
-          inputs: [covers],
-          fn: algorithm as (...values: unknown[]) => unknown,
-        })
-        nodes.set(handle, {
-          kind: "scalar",
-          root,
-          role: "expect",
-          scalar: scalarOf(type, "The type"),
-          value: undefined,
-          expected,
-        })
-        return handle
+        if (nodeOf(span)?.kind !== "span") {
+          throw new TypeError("A checksum takes the bytes it covers: d.span(from, to)")
+        }
+        const fn = algorithm as (...values: unknown[]) => unknown
+        const expected = newNode({ kind: "calc", root, inputs: [span], fn })
+        return field("expect", type, { expected })
       },
       calc(inputs: unknown, fn: unknown) {
         if (!Array.isArray(inputs)) throw new TypeError("A calc's inputs must be an array")
@@ -512,8 +499,7 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
           fn: fn as (...values: unknown[]) => unknown,
         })
       },
-      span: (from: unknown, to: unknown) =>
-        newNode({ kind: "span", root, from, to, before: undefined }),
+      span: (from: unknown, to: unknown) => newNode({ kind: "span", root, from, to }),
       space: data.space,
       byteLength(value: unknown) {
         if (data.byteLength !== undefined) throw new TypeError("A struct's size is set once")
@@ -1205,6 +1191,7 @@ class Definition {
     sp: StructPlan,
     what: string,
     spans: ((view: View) => readonly [number, number])[],
+    layoutOnly = false,
   ): Live {
     if (typeof input !== "object" || input === null) return () => input
     const node = nodeOf(input)
@@ -1217,6 +1204,11 @@ class Definition {
     switch (node.kind) {
       case "scalar": {
         const e = this.fieldEntry(input as object, what)
+        if (layoutOnly && node.role === "field") {
+          throw new TypeError(
+            `${what} reads ${e.path}, a writable field: a span's ends are positions the layout gives`,
+          )
+        }
         const inside =
           e.sp.items.length === sp.items.length &&
           sp.segments.every((name, i) => e.segments[i] === name)
@@ -1239,11 +1231,12 @@ class Definition {
         return (view) => view[STATE]!.values.get(handle)
       }
       case "calc": {
-        const inputs = node.inputs.map((x) => this.liveInput(x, sp, what, spans))
+        const inputs = node.inputs.map((x) => this.liveInput(x, sp, what, spans, layoutOnly))
         const fn = node.fn
         return (view) => fn(...inputs.map((x) => x(view)))
       }
       case "span": {
+        if (layoutOnly) throw new TypeError(`${what} reads a span: a span's ends are positions`)
         const range = this.spanRange(node, sp, what)
         spans.push(range)
         return (view) => {
@@ -1273,35 +1266,34 @@ class Definition {
     sp: StructPlan,
     what: string,
   ): (view: View) => readonly [number, number] {
-    const end = (value: unknown, side: "start" | "end"): ((view: View) => number) => {
+    // A member stands for where it starts or ends; anything else is a position the layout gives
+    const end = (value: unknown, side: "start" | "end"): ((view: View) => unknown) => {
       if (typeof value === "number") {
         checkInteger(value, `An end of the span of ${what}`, 0)
         return () => value
       }
       const e = this.handles.get(value as object)
-      if (e === undefined || e.sp !== sp) {
-        throw new TypeError(`${what}: a span's ends are members of its struct, or offsets`)
+      if (e === undefined) {
+        return this.liveInput(value, sp, `An end of the span of ${what}`, [], true)
+      }
+      if (e.sp !== sp) {
+        throw new TypeError(`${what}: a span's ends are members of its struct, or positions`)
       }
       return side === "start" ? liveStart(e) : liveEnd(e)
-    }
-    if (node.before !== undefined) {
-      const e = this.fields.get(node.before)
-      if (e === undefined || e.sp !== sp) {
-        throw new TypeError(
-          `${what}: a checksum's default span is the bytes of its struct before it`,
-        )
-      }
-      const start = liveStart(e)
-      return (view) => [0, start(view)]
     }
     const from = end(node.from, "start")
     const to = end(node.to, "end")
     return (view) => {
-      const range = [from(view), to(view)] as const
-      if (range[1] < range[0]) {
-        throw new RangeError(`The span of ${what} runs from ${range[0]} back to ${range[1]}`)
+      const start = sizeValue(from(view), `The start of the span of ${what}`)
+      const stop = sizeValue(to(view), `The end of the span of ${what}`)
+      if (stop < start) {
+        throw new RangeError(`The span of ${what} runs from ${start} back to ${stop}`)
       }
-      return range
+      const size = byteLengthOf(view)
+      if (stop > size) {
+        throw new RangeError(`The span of ${what} ends at ${stop}, past the struct's ${size} bytes`)
+      }
+      return [start, stop] as const
     }
   }
 

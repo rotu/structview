@@ -248,10 +248,12 @@ export interface Span extends Input<Uint8Array, false> {
 }
 
 /**
- * An end of a span: a member of the struct (its start, or its end), or an offset in bytes from the
- * struct's start
+ * An end of a span: a position, from the struct's start, that the layout gives (a number, a
+ * read-only field, `d.offset` or `d.end`, `d.space`, or a calc of them); or a member of the struct,
+ * short for `d.offset(member)` as the start and `d.end(member)` as the end. A field as an end
+ * stands for where it is, not its value: give a field's value as a position with a calc.
  */
-export type SpanEnd = number | AnyMember
+export type SpanEnd = Value | AnyMember
 
 /** A field a scope made with `d.u16()` and the like: read and written in place */
 export type WritableField<T> = Member<T, "writable", "plain", T> & Input<T, false>
@@ -556,12 +558,12 @@ export interface Scope {
   /**
    * A checksum: `d.expect(type, d.calc([span], algorithm))`
    *
-   * @param span The bytes it covers. Defaults to the struct's bytes before the checksum.
+   * @param span The bytes it covers, `d.span(from, to)`
    */
   checksum<T>(
     type: ScalarArg<T>,
     algorithm: (bytes: Uint8Array) => NoInfer<T>,
-    span?: Span,
+    span: Span,
   ): FixedField<T>
   /**
    * A value worked out by `fn` from the values of `inputs`: numbers, fields, other calcs, spans,
@@ -572,8 +574,9 @@ export interface Scope {
     fn: (...values: InputValues<I>) => R,
   ): Calc<R, LayoutReadable<I>>
   /**
-   * Bytes of the struct, from `from` to `to`: each a member of the struct (from its start, to its
-   * end) or an offset in bytes from the struct's start
+   * Bytes of the struct, from `from` to `to`: positions from the struct's start that the layout
+   * gives, worked out when the span is read. A member stands for where it starts, as `from`, and
+   * where it ends, as `to`.
    */
   span(from: SpanEnd, to: SpanEnd): Span
   /**

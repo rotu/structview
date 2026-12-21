@@ -167,15 +167,14 @@ describe("check and update", () => {
     expect(() => check(p, "nope")).toThrow(TypeError)
   })
 
-  test("a checksum covers the struct's bytes before it by default", () => {
-    const S = le.struct((d) => ({
-      a: d.u8(),
-      b: d.u8(),
-      sum: d.checksum(d.u8, (b) => b[0]! + b[1]!),
-    }))
-    const s = S.alloc({ a: 3, b: 4 })
-    update(s, "sum")
-    expect(s.sum).toBe(7)
+  test("a checksum needs its span: there is no default", () => {
+    expect(() =>
+      le.struct((d) => ({
+        a: d.u8(),
+        // @ts-expect-error the span is required
+        sum: d.checksum(d.u8, (b: Uint8Array) => b[0]!),
+      })),
+    ).toThrow(TypeError)
   })
 })
 
