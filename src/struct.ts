@@ -597,7 +597,11 @@ interface StructPlan {
   info: StructInfo
 }
 
-type EntryKind = "scalar" | "bytes" | "array" | "fence" | "struct" | "class"
+/**
+ * What reads a member's bytes: a scalar type; bytes; an array; a codec, over a region; or a struct,
+ * over its own size or a region (a scope's struct, a struct class, or a fence holding one)
+ */
+type EntryKind = "scalar" | "bytes" | "array" | "codec" | "struct"
 
 /** A member of a struct, placed */
 interface Entry {
@@ -627,12 +631,17 @@ interface Entry {
   constOffset: number | undefined
   /** Where it ends in every view, if it does */
   constEnd: number | undefined
-  /** For a nested struct, or an array of structs a scope made: its plan */
+  /**
+   * For a struct member, its plan, if it is from a combinator; for an array of structs a scope
+   * made, its items' plan
+   */
   child: StructPlan | undefined
-  /** For a struct class, as a member or a fence's contents: its plan, if from a combinator */
-  classPlan: StructPlan | undefined
-  /** For a struct class: makes its views */
-  classMaker: ViewMaker<View> | undefined
+  /** Whether `child` is another definition's: a struct class from a combinator */
+  separate: boolean
+  /** For a struct member: makes its views */
+  Maker: ViewMaker<View> | undefined
+  /** Whether a region (a fence's) gives its size, which a struct must fill unless `prefix` */
+  region: boolean
   codec: Codec<unknown> | undefined
   prefix: boolean
   fixedSize: number | undefined
@@ -870,8 +879,9 @@ class Definition {
       constOffset: undefined,
       constEnd: undefined,
       child: undefined,
-      classPlan: undefined,
-      classMaker: undefined,
+      separate: false,
+      Maker: undefined,
+      region: false,
       codec: undefined,
       prefix: false,
       fixedSize: undefined,
@@ -900,7 +910,7 @@ class Definition {
     let entry: Entry
     if (node === undefined) {
       if (isStructClass(value)) {
-        entry = { ...base, kind: "class" } as Entry
+        entry = { ...base, kind: "struct" } as Entry
         this.classMember(entry, value)
       } else if (isScalarType(value)) {
         entry = { ...base, kind: "scalar", role: "field", scalar: value } as Entry
@@ -954,12 +964,13 @@ class Definition {
           break
         }
         case "fence": {
-          entry = { ...base, kind: "fence", prefix: node.prefix } as Entry
+          const holdsStruct = isStructClass(node.contents)
+          entry = { ...base, kind: holdsStruct ? "struct" : "codec", prefix: node.prefix } as Entry
           this.claim(node.region, `The region of ${where}`)
-          const region = nodes.get(node.region) as BytesNode
-          entry.sizeInput = region.length
+          entry.region = true
+          entry.sizeInput = (nodes.get(node.region) as BytesNode).length
           this.regions.push([node.region, entry])
-          if (isStructClass(node.contents)) this.classMember(entry, node.contents)
+          if (holdsStruct) this.classMember(entry, node.contents as object)
           else entry.codec = node.contents as Codec<unknown>
           break
         }
@@ -980,9 +991,10 @@ class Definition {
   /** A struct class as a member, or as a fence's contents */
   classMember(entry: Entry, type: object): void {
     const plan = classPlanOf(type)
-    entry.classMaker = viewMaker<View>(type as { readonly prototype: unknown })
+    entry.Maker = viewMaker<View>(type as { readonly prototype: unknown })
     if (plan !== undefined) {
-      entry.classPlan = plan
+      entry.child = plan
+      entry.separate = true
       return
     }
     // A class from defineStruct, or with a static BYTE_LENGTH: of a fixed size, or the rest
@@ -1103,13 +1115,14 @@ class Definition {
     for (const e of sp.entries) {
       const what = `The size of ${e.path}`
       this.readOffset(e, sp)
-      if (e.kind === "bytes" || e.kind === "fence" || e.kind === "array") {
+      if (e.sizeInput !== undefined) {
         if (typeof e.sizeInput === "number") {
           checkInteger(e.sizeInput, what, 0)
         } else if (e.sizeInput !== undefined) {
           e.size = this.layoutInput(e.sizeInput, what, e.order, sp, [])
           const n = nodeOf(e.sizeInput)
-          if (n?.kind === "scalar" && !e.inBytes && e.kind !== "fence" && sp.items.length === 0) {
+          const measures = e.kind === "bytes" || (e.kind === "array" && !e.inBytes)
+          if (n?.kind === "scalar" && measures && sp.items.length === 0) {
             this.fields.get(e.sizeInput as object)!.inferredFrom.push(e.segments)
           }
         }
@@ -1349,12 +1362,7 @@ class Definition {
       const fixed = e.fixedSize !== undefined && !e.optional ? e.fixedSize : undefined
       let minStart: number
       if (e.placement === "end") {
-        const known =
-          e.fixedSize !== undefined ||
-          e.kind === "bytes" ||
-          e.kind === "fence" ||
-          e.kind === "array"
-        if (e.rest || e.optional || !known) {
+        if (e.rest || e.optional || (e.fixedSize === undefined && e.sizeInput === undefined)) {
           throw new TypeError(
             `${e.path} is placed by where it ends, so its size must not depend on its own bytes or space, and it must not be optional`,
           )
@@ -1417,7 +1425,6 @@ class Definition {
           (e.role === "static" && !inItem) ||
           e.records ||
           e.child?.needsState === true ||
-          e.classPlan?.needsState === true ||
           (e.kind === "array" && !e.constArray),
       )
   }
@@ -1442,36 +1449,30 @@ class Definition {
         e.rest = e.sizeInput === undefined
         e.minSize = e.fixedSize ?? 0
         return
-      case "fence": {
+      case "codec":
         e.fixedSize = this.constOf(e.sizeInput)
         e.rest = e.sizeInput === undefined
-        const contents = e.classPlan
-        const size = contents?.fixedSize ?? e.legacySize
-        if (size !== undefined && e.fixedSize !== undefined) {
-          checkFits(size, e.fixedSize, e.prefix || contents === undefined)
-        }
-        e.minSize = Math.max(e.fixedSize ?? 0, contents?.minSize ?? e.legacyMin)
+        e.minSize = e.fixedSize ?? 0
         return
-      }
       case "struct": {
-        const child = e.child!
-        e.fixedSize = child.fixedSize
-        e.minSize = child.minSize
-        e.rest = child.spaceSized
-        return
-      }
-      case "class": {
-        const plan = e.classPlan
-        if (plan !== undefined) {
-          e.fixedSize = plan.fixedSize
-          e.minSize = plan.minSize
-          e.rest = plan.spaceSized
+        // Its own size: its plan's, or a defineStruct class's
+        const plan = e.child
+        const ownSize = plan === undefined ? e.legacySize : plan.fixedSize
+        const ownMin = plan === undefined ? e.legacyMin : plan.minSize
+        if (e.region) {
+          e.fixedSize = this.constOf(e.sizeInput)
+          e.rest = e.sizeInput === undefined
+          if (ownSize !== undefined && e.fixedSize !== undefined) {
+            checkFits(ownSize, e.fixedSize, e.prefix || plan === undefined)
+          }
+          e.minSize = Math.max(e.fixedSize ?? 0, ownMin)
         } else {
-          e.fixedSize = e.legacySize
-          e.minSize = e.legacyMin
-          e.rest = e.fixedSize === undefined
+          e.fixedSize = ownSize
+          e.minSize = ownMin
+          e.rest = plan === undefined ? ownSize === undefined : plan.spaceSized
         }
-        if (e.sp.items.length > 0 && e.fixedSize === undefined) {
+        // A struct that reads its own bytes for its layout cannot share an array item's frame
+        if (e.sp.items.length > 0 && e.fixedSize === undefined && (e.separate || !plan)) {
           throw new TypeError(
             `${e.path}: the items of an array must have a fixed size; this struct's depends on its bytes`,
           )
@@ -1524,6 +1525,7 @@ class Definition {
         e.itemKey = e.child.Class
         if (e.constArray) e.constMaker = arrayMaker(e.child.Class, e.fixedStride!, e)
       }
+      if (e.kind === "struct" && e.child !== undefined && !e.separate) e.Maker = e.child.Maker
     }
     for (const e of sp.entries) {
       Object.defineProperty(Class.prototype, e.name, {
@@ -1548,8 +1550,7 @@ class Definition {
   }
 
   memberInfo(e: Entry): MemberInfo {
-    const readOnly =
-      e.kind === "scalar" ? e.role !== "field" : e.kind === "fence" ? e.codec === undefined : true
+    const readOnly = e.kind === "scalar" ? e.role !== "field" : e.kind !== "codec"
     const info: MemberInfo = {
       name: e.name,
       type: (e.kind === "scalar" && !e.optional ? e.scalar : e.type) as AnyMember,
@@ -1626,7 +1627,9 @@ class Definition {
           case "array":
             info = this.arrayInfo(e)
             break
-          case "fence": {
+          case "codec":
+          case "struct": {
+            if (!e.region) break
             const region = nodes.get(e.object) as FenceNode
             info = Object.freeze({
               kind: "fence",
@@ -1900,33 +1903,25 @@ function memberSize(
       return e.fixedSize!
     case "bytes":
       return e.fixedSize ?? sizedBy(e, ctx, frame, room, values)
-    case "fence": {
-      const size =
-        e.fixedSize ??
-        (e.size === undefined && ctx.alloc !== undefined && room === Infinity
-          ? fenceAllocSize(e, ctx, values)
-          : sizedBy(e, ctx, frame, room, values))
-      const plan = e.classPlan
-      if (plan !== undefined) {
-        frame.children[i] = resolveClass(plan, ctx, at, size, !e.prefix, values?.[e.name])
-      } else if (e.classMaker !== undefined && e.legacyMin > size) {
-        throwTooShort(e.path, e.legacyMin, size)
-      }
-      return size
-    }
+    case "codec":
+      return e.fixedSize ?? regionSize(e, frame, ctx, room, values)
     case "struct": {
-      const child = resolve(e.child!, ctx, at, room, false, values?.[e.name] as Values)
-      frame.children[i] = child
-      return child.size
-    }
-    case "class": {
-      const plan = e.classPlan
+      const size = e.region ? (e.fixedSize ?? regionSize(e, frame, ctx, room, values)) : undefined
+      const plan = e.child
       if (plan === undefined) {
-        return e.fixedSize ?? (ctx.alloc !== undefined && room === Infinity ? 0 : room)
+        // A class from defineStruct: of its own size, or the rest
+        if (size === undefined)
+          return e.fixedSize ?? (ctx.alloc !== undefined && room === Infinity ? 0 : room)
+        if (e.legacyMin > size) throwTooShort(e.path, e.legacyMin, size)
+        return size
       }
-      const child = resolveClass(plan, ctx, at, room, false, values?.[e.name])
+      const exact = e.region && !e.prefix
+      const own = values?.[e.name]
+      const child = e.separate
+        ? resolveClass(plan, ctx, at, size ?? room, exact, own)
+        : resolve(plan, ctx, at, size ?? room, exact, own as Values)
       frame.children[i] = child
-      return child?.size ?? plan.fixedSize!
+      return size ?? child?.size ?? plan.fixedSize!
     }
     case "array":
       return arraySize(e, frame, ctx, room, values)
@@ -1971,6 +1966,19 @@ function sizedBy(
   return bytesValue(e.path, value).length
 }
 
+/** The size of a fence's region: its length, or the rest (for `alloc`, from the value given) */
+function regionSize(
+  e: Entry,
+  frame: Frame,
+  ctx: Ctx,
+  room: number,
+  values: Values | undefined,
+): number {
+  return e.size === undefined && ctx.alloc !== undefined && room === Infinity
+    ? fenceAllocSize(e, ctx, values)
+    : sizedBy(e, ctx, frame, room, values)
+}
+
 /** `alloc`'s size for a fence that takes the rest, from its value */
 function fenceAllocSize(e: Entry, ctx: Ctx, values: Values | undefined): number {
   const value = values?.[e.name]
@@ -1981,15 +1989,9 @@ function fenceAllocSize(e: Entry, ctx: Ctx, values: Values | undefined): number 
     }
     return e.codec.byteLengthOf(value)
   }
-  if (e.classPlan !== undefined) {
-    return resolve(
-      e.classPlan,
-      newCtx(undefined, value as Values),
-      0,
-      Infinity,
-      false,
-      value as Values,
-    ).size
+  if (e.child !== undefined) {
+    return resolve(e.child, newCtx(undefined, value as Values), 0, Infinity, false, value as Values)
+      .size
   }
   throw new TypeError(`alloc cannot size ${e.path} from a value`)
 }
@@ -2235,10 +2237,7 @@ function writeLayout(sp: StructPlan, frame: Frame, dv: DataView, base: number): 
       continue
     }
     const child = frame.children[i]
-    const plan = e.child ?? e.classPlan
-    if (child !== undefined && plan !== undefined && e.kind !== "array") {
-      writeLayout(plan, child, dv, at)
-    }
+    if (child !== undefined && e.kind === "struct") writeLayout(e.child!, child, dv, at)
   }
 }
 
@@ -2248,7 +2247,7 @@ function hasConstants(sp: StructPlan): boolean {
   if (has === undefined) {
     has = sp.entries.some((e) => {
       if (e.role === "const") return true
-      const plan = e.kind === "array" ? itemPlanOf(e) : (e.child ?? e.classPlan)
+      const plan = e.kind === "array" ? itemPlanOf(e) : e.child
       return plan !== undefined && hasConstants(plan)
     })
     constantPlans.set(sp, has)
@@ -2314,14 +2313,10 @@ function assign(sp: StructPlan, view: View, values: Values): void {
         bytes.set(source)
         break
       }
-      case "fence":
-        if (e.codec !== undefined) {
-          target[name] = value
-          break
-        }
-      // falls through: a fence holding a struct
-      case "struct":
-      case "class": {
+      case "codec":
+        target[name] = value
+        break
+      case "struct": {
         if (typeof value !== "object" || value === null) {
           throw new TypeError(`alloc takes an object of values for ${e.path}`)
         }
@@ -2461,13 +2456,10 @@ function baseDescriptorOf(e: Entry): Descriptor {
         },
       }
     }
-    case "fence":
-      if (e.codec !== undefined) return codecDescriptor(e.codec, start, size)
-      return viewDescriptor(e.classMaker!, index, start, size)
+    case "codec":
+      return codecDescriptor(e.codec!, start, size)
     case "struct":
-      return viewDescriptor(e.child!.Maker, index, start, size)
-    case "class":
-      return viewDescriptor(e.classMaker!, index, start, size)
+      return viewDescriptor(e.Maker!, index, start, size)
   }
 }
 
@@ -2769,9 +2761,7 @@ function* inside(view: View, e: Entry): Generator<readonly [string, View, Struct
     for (let i = 0; i < items.length; i++) yield [`${e.name}.${i}`, items.item(i) as View, plan]
     return
   }
-  if (e.kind !== "struct" && e.kind !== "class" && e.kind !== "fence") return
-  const plan = e.child ?? e.classPlan
-  if (plan !== undefined) yield [e.name, target[e.name] as View, plan]
+  if (e.kind === "struct" && e.child !== undefined) yield [e.name, target[e.name] as View, e.child]
 }
 
 function failing(view: View, sp: StructPlan, prefix: string, found: string[]): void {
