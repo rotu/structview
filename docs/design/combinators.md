@@ -35,16 +35,16 @@ Making a view fails if the space given is shorter than the layout needs.
 | Topic | Decision |
 | --- | --- |
 | Declaring types | Combinators that return a **class**. `le.struct(members)` for a struct whose members are types; `le.struct((d) => members)` for one whose members refer to one another: the callback gets the struct's **scope**, `d`, which makes members with an identity the rest of the definition can use (`d.u16()`, `d.bytes()`), and returns the members, in order. The two are one thing: `le.struct(members)` is `le.struct(() => members)`, and so is `d.struct(...)` inside a scope. No `extends defineStruct` needed; subclassing is possible but not encouraged. |
-| Layout rules | Chosen by the namespace: `binary` (packed), `c`, `wgsl`, `kaitai`. Each has two combinators, as C does: `struct`, each member after the one before by the namespace's rules, and `union`, every member at the start, as long as its longest member. A `union` of members is a C union: every member has a fixed size, and none takes its size from another. A choice that depends on the data is a tagged union (below). Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
-| Positions and sizes of structs | **Two modifiers, and one size.** In the binary and Kaitai layouts, a member may say where it goes: `d.rel(2, d.u32)` places it 2 bytes after where it would naturally go, and the next member follows it; `d.abs(pixel_offset, rows)` places it at an offset from the struct's start, outside the sequence, so the next member follows the one before it. A plain member is `d.rel(0, member)`. An offset is a number, a static field, or a calc, read by the rules for sizes, and must not be negative. Members may overlap: an overlay is members at the same `abs`, and `le.union(members)` is a struct of members each at `abs(0)`. Without more, a struct covers its sequence and every `abs` member. `d.byteLength(value)` sets the struct's size instead, from a number, a static field, or a calc: its members must fit, bytes past them are not read, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. Layout information gives each member's offset wherever it does not depend on the bytes (`Packet[layout].members[2].byteOffset`), and its `abs` or `rel` offset where one was given. C and WGSL place members by their own rules, so they have neither modifier (WGSL has `align` and `size`). |
-| Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. It could be a parameter (see [Types with parameters](#types-with-parameters-and-their-context)), but types generic over byte order are not needed for now. |
+| Layout rules | Chosen by the namespace: `binary` (packed), `c`, `wgsl`. Kaitai is not a layout: a .ksy spec imports to binary structs (see [Kaitai import](#kaitai-import)). Each has two combinators, as C does: `struct`, each member after the one before by the namespace's rules, and `union`, every member at the start, as long as its longest member. A `union` of members is a C union: every member has a fixed size, and none takes its size from another. A choice that depends on the data is a tagged union (below). Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). |
+| Positions and sizes of structs | **Two modifiers, and one size.** In the binary layout, a member may say where it goes: `d.rel(2, d.u32)` places it 2 bytes after where it would naturally go, and the next member follows it; `d.abs(pixel_offset, rows)` places it at an offset from the struct's start, outside the sequence, so the next member follows the one before it. A plain member is `d.rel(0, member)`. An offset is a number, a static field, or a calc, read by the rules for sizes, and must not be negative. Members may overlap: an overlay is members at the same `abs`, and `le.union(members)` is a struct of members each at `abs(0)`. Without more, a struct covers its sequence and every `abs` member. `d.byteLength(value)` sets the struct's size instead, from a number, a static field, or a calc: its members must fit, bytes past them are not read, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. Layout information gives each member's offset wherever it does not depend on the bytes (`Packet[layout].members[2].byteOffset`), and its `abs` or `rel` offset where one was given. C and WGSL place members by their own rules, so they have neither modifier (WGSL has `align` and `size`). |
+| Byte order | Set per namespace (`binary({ endian: "big" })`): the namespace's types take it. Hand-written types do not need to be generic over byte order. Kaitai import does, for byte order a type takes from where it is used or from the data, so there it becomes a parameter of the binary namespace (see [Kaitai import](#kaitai-import)). |
 | Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
 | C layout | One `c.struct`, plus combinators that emulate GCC and Clang's `packed` and C's `alignas`, for members and for whole structs; no separate packed-struct combinator. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | `wgsl.struct`, plus `align` and `size` combinators for `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
 | Alignment | Every type has an alignment (1 for most packed types), kept in its type info. Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
-| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in a streaming layout (`binary.struct`, `kaitai.seq`) it may come from a field (`d.as(d.bytes({ length: name_length }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. |
-| Regions | **One sizing primitive.** A region is a size (fixed, a field, a calc, or the rest of the space) and a way to read its bytes (as bytes, through a codec, as a struct, or as items). `bytes`, a fence (`as`), a member that takes the rest, an array (a count of items, each `byteStride` apart), and a Kaitai substream are each a region, spelled for what it is used for. |
+| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: a codec, or a struct of another layout. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in the binary layout it may come from a field (`d.as(d.bytes({ length: name_length }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. A region holding a struct of the same layout (`d.as(d.bytes({ length: n }), d.struct(...))`, Kaitai's `size` with `type`) is not a fence: the struct resolves within the region's size, and lexical scope and parameters pass through it. |
+| Regions | **One sizing primitive.** A region is a size (fixed, a field, a calc, or the rest of the space) and a way to read its bytes (as bytes, through a codec, as a struct, or as items). `bytes`, a fence (`as`), a member that takes the rest, an array (a count of items, each `byteStride` apart), and a sized struct (Kaitai's substream) are each a region, spelled for what it is used for. |
 | Variable sizes | A member's size comes from fields placed before it. A size is a number, a static field (`d.bytes({ length: payload_length })`, `d.array(Point, { length: count })`, `d.array(frame, { byteLength: data_size })`), or a **calc**: a JavaScript function of fields, made by the scope with the fields it reads, `d.calc([version_ihl], (v) => (v & 0xf) * 4)`. A calc may read other calcs, and TypeScript types its parameters from what it reads. Where a field gives a size directly, `alloc` can fill it in from the member's value (the relation is the identity), so there is no separate length-field declaration. A field placed in a nested struct is read from outside it the same way, so there are no paths. References are values, not names, so a typo is a JavaScript error. A calc's function is opaque: layout information gives a size as a number, a field by name (dotted into nested structs, `"format.block_align"`), or `{ kind: "calc", reads: [...] }`, the fields it reads in the end. Kaitai's expression language compiles to calcs in the Kaitai importer, with Kaitai's semantics; the core has no operators. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Making a view | **`new Type(buffer)`** resolves the layout. Nested structs and array items are made internally, without running constructors. |
@@ -62,7 +62,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | One frozen, symbol-keyed object on the class (`T[layout]`), with minimum size, alignment, fields and offsets, and docs. No statics that change behavior. |
 | `defineStruct` | **Kept as it is, and described by the core.** Its classes keep their own accessors and behavior (a length field stays writable, and fields read their positions each time). What the field factories say about each field becomes the class's layout information, `rules: "defineStruct"`, and such a class can be a member of a struct from a combinator. `defineArray` is unchanged. |
-| First namespaces | Binary (packed). Then C and WGSL, which are small once the core exists. Kaitai last: it brings its own expression language, compiled to calcs, and parameters. |
+| First namespaces | Binary (packed). Then C and WGSL, which are small once the core exists. Kaitai import last, to binary structs: it needs bitfields and parameters in the core, and compiles its expression language to calcs. |
 
 ## Implemented so far
 
@@ -81,14 +81,14 @@ Making a view fails if the space given is shorter than the layout needs.
 - **`alloc(values)`** needs the fields that sizes come from, makes every optional member, writes constants, and takes starting values for writable members, the bytes of `bytes` members (which also size one that takes the rest), and nested structs' values, by name. A name that is not a member is a `TypeError`.
 - **Member names** that look like array indices are rejected: JavaScript lists them first, whatever order they were written in.
 - **Decided since, not implemented yet:** regions as the one sizing primitive (the code has a plan for each kind); unions of fixed-size members only (the code also allows sizes from siblings, optional members, and members that take the rest); scopes, static fields, calcs, positions (`rel`, `abs`) and struct sizes (`byteLength`), and constraints (constants written by `alloc`, derived fields by `update`), in place of sizes, constants, and checksum spans by name; complete types; tagged unions.
-- **Not yet:** C, WGSL, and Kaitai (see [Kaitai: meta and context](#kaitai-meta-and-context)), [types with parameters](#types-with-parameters-and-their-context), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
+- **Not yet:** C, WGSL, Kaitai import (see [Kaitai import](#kaitai-import)), bitfields, [types with parameters](#types-with-parameters-and-their-context), tagged unions, sequences of variable-size items, streams, and documentation text in the layout information.
 
 ## Kept out of the core, for now
 
 These came up and were dropped or moved to a layer above, because the core does not need them:
 
 - **Self-sizing members in views, outside a fence** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. Sibling references cover the formats at hand (a checksum after a payload). Outside fences, self-sizing members belong to sequences and streams.
-- **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top, for the binary and Kaitai layouts (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
+- **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top, for the binary layout (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
 - **`withFields` on struct types:** spreading the fields of one struct into another does the same.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 
@@ -145,18 +145,37 @@ The fence's size is outside-in and the contents' size inside-out, reconciled as 
 
 So far every type has been complete when defined: `wgsl.mat3x3f` is one type. But WGSL writes `mat3x3<T>`, and a struct written once should serve for `f32` and for `f16`, with `T` given by where the struct is used. Kaitai's `meta` is the same idea. So a type may have **parameters**, and the **context** it is used in binds them.
 
-- **A parameter is an object, not a name:** `const T = wgsl.param({ of: [wgsl.f32, wgsl.f16] })`, used as `wgsl.mat3x3(T)`. Two libraries' `T`s cannot collide, and TypeScript can track which parameters a type still has and what each may be bound to. A namespace can predefine its own (Kaitai's `endian`, `bitEndian`, `encoding`). Leaning; the spelling is not decided.
+- **A parameter is an object, not a name:** `const T = wgsl.param({ of: [wgsl.f32, wgsl.f16] })`, used as `wgsl.mat3x3(T)`. Two libraries' `T`s cannot collide, and TypeScript can track which parameters a type still has and what each may be bound to. A namespace can predefine its own (the binary namespace's `endian`, `bitEndian`, and `encoding`, for Kaitai import). Leaning; the spelling is not decided.
 - **A type's free parameters** are its own unbound ones and its members'. They are bound explicitly (`Particle.with(T, wgsl.f16)`, which is a type) or by the context: a struct binds its members' free parameters to its own bindings, and those it has not bound stay free and become its own. A binding made inside wins over one from outside, so a type that fixes `endian` keeps it wherever it is used (Kaitai's meta inheritance), and a free one is filled in where it is used.
 - **Parameters are static: one class per type and bindings.** Bound parameters change accessors, sizes and alignments, so binding them makes a separate class, planned for those bindings and cached, so that the same bindings always give the same class (for `instanceof`, and one `Maker` per class for speed). A parameter whose value comes from the data, such as Kaitai's calculated endianness, makes a tagged union of its classes.
 - **A type with a free parameter is not complete** (see the decision): `new Particle(buffer)` with `T` free is a type error, and so is a struct that places it without binding `T`; both are also errors at run time, when the type is defined.
-- **Which context passes through:** a layout's structs bind and pass on the parameters of that layout; a fence blocks all of them, so a type in a fence is bound inside the fence or not at all. Whether a struct of one layout passes on another layout's parameters depends on how layouts mix (open question 3).
-- **A type with no parameters is a complete type,** so the binary layout is unchanged, and `wgsl.mat3x3f` stays as a name for `mat3x3` bound to `f32`. Types generic over byte order are not planned for now.
+- **Which context passes through:** a layout's structs bind and pass on the parameters of that layout, through regions holding structs of the same layout too; a struct of another layout neither binds nor passes them on, and a fence blocks all of them, so a type in a fence is bound inside the fence or not at all.
+- **A type with no parameters is a complete type,** so the binary layout is unchanged, and `wgsl.mat3x3f` stays as a name for `mat3x3` bound to `f32`. A binary namespace that binds its byte order, as every one written by hand does, makes complete types.
 
 Values are not parameters: a field read from an enclosing scope (Kaitai's `_parent.x`, below) is a value resolved per view, and one class serves them all.
 
-## Kaitai: meta and context
+## Kaitai import
 
-A Kaitai type depends on its context in two ways, and the `kaitai` namespace has to model both while a layout is being built, even where the struct class it makes shows neither:
+**Kaitai is not a layout.** With static fields, calcs, positions, struct sizes, constraints, and tagged unions in the core, a .ksy spec's `seq` places its members exactly as a binary struct does, so the importer (`fromKaitai`) makes binary structs:
+
+| Kaitai | Binary struct |
+| --- | --- |
+| `seq` | members in order |
+| `size`, `repeat: expr`, `repeat: eos` | a region: a static field, a calc, or the rest |
+| `size` with `type` (a substream) | a region holding a struct, which scope and parameters pass through; `_io` is the region |
+| `pos` instances | `d.abs` |
+| the size of a type given by its parent | `d.byteLength`, or the region holding it |
+| `contents` | `d.const` |
+| `valid` | `d.expect` |
+| value instances | `d.calc` |
+| `switch-on`, `if` | tagged unions |
+| `_parent`, `_root` | lexical scope (below) |
+| `strz`, `str` with `encoding` | fences read through codecs |
+| expressions | calcs, compiled by the importer with Kaitai's semantics (`/` and `%` round toward negative infinity) |
+
+What Kaitai needs beyond that is not Kaitai's own, and the binary layout gets it too: **bitfields**, for `b1` to `b64` and `bit-endian` (IPv4's header length wants them as well; [not decided yet](#not-decided-yet)), and **parameters** for byte order, bit order, and encoding.
+
+A Kaitai type depends on its context in two ways, and the importer models both while it builds the structs, even where the classes it makes show neither:
 
 - **`meta` (`endian`, `bit-endian`, `encoding`) follows how the types are written:** a type under `types:` takes each key it does not set from the type it is written in, key by key.
 - **`_parent`, `_root` and `_io` follow where the type is used:** the instance whose member it is, the outermost instance, and the region it is read from.
@@ -164,17 +183,17 @@ A Kaitai type depends on its context in two ways, and the `kaitai` namespace has
 
 In Kaitai's own generated code, `_parent` and `_root` are pointers held by every object, and `seq` is read eagerly, in order, while instances are read lazily. Its expressions cannot change anything: a child reads its parent and never writes it.
 
-**Meta is parameters.** The `kaitai` namespace predefines them:
+**Meta is parameters of the binary namespace.** It predefines them:
 
 ```ts
-type KaitaiMeta = {
-  endian?: "le" | "be" | EndianSwitch // a switch is decided per view, when the layout is resolved
-  bitEndian?: "le" | "be"
+type BinaryParams = {
+  endian?: "little" | "big" | EndianSwitch // a switch is decided per view, when the layout is resolved
+  bitEndian?: "little" | "big"
   encoding?: string
 }
 ```
 
-They are bound by the namespace object used to define a type, as Kaitai's `types:` tree binds them: `kaitai({ endian: "be", encoding: "ASCII" })` makes one, and `.meta({ endian: "le" })` makes a nested one that changes only the keys it names. `k.u4` has a free `endian` until something binds it. A key nothing binds is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead. These parameters are the Kaitai layout's own: other layouts' structs neither bind nor pass them on, and a fence blocks them, so a type in a fence starts from its own meta.
+`binary({ endian: "big", encoding: "ascii" })` binds them, as every namespace written by hand does; `binary({})` leaves them free, so its `u32` has a free `endian` until something binds it. The importer makes one namespace for each type in the `types:` tree, binding the keys that type's meta sets on top of the one it is written in, as Kaitai's meta inheritance does, so most of it is settled when the spec is imported. A key nothing binds is filled in where the type is used (which also covers a calculated endianness); Kaitai reports an error there instead. These parameters are the binary layout's own: C and WGSL structs neither bind nor pass them on, and a fence blocks them, so a type in a fence starts from its own.
 
 **`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. It then becomes a **field** of an enclosing scope, read lexically, a value passed to the type's resolve, and no view holds a link to its parent:
 
@@ -188,18 +207,20 @@ What does not compile out:
 - **A field read later.** Kaitai reads it as null; here it is an error when the type is defined.
 - **Instances, through `_parent` or not.** Kaitai's laziness lets an instance read anywhere, even instances that depend on each other in a cycle, and file formats with large offset tables (ELF, ZIP) are usable only lazily. Evaluating them while resolving would read data nobody asked for; a lazy, live version needs a link to the parent's view.
 - **`repeat-until` with `_` and `_index`:** the sequence layer, not struct layouts.
+- **`process`** (XOR, zlib, and the like): it reads bytes that are not in the buffer, so its result is a copy, not a view.
 
-No struct reads fields across a fence or from another layout's struct, so a type placed there must be complete. Inside the Kaitai layout, `size:` with `type:` (a substream) is a Kaitai member, not a fence, so meta and lexical scope pass through it, and `_io` is the substream.
+No struct reads fields across a fence or from another layout's struct, so a type placed there must be complete.
 
 **Order.** Most of this is worth doing only once the core has the layout features every namespace needs:
 
 1. Regions as the one sizing primitive, and unions of fixed-size members only, in the code as it is.
 2. Scopes, static fields, calcs, positions (`rel`, `abs`), struct sizes, and constraints, in place of sizes, constants, and checksum spans by name.
 3. Tagged unions (`switch-on`, `if`, and a calculated endianness), with `optional` rebuilt on them.
-4. Parameters, for WGSL's and C's generic types and for Kaitai's meta, which concerns definitions only, nothing at run time.
-5. Kaitai import for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
-6. `_parent`, `_root` and `_io` as fields read lexically, after counting how many formats in Kaitai's gallery need them, and in which form.
-7. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
+4. Parameters, for WGSL's and C's generic types and for the binary namespace's byte order, bit order, and encoding, which concern definitions only, nothing at run time.
+5. Bitfields.
+6. Kaitai import to binary structs, for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
+7. `_parent`, `_root` and `_io` as fields read lexically, after counting how many formats in Kaitai's gallery need them, and in which form.
+8. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
 
 A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is a snapshot too, like every field the layout reads, so `scale` is read-only once an instance reads it. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
 
@@ -209,7 +230,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 2. **Checksum spans beyond one range:** several ranges.
 3. **The name of `d.static`,** a field the layout reads: `static`, `fixed`, `layout`, or another.
 4. **Sizes from bytes:** whether a calc that gives a size or a position may read a span (to sniff a version, or find a terminator) before the layout is fixed, and what `alloc` does with one.
-5. **Bitfields, and a more general constraint engine.** IPv4's header length is a nibble, read here with a calc; with bitfields it would be a field. A field that must equal a size it does not give (`d.sync(field, payload.length)`) waits for that engine.
+5. **Bitfields, and a more general constraint engine.** IPv4's header length is a nibble, read here with a calc; with bitfields it would be a field. Kaitai's `b1` to `b64` need them too, with a bit order (`bitEndian`). A field that must equal a size it does not give (`d.sync(field, payload.length)`) waits for that engine.
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
 7. **Spelling of the C combinators:** for example `c.packed(c.struct({ ... }))` and `c.alignas(8, c.uint32_t)`, or options on `c.struct`; and whether to emulate MSVC's `#pragma pack(n)` too, which caps alignment at `n` rather than 1.
 8. **What resolving a layout returns** when the bytes are incomplete, for the stream layer: a size, or how many more bytes are needed, and in what form.
