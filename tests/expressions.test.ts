@@ -27,8 +27,8 @@ describe("operators", () => {
     ["a == 7 ? 1 : 0", (d, a) => d.cond(d.eq(a, 7), 1, 0), 1],
   ])("%s, with a = 7 and b = 2", (_, expression, expected) => {
     const S = le.struct((d) => {
-      const a = d.u8()
-      const b = d.u8()
+      const a = d.static(d.u8)
+      const b = d.static(d.u8)
       return { a, b, data: d.bytes({ length: expression(d, a, b) }) }
     })
     const s = new S(new Uint8Array(2 + 32).fill(7, 0, 1).fill(2, 1, 2))
@@ -40,7 +40,7 @@ describe("values", () => {
   test("constants from code are numbers in an expression", () => {
     const RECORD_SIZE = 12
     const Table = le.struct((d) => {
-      const count = d.u16()
+      const count = d.static(d.u16)
       return { count, records: d.bytes({ length: d.mul(count, RECORD_SIZE) }) }
     })
     expect(structByteLength(new Table(new Uint8Array(40).fill(3, 0, 1)))).toBe(2 + 36)
@@ -48,7 +48,7 @@ describe("values", () => {
 
   test("an expression made once can be read by several members", () => {
     const S = le.struct((d) => {
-      const n = d.u8()
+      const n = d.static(d.u8)
       const twice = d.mul(n, 2)
       return { n, a: d.bytes({ length: twice }), b: d.bytes({ length: twice }) }
     })
@@ -59,12 +59,12 @@ describe("values", () => {
 describe("when the view is made", () => {
   test("a size that is negative, or not an integer, is an error", () => {
     const S = le.struct((d) => {
-      const n = d.u8()
+      const n = d.static(d.u8)
       return { n, data: d.bytes({ length: d.sub(n, 4) }) }
     })
     expect(() => new S(new Uint8Array([2, 0, 0, 0]))).toThrow(RangeError)
     const F = le.struct((d) => {
-      const x = d.f32()
+      const x = d.static(d.f32)
       return { x, data: d.bytes({ length: d.mul(x, 2) }) }
     })
     expect(() => new F(new Float32Array([1.25, 0, 0]))).toThrow(RangeError)
@@ -74,7 +74,7 @@ describe("when the view is made", () => {
 describe("layout information", () => {
   test("gives an expression as data: the operator, then the operands, members by name", () => {
     const S = le.struct((d) => {
-      const n = d.u8()
+      const n = d.static(d.u8)
       return { n, data: d.bytes({ length: d.mul(d.add(n, 1), 2) }) }
     })
     const info = layoutOf(S[layout].members[1]!.type)

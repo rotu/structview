@@ -10,8 +10,8 @@ import { describe, expect, test } from "vitest"
 const be = binary({ endian: "big" })
 
 class Ipv4 extends be.struct((d) => {
-  const version_ihl = d.u8() // the version (4) in the high nibble, the header's length in words in the low
-  const total_length = d.u16() // header and payload, in bytes
+  const version_ihl = d.static(d.u8) // the version (4) in the high nibble, the header's length in words in the low
+  const total_length = d.static(d.u16) // header and payload, in bytes
   const header_length = d.mul(d.bitAnd(version_ihl, 0xf), 4)
   return {
     version_ihl,
@@ -87,9 +87,10 @@ describe("IPv4", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
     ip.ttl -= 1
     expect(ip.ttl).toBe(63)
-    // read-only because the options' and the payload's lengths are read from them (not in the types yet)
-    expect(() => ((ip as { version_ihl: number }).version_ihl = 0x46)).toThrow(TypeError)
-    expect(() => ((ip as { total_length: number }).total_length = 100)).toThrow(TypeError)
+    // @ts-expect-error read-only: the options' and the payload's lengths read it
+    expect(() => (ip.version_ihl = 0x46)).toThrow(TypeError)
+    // @ts-expect-error read-only: the payload's length reads it
+    expect(() => (ip.total_length = 100)).toThrow(TypeError)
   })
 
   test("a header length, or a total length, too short for the header is an error", () => {
@@ -109,7 +110,7 @@ describe("IPv4", () => {
     expect(ip.payload.length).toBe(8)
     ip.payload.set(udpHeader)
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    // total_length is needed: the payload's length is read from it (not in the types yet)
+    // @ts-expect-error total_length is needed: the payload's length reads it
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(TypeError)
   })
 

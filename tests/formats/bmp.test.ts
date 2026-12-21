@@ -12,10 +12,10 @@ const le = binary({ endian: "little" })
 const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
 
 class Bitmap extends le.struct((d) => {
-  const pixel_offset = d.u32() // where the pixels start, from the start of the file
-  const width = d.i32()
-  const height = d.i32() // positive: the rows run from the bottom up
-  const bits_per_pixel = d.u16()
+  const pixel_offset = d.static(d.u32) // where the pixels start, from the start of the file
+  const width = d.static(d.i32)
+  const height = d.static(d.i32) // positive: the rows run from the bottom up
+  const bits_per_pixel = d.static(d.u16)
 
   const file = d.struct({
     magic: d.const(d.u16, 0x4d42), // "BM"
@@ -149,15 +149,15 @@ describe("BMP", () => {
     expect(bmp.info.planes).toBe(1)
     expect(bmp.rows.item(1).pixels.length).toBe(2)
     expect(() =>
-      // info.height is needed: the number of rows is read from it (not in the types yet)
+      // @ts-expect-error info.height is needed: the number of rows reads it
       Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, bits_per_pixel: 24 } }),
     ).toThrow(TypeError)
   })
 
   test("fields the layout reads are read-only, in the nested struct too", () => {
     const bmp = new Bitmap(bitmapBytes(pixels))
-    // read-only because the rows' width and stride are read from it (not in the types yet)
-    expect(() => ((bmp.info as { width: number }).width = 5)).toThrow(TypeError)
+    // @ts-expect-error read-only: the rows' width and stride read it
+    expect(() => (bmp.info.width = 5)).toThrow(TypeError)
     bmp.info.x_pixels_per_meter = 2835
     expect(bmp.info.x_pixels_per_meter).toBe(2835)
   })

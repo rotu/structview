@@ -12,8 +12,8 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 const le = binary({ endian: "little" })
 
 class SpriteSheet extends le.struct((d) => {
-  const tile_width = d.u8()
-  const tile_height = d.u8()
+  const tile_width = d.static(d.u8)
+  const tile_height = d.static(d.u8)
   const tile = d.struct({
     pixels: d.bytes({ length: d.mul(tile_width, tile_height) }), // 8-bit palette indices
   })
@@ -85,10 +85,40 @@ describe("a struct's scope", () => {
     expect(structByteLength(s)).toBe(2 + 6)
   })
 
-  test("a field an expression reads is read-only", () => {
+  test("a static field is read-only; sizes read only read-only fields", () => {
     const sheet = new SpriteSheet(sheetBytes(1, 1, [[1]]))
-    // read-only because the tiles' size is read from it (not in the types yet)
-    expect(() => ((sheet as { tile_width: number }).tile_width = 2)).toThrow(TypeError)
+    // @ts-expect-error read-only: the tiles' size reads it
+    expect(() => (sheet.tile_width = 2)).toThrow(TypeError)
+    expect(() =>
+      le.struct((d) => {
+        const n = d.u8()
+        // @ts-expect-error a size cannot read a writable field
+        return { n, data: d.bytes({ length: n }) }
+      }),
+    ).toThrow(TypeError)
+  })
+
+  test("a static field may have a value: a length field is a spelling of one", () => {
+    const A = le.struct((d) => {
+      const data = d.bytes()
+      return { n: d.static(d.u8, data.length), data }
+    })
+    const B = le.struct((d) => {
+      const data = d.bytes()
+      return { n: data.length.u8(), data }
+    })
+    expect(A[layout]).toEqual(B[layout])
+    expect(A.alloc({ data: new Uint8Array(3) }).n).toBe(3)
+  })
+
+  test("a field only a constraint reads stays writable", () => {
+    const S = le.struct((d) => {
+      const size = d.u8()
+      return { size, total: d.expect(d.u8, d.add(size, 2)) }
+    })
+    const s = S.alloc({ size: 1 })
+    s.size = 4
+    expect(update(s, "total")).toBe(6)
   })
 
   test("alloc needs the fields the layout reads, and makes a subclass's instance", () => {
@@ -104,9 +134,9 @@ describe("a struct's scope", () => {
       return { pixels: d.bytes({ length: d.mul(width, height) }) }
     }
     const Atlas = le.struct((d) => {
-      const icon_size = d.u8()
-      const sprite_width = d.u8()
-      const sprite_height = d.u8()
+      const icon_size = d.static(d.u8)
+      const sprite_width = d.static(d.u8)
+      const sprite_height = d.static(d.u8)
       return {
         icon_size,
         sprite_width,
@@ -122,7 +152,7 @@ describe("a struct's scope", () => {
 
   test("a nested struct can have a scope of its own, and still read the one around it", () => {
     const S = le.struct((d) => {
-      const scale = d.u8()
+      const scale = d.static(d.u8)
       const entry = d.struct((e) => {
         const name = e.bytes()
         return { name_length: name.length.u8(), name, data: e.bytes({ length: scale }) }
@@ -201,14 +231,21 @@ describe("constraints", () => {
     expect(check(s, "total").ok).toBe(true)
   })
 
-  test("a span cannot include the field it constrains (for now)", () => {
-    expect(() =>
-      le.struct((d) => {
-        const a = d.u8()
-        const sum = d.checksum(d.u8, () => 0, d.span(0, 2))
-        return { a, sum }
-      }),
-    ).toThrow(TypeError)
+  test("a span is bytes: it may cover the checksum's own, which the function gets as they are", () => {
+    let seen: number[] = []
+    const S = le.struct((d) => ({
+      a: d.u8(),
+      sum: d.checksum(
+        d.u8,
+        (bytes) => {
+          seen = [...bytes]
+          return 0
+        },
+        d.span(0, 2),
+      ),
+    }))
+    check(new S(new Uint8Array([5, 9])), "sum")
+    expect(seen).toEqual([5, 9])
   })
 })
 
@@ -216,7 +253,7 @@ describe("definition errors", () => {
   test("a field is read after it is placed", () => {
     expect(() =>
       le.struct((d) => {
-        const n = d.u8()
+        const n = d.static(d.u8)
         return { data: d.bytes({ length: n }), n }
       }),
     ).toThrow(/earlier/)
@@ -229,7 +266,9 @@ describe("definition errors", () => {
   })
 
   test("a field read but never placed is an error", () => {
-    expect(() => le.struct((d) => ({ data: d.bytes({ length: d.u8() }) }))).toThrow(TypeError)
+    expect(() => le.struct((d) => ({ data: d.bytes({ length: d.static(d.u8) }) }))).toThrow(
+      TypeError,
+    )
   })
 
   test("a member is placed once", () => {
@@ -244,7 +283,7 @@ describe("definition errors", () => {
   test("a field from another struct's scope is an error", () => {
     let leaked: Expr = 0
     le.struct((d) => {
-      const n = d.u8()
+      const n = d.static(d.u8)
       leaked = n
       return { n }
     })
@@ -256,7 +295,7 @@ describe("definition errors", () => {
   test("a field in an array's item is read only within that item", () => {
     expect(() =>
       le.struct((d) => {
-        const n = d.u8()
+        const n = d.static(d.u8)
         const item = d.struct({ n, data: d.bytes({ length: n }) })
         return { items: d.array(item, { length: 2 }), after: d.bytes({ length: n }) }
       }),
@@ -265,7 +304,7 @@ describe("definition errors", () => {
 
   test("a struct that reads fields placed outside it makes no views", () => {
     le.struct((d) => {
-      const n = d.u8()
+      const n = d.static(d.u8)
       const inner = d.struct({ data: d.bytes({ length: n }) })
       // @ts-expect-error not a class: it has no layout of its own
       expect(() => new inner(new Uint8Array(4))).toThrow(TypeError)

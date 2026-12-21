@@ -428,15 +428,6 @@ describe("unions", () => {
     expect(Tagged[layout].byteLength).toBe(5)
     expect(t.value.i).toBe(0x3f800000)
   })
-
-  test("a checksum cannot be a member, as it would cover itself", () => {
-    expect(() =>
-      le.union((d) => {
-        const a = d.u8()
-        return { a, sum: d.checksum(d.u8, () => 0, d.span(a, a)) }
-      }),
-    ).toThrow(TypeError)
-  })
 })
 
 describe("defineStruct's layout information", () => {

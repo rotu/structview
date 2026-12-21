@@ -26,8 +26,8 @@ function frame(d: Scope, channels: Expr) {
 }
 
 class Wave extends le.struct((d) => {
-  const channels = d.u16()
-  const block_align = d.u16() // bytes per frame
+  const channels = d.static(d.u16)
+  const block_align = d.static(d.u16) // bytes per frame
 
   const format = d.struct({
     id: d.const(d.u32, 0x20746d66), // "fmt "
