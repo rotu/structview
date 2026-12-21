@@ -3,7 +3,7 @@
  *   the pixels, where each row is padded to a multiple of 4 bytes. The rows' count, width, and
  *   stride come from fields of the info header, a nested struct: they are declared in the outer
  *   struct's scope, placed in the nested one, and read after it. The pixels start where the file
- *   header says, which a union in the scope places them at; the struct names them with a ref.
+ *   header says: an absolute position, whatever lies between the headers and the pixels.
  */
 import { binary, check, layout, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -40,18 +40,22 @@ class Bitmap extends le.struct((d) => {
   })
 
   const row = d.struct({ pixels: d.array(Bgr, { length: width }) })
-  const rows = d.array(row, {
-    length: height,
-    // each row is padded to a multiple of 4 bytes
-    byteStride: d.calc([width, bits_per_pixel], (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4),
-  })
 
-  // after the rest of a header longer than BITMAPINFOHEADER, or anything else before the pixels
-  d.union((u) => {
-    u.at(pixel_offset, rows)
-  })
-
-  return { file, info, rows: d.ref(rows) }
+  return {
+    file,
+    info,
+    rows: d.abs(
+      pixel_offset, // after the rest of a header longer than BITMAPINFOHEADER, if any
+      d.array(row, {
+        length: height,
+        // each row is padded to a multiple of 4 bytes
+        byteStride: d.calc(
+          [width, bits_per_pixel],
+          (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4,
+        ),
+      }),
+    ),
+  }
 }) {}
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
@@ -157,7 +161,7 @@ describe("BMP", () => {
 
   test("layout information gives where the pixels start", () => {
     const rows = Bitmap[layout].members.find((m) => m.name === "rows")
-    expect(rows).toMatchObject({ byteOffset: undefined, at: "file.pixel_offset", ref: true })
+    expect(rows).toMatchObject({ byteOffset: undefined, abs: "file.pixel_offset" })
   })
 
   test("fields the layout reads are read-only, in the nested struct too", () => {

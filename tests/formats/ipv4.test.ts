@@ -1,9 +1,8 @@
 /**
  * @file An IPv4 packet (RFC 791): the header's length, in 32-bit words, is the low nibble of its
- *   first byte, and the total length covers the header and the payload. So the options' and the
- *   payload's lengths are calcs over two fields of the header. A calc is a value, so the header's
- *   length, which both read, is written once. (With bitfields, the header's length would be a field
- *   of its own.)
+ *   first byte, and the options' length is a calc over it. (With bitfields, the header's length
+ *   would be a field of its own.) The total length is the packet's size, so the payload is the rest
+ *   of the packet, and an Ethernet frame's padding after it is not part of it.
  */
 import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -13,7 +12,7 @@ const be = binary({ endian: "big" })
 class Ipv4 extends be.struct((d) => {
   const version_ihl = d.static(d.u8) // the version (4) in the high nibble, the header's length in words in the low
   const total_length = d.static(d.u16) // header and payload, in bytes
-  const header_length = d.calc([version_ihl], (v) => (v & 0xf) * 4)
+  d.byteLength(total_length)
   return {
     version_ihl,
     dscp_ecn: d.u8(),
@@ -25,8 +24,8 @@ class Ipv4 extends be.struct((d) => {
     header_checksum: d.u16(),
     source: d.u32(),
     destination: d.u32(),
-    options: d.bytes({ length: d.calc([header_length], (n) => n - 20) }),
-    payload: d.bytes({ length: d.calc([total_length, header_length], (t, h) => t - h) }),
+    options: d.bytes({ length: d.calc([version_ihl], (v) => (v & 0xf) * 4 - 20) }),
+    payload: d.bytes(),
   }
 }) {}
 
@@ -88,9 +87,9 @@ describe("IPv4", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
     ip.ttl -= 1
     expect(ip.ttl).toBe(63)
-    // @ts-expect-error read-only: the options' and the payload's lengths read it
+    // @ts-expect-error read-only: the options' length reads it
     expect(() => (ip.version_ihl = 0x46)).toThrow(TypeError)
-    // @ts-expect-error read-only: the payload's length reads it
+    // @ts-expect-error read-only: the packet's size reads it
     expect(() => (ip.total_length = 100)).toThrow(TypeError)
   })
 
@@ -101,7 +100,7 @@ describe("IPv4", () => {
 
   test("a packet longer than the bytes given is an error", () => {
     const bytes = ipv4Bytes({ payload: udpHeader, totalLength: 40 })
-    expect(() => new Ipv4(bytes)).toThrow(/payload needs 20 bytes, but only 8 are left/)
+    expect(() => new Ipv4(bytes)).toThrow(/needs 40 bytes, but only 28/)
   })
 
   test("alloc needs the header's length and the total length", () => {
@@ -111,11 +110,11 @@ describe("IPv4", () => {
     expect(ip.payload.length).toBe(8)
     ip.payload.set(udpHeader)
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    // @ts-expect-error total_length is needed: the payload's length reads it
+    // @ts-expect-error total_length is needed: it is the packet's size
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(TypeError)
   })
 
-  test("layout information: offsets are fixed up to the options; lengths name what they read", () => {
+  test("layout information: offsets are fixed up to the options; the payload is the rest", () => {
     const members = Ipv4[layout].members
     expect(members.map((m) => [m.name, m.byteOffset, m.setsLayout])).toEqual([
       ["version_ihl", 0, true],
@@ -137,7 +136,7 @@ describe("IPv4", () => {
     })
     expect(layoutOf(members[11]!.type)).toMatchObject({
       kind: "bytes",
-      length: { kind: "calc", reads: ["total_length", "version_ihl"] },
+      length: undefined,
     })
   })
 })

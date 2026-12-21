@@ -1,10 +1,10 @@
 /**
  * @file The rules for a struct's scope: `le.struct((d) => members)`. The scope makes members whose
  *   identity the rest of the definition can use: static fields that sizes and positions read,
- *   calcs, constraints, spans, unions that place members, and refs to members placed elsewhere. A
- *   struct made inside the callback reads the fields of the scope around it. `le.struct(members)`
- *   is the same as `le.struct(() => members)`. The example is a sprite sheet: its header gives the
- *   tiles' size, and every tile is a struct whose size comes from it.
+ *   calcs, constraints, and spans; members say where they go with `rel` and `abs`, and `byteLength`
+ *   sets the struct's size. A struct made inside the callback reads the fields of the scope around
+ *   it. `le.struct(members)` is the same as `le.struct(() => members)`. The example is a sprite
+ *   sheet: its header gives the tiles' size, and every tile is a struct whose size comes from it.
  */
 import {
   binary,
@@ -170,79 +170,121 @@ describe("a struct's scope", () => {
   })
 })
 
-describe("unions and refs", () => {
+describe("positions, and the struct's size", () => {
   // A file whose header says where its table starts; whatever lies between is not read
   const File = le.struct((d) => {
     const table_offset = d.static(d.u16)
-    const table = d.array(le.u16, { length: 2 })
-    d.union((u) => {
-      u.at(table_offset, table)
-    })
-    return { table_offset, name: d.bytes({ length: 4 }), table: d.ref(table) }
+    return {
+      table_offset,
+      name: d.bytes({ length: 4 }),
+      table: d.abs(table_offset, d.array(le.u16, { length: 2 })),
+      flags: d.u8(),
+    }
   })
-  const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0xff, 0xff, 1, 0, 2, 0])
+  const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0x2a, 0xff, 1, 0, 2, 0])
 
-  test("a union places members at offsets; the struct places the others in order", () => {
+  test("abs places a member at an offset in the struct, outside the sequence", () => {
     const f = new File(fileBytes)
     expect([...f.name]).toEqual([0x61, 0x62, 0x63, 0x64])
     expect([...f.table]).toEqual([1, 2])
-    expect(structByteLength(f)).toBe(12)
-    expect(File.alloc({ table_offset: 6 }).table.length).toBe(2)
+    expect(f.flags).toBe(0x2a) // follows name, not table
+    expect(structByteLength(f)).toBe(12) // covers table
+    expect(File.alloc({ table_offset: 7 }).table.length).toBe(2)
   })
 
-  test("a member after one the union placed follows it", () => {
-    const S = le.struct((d) => {
-      const at = d.static(d.u8)
-      const a = d.u8()
-      d.union((u) => u.at(at, a))
-      return { at, a: d.ref(a), b: d.u8() }
-    })
-    const s = new S(new Uint8Array([3, 0, 0, 7, 9]))
-    expect([s.a, s.b]).toEqual([7, 9])
+  test("rel places a member after a gap, and the next member follows it", () => {
+    const S = le.struct((d) => ({ kind: d.u8(), value: d.rel(2, d.u16), flags: d.u8() })) // 2 reserved bytes
+    expect(S[layout].members.map((m) => m.byteOffset)).toEqual([0, 3, 5])
+    expect(S[layout].byteLength).toBe(6)
+    const s = new S(new Uint8Array([1, 0xff, 0xff, 7, 0, 9]))
+    expect([s.value, s.flags]).toEqual([7, 9])
   })
 
-  test("several members at one offset are placed in order from it; members may overlap", () => {
-    const S = le.struct((d) => {
-      const x = d.u16()
-      const y = d.u16()
-      const both = d.u32()
-      d.union((u) => {
-        u.at(0, x, y)
-        u.at(0, both)
-      })
-      return { x: d.ref(x), y: d.ref(y), both: d.ref(both) }
-    })
+  test("members at the same offset overlap", () => {
+    const S = le.struct((d) => ({
+      x: d.abs(0, d.u16),
+      y: d.abs(2, d.u16),
+      both: d.abs(0, d.u32),
+    }))
     const s = new S(new Uint8Array([1, 0, 2, 0]))
     expect([s.x, s.y, s.both]).toEqual([1, 2, 0x00020001])
     expect(S[layout].byteLength).toBe(4)
   })
 
-  test("a ref exposes a field placed in a nested struct", () => {
-    const S = le.struct((d) => {
-      const version = d.u8()
-      return { header: d.struct({ magic: d.u8(), version }), version: d.ref(version) }
+  test("byteLength sets the struct's size: bytes past the members are not read", () => {
+    const Register = le.struct((d) => {
+      d.byteLength(32)
+      return { id: d.u32(), scale: d.abs(16, d.f32) }
     })
-    const s = new S(new Uint8Array([0x7f, 3]))
-    expect(s.version).toBe(3)
-    s.version = 4
-    expect(s.header.version).toBe(4)
+    expect(Register[layout].byteLength).toBe(32)
+    expect(structByteLength(new Register(new Uint8Array(40)))).toBe(32)
+    expect(() => new Register(new Uint8Array(20))).toThrow(RangeError)
   })
 
-  test("a position reads only read-only fields", () => {
+  test("a struct's size from a field: a member that takes the rest takes the rest of the struct", () => {
+    const Chunk = le.struct((d) => {
+      const size = d.static(d.u8) // of the whole chunk
+      d.byteLength(size)
+      return { size, kind: d.u8(), body: d.bytes() }
+    })
+    const c = new Chunk(new Uint8Array([4, 1, 9, 8, 0x77, 0x77]))
+    expect([...c.body]).toEqual([9, 8])
+    expect(structByteLength(c)).toBe(4)
+    expect(Chunk.alloc({ size: 6 }).body.length).toBe(4)
+  })
+
+  test("an optional member is there if the struct's size covers it", () => {
+    const Report = le.struct((d) => {
+      const size = d.static(d.u8)
+      d.byteLength(size)
+      return { size, pitch: d.i16(), heave: le.optional(le.i16) }
+    })
+    expect(new Report(new Uint8Array([3, 1, 0, 2, 0])).heave).toBeUndefined()
+    expect(new Report(new Uint8Array([5, 1, 0, 2, 0])).heave).toBe(2)
+  })
+
+  test("members must fit in the struct's size", () => {
+    expect(() =>
+      le.struct((d) => {
+        d.byteLength(4)
+        return { a: d.u32(), b: d.u8() }
+      }),
+    ).toThrow(TypeError)
+    const Chunk = le.struct((d) => {
+      const size = d.static(d.u8)
+      d.byteLength(size)
+      return { size, kind: d.u8(), body: d.bytes() }
+    })
+    expect(() => new Chunk(new Uint8Array([1, 0, 0]))).toThrow(RangeError)
+  })
+
+  test("an offset reads only read-only fields, and must not be negative", () => {
     expect(() =>
       le.struct((d) => {
         const at = d.u8()
-        const a = d.u8()
-        // @ts-expect-error a position cannot read a writable field
-        d.union((u) => u.at(at, a))
-        return { at, a: d.ref(a) }
+        // @ts-expect-error an offset cannot read a writable field
+        return { at, a: d.abs(at, d.u8) }
       }),
     ).toThrow(TypeError)
+    const S = le.struct((d) => {
+      const n = d.static(d.u8)
+      return {
+        n,
+        a: d.rel(
+          d.calc([n], (x) => x - 4),
+          d.u8,
+        ),
+      }
+    })
+    expect(() => new S(new Uint8Array(8))).toThrow(RangeError)
   })
 
-  test("layout information gives where a union placed a member", () => {
-    const table = File[layout].members.find((m) => m.name === "table")
-    expect(table).toMatchObject({ byteOffset: undefined, at: "table_offset", ref: true })
+  test("layout information gives the offsets as written", () => {
+    expect(File[layout].members.find((m) => m.name === "table")).toMatchObject({
+      byteOffset: undefined,
+      abs: "table_offset",
+    })
+    expect(File[layout].members.find((m) => m.name === "flags")).toMatchObject({ byteOffset: 6 })
   })
 })
 
@@ -388,22 +430,6 @@ describe("definition errors", () => {
       le.struct((d) => {
         const n = d.u8()
         return { n, again: d.struct({ n }) }
-      }),
-    ).toThrow(TypeError)
-    expect(() =>
-      le.struct((d) => {
-        const a = d.u8()
-        d.union((u) => u.at(1, a))
-        return { a } // placed by the union: name it with d.ref(a)
-      }),
-    ).toThrow(TypeError)
-  })
-
-  test("a ref to a member placed nowhere is an error", () => {
-    expect(() =>
-      le.struct((d) => {
-        const a = d.u8()
-        return { a: d.ref(a) }
       }),
     ).toThrow(TypeError)
   })
