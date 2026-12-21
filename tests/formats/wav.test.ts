@@ -1,13 +1,16 @@
 /**
  * @file A canonical 16-bit PCM WAV file: the RIFF header, the `fmt ` chunk, then the `data` chunk,
  *   whose frames hold one sample per channel. A frame's number of samples comes from the `fmt `
- *   chunk, so the frame is a function of that handle, reused for a file and for a frame on its own.
- *   Files with other chunks need a sequence of chunks, which this layout does not read.
+ *   chunk, so the frame's members are a function of that field, reused for a file and for a frame
+ *   on its own. The data chunk's size is the frames' size in bytes, and the RIFF size follows from
+ *   it, a constraint `update` maintains. Files with other chunks need a sequence of chunks, which
+ *   this layout does not read.
  */
 import {
   binary,
   check,
   layout,
+  update,
   layoutOf,
   structByteLength,
   type Expr,
@@ -17,39 +20,38 @@ import { describe, expect, test } from "vitest"
 
 const le = binary({ endian: "little" })
 
-/** A frame: one sample for each channel */
+/** A frame's members: one sample for each channel */
 function frame(d: Scope, channels: Expr) {
-  return d.struct({ samples: le.array(le.i16, { length: channels }) })
+  return { samples: d.array(le.i16, { length: channels }) }
 }
 
-class Wave extends le.def((d) => {
+class Wave extends le.struct((d) => {
   const channels = d.u16()
   const block_align = d.u16() // bytes per frame
-  const data_size = d.u32()
 
-  const Format = d.struct({
-    id: le.constant(le.u32, 0x20746d66), // "fmt "
-    size: le.constant(le.u32, 16), // the size of the rest of the chunk, for PCM
-    audio_format: le.constant(le.u16, 1), // PCM
+  const format = d.struct({
+    id: d.const(d.u32, 0x20746d66), // "fmt "
+    size: d.const(d.u32, 16), // the size of the rest of the chunk, for PCM
+    audio_format: d.const(d.u16, 1), // PCM
     channels,
-    sample_rate: le.u32,
-    byte_rate: le.u32,
+    sample_rate: d.u32(),
+    byte_rate: d.u32(),
     block_align,
-    bits_per_sample: le.u16,
+    bits_per_sample: d.u16(),
   })
 
-  return d.struct({
-    riff: le.constant(le.u32, 0x46464952), // "RIFF"
-    riff_size: le.u32,
-    wave: le.constant(le.u32, 0x45564157), // "WAVE"
-    format: Format,
-    data_id: le.constant(le.u32, 0x61746164), // "data"
+  const frames = d.array(d.struct(frame(d, channels)), { byteStride: block_align })
+  const data_size = frames.byteLength.u32()
+
+  return {
+    riff: d.const(d.u32, 0x46464952), // "RIFF"
+    riff_size: d.expect(d.u32, d.add(data_size, 36)), // the size of the rest of the file
+    wave: d.const(d.u32, 0x45564157), // "WAVE"
+    format,
+    data_id: d.const(d.u32, 0x61746164), // "data"
     data_size,
-    frames: le.array(frame(d, channels), {
-      length: d.div(data_size, block_align),
-      byteStride: block_align,
-    }),
-  })
+    frames,
+  }
 }) {}
 
 /** A WAV file of the given frames, each an array of one sample per channel */
@@ -85,6 +87,7 @@ describe("WAV", () => {
   test("reads the format and the frames, each with a sample for each channel", () => {
     const wav = new Wave(waveBytes(stereo))
     expect(check(wav, "riff").ok && check(wav, "wave").ok && check(wav, "data_id").ok).toBe(true)
+    expect(check(wav, "riff_size")).toEqual({ actual: 48, expected: 48, ok: true })
     expect(wav.format.channels).toBe(2)
     expect(wav.format.sample_rate).toBe(44100)
     expect(wav.frames.length).toBe(3)
@@ -104,7 +107,7 @@ describe("WAV", () => {
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
   })
 
-  test("alloc makes a file from the format and the data's size", () => {
+  test("alloc makes a file from the format and the data's size, and fills in the RIFF size", () => {
     const wav = Wave.alloc({
       format: {
         channels: 2,
@@ -113,10 +116,10 @@ describe("WAV", () => {
         block_align: 4,
         bits_per_sample: 16,
       },
-      riff_size: 36 + 8,
       data_size: 8,
     })
     expect(structByteLength(wav)).toBe(44 + 8)
+    expect(wav.riff_size).toBe(44)
     expect(check(wav, "riff").ok && check(wav.format, "id").ok).toBe(true)
     expect(wav.frames.length).toBe(2)
     wav.frames.item(1).samples.set(0, -7)
@@ -124,18 +127,26 @@ describe("WAV", () => {
   })
 
   test("the frame's function makes a type for a frame on its own", () => {
-    const StereoFrame = le.def((d) => frame(d, 2))
+    const StereoFrame = le.struct((d) => frame(d, 2))
     const f = new StereoFrame(new Int16Array([3, -3]))
     expect([...f.samples]).toEqual([3, -3])
     expect(StereoFrame[layout].byteLength).toBe(4)
     expect(structByteLength(StereoFrame.alloc())).toBe(4)
   })
 
+  test("a RIFF size that does not match is reported, and update writes it", () => {
+    const bytes = waveBytes(stereo)
+    bytes[4] = 0
+    const wav = new Wave(bytes)
+    expect(check(wav, "riff_size").ok).toBe(false)
+    update(wav, "riff_size")
+    expect(wav.riff_size).toBe(48)
+  })
+
   test("layout information gives sizes as expressions over the members they read", () => {
-    const frames = Wave[layout].members.find((m) => m.name === "frames")!
-    expect(layoutOf(frames.type)).toMatchObject({
-      kind: "array",
-      length: ["/", "data_size", "format.block_align"],
-    })
+    const members = Wave[layout].members
+    const frames = members.find((m) => m.name === "frames")!
+    expect(layoutOf(frames.type)).toMatchObject({ kind: "array", byteStride: "format.block_align" })
+    expect(members.find((m) => m.name === "data_size")).toMatchObject({ setsLayout: true })
   })
 })

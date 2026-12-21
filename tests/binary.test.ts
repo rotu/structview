@@ -35,17 +35,18 @@ function sum16(bytes: Uint8Array): number {
   return sum
 }
 
-class Packet extends le.def((d) => {
-  const payload_length = d.u16()
-  return d.struct({
-    start: le.constant(le.u16, 0x5242),
-    payload_length,
-    packet_id: le.u16,
-    src_device_id: le.u8,
-    dst_device_id: le.u8,
-    payload: le.bytes({ length: payload_length }),
-    checksum: le.u16.check(sum16, { from: "start", to: "payload" }),
-  })
+class Packet extends le.struct((d) => {
+  const start = d.const(d.u16, 0x5242)
+  const payload = d.bytes()
+  return {
+    start,
+    payload_length: payload.length.u16(),
+    packet_id: d.u16(),
+    src_device_id: d.u8(),
+    dst_device_id: d.u8(),
+    payload,
+    checksum: d.checksum(d.u16, sum16, d.span(start, payload)),
+  }
 }) {}
 
 function packetBytes(payload: number[], extra: number[] = []): Uint8Array {
@@ -115,12 +116,12 @@ describe("making a view", () => {
     const p = new Packet(bytes)
     p.packet_id = 1300
     expect(bytes[4] | (bytes[5]! << 8)).toBe(1300)
-    p.checksum = 7
-    expect(bytes[10]).toBe(7)
     p.payload[1] = 99
     expect(bytes[9]).toBe(99)
-    // @ts-expect-error constants are read-only
+    // @ts-expect-error constants are read-only; update writes them
     expect(() => (p.start = 1)).toThrow(TypeError)
+    // @ts-expect-error checksums are read-only; update writes them
+    expect(() => (p.checksum = 7)).toThrow(TypeError)
     // @ts-expect-error bytes members are read-only; change the bytes
     expect(() => (p.payload = new Uint8Array(2))).toThrow(TypeError)
   })
@@ -161,8 +162,12 @@ describe("check and update", () => {
     expect(() => check(p, "nope")).toThrow(TypeError)
   })
 
-  test("a checksum covers the members before it by default", () => {
-    const S = le.struct({ a: le.u8, b: le.u8, sum: le.u8.check((b) => b[0]! + b[1]!) })
+  test("a checksum covers the struct's bytes before it by default", () => {
+    const S = le.struct((d) => ({
+      a: d.u8(),
+      b: d.u8(),
+      sum: d.checksum(d.u8, (b) => b[0]! + b[1]!),
+    }))
     const s = S.alloc({ a: 3, b: 4 })
     update(s, "sum")
     expect(s.sum).toBe(7)
@@ -182,6 +187,13 @@ describe("alloc", () => {
     expect(() => Packet.alloc({})).toThrow(TypeError)
     // @ts-expect-error not a member
     expect(() => Packet.alloc({ payload_length: 1, nope: 1 })).toThrow(TypeError)
+  })
+
+  test("fills in a length field from the bytes of the member it measures", () => {
+    const q = Packet.alloc({ payload: new Uint8Array([4, 5, 6]) })
+    expect(q.payload_length).toBe(3)
+    expect([...q.payload]).toEqual([4, 5, 6])
+    expect(structByteLength(q)).toBe(8 + 3 + 2)
   })
 
   test("takes the bytes of a bytes member", () => {
@@ -233,9 +245,9 @@ describe("members", () => {
   })
 
   test("a nested struct that resolves its own layout", () => {
-    const Name = le.def((d) => {
-      const n = d.u8()
-      return d.struct({ n, text: le.as(le.bytes({ length: n }), le.utf8) })
+    const Name = le.struct((d) => {
+      const text = d.as(d.bytes(), le.utf8)
+      return { n: text.length.u8(), text }
     })
     const Person = le.struct({ name: Name, age: le.u8 })
     const p = Person.alloc({ name: { n: 3, text: "Ann" }, age: 40 })
@@ -247,14 +259,14 @@ describe("members", () => {
 
   test("arrays of scalars and structs", () => {
     const Point = le.struct({ x: le.i16, y: le.i16 })
-    const Shape = le.def((d) => {
-      const count = d.u8()
-      return d.struct({
-        count,
-        points: le.array(Point, { length: count }),
+    const Shape = le.struct((d) => {
+      const points = d.array(Point)
+      return {
+        count: points.length.u8(),
+        points,
         tags: le.array(le.u16, { length: 2 }),
         rest: le.array(le.u8),
-      })
+      }
     })
     const s = Shape.alloc({ count: 2 })
     expect(structByteLength(s)).toBe(1 + 8 + 4)
@@ -292,9 +304,9 @@ describe("members", () => {
 
   test("a fence holds a struct, sized by the outer struct", () => {
     const Inner = le.struct({ a: le.u8, more: le.optional(le.u8) })
-    const Outer = le.def((d) => {
-      const n = d.u8()
-      return d.struct({ n, inner: le.as(le.bytes({ length: n }), Inner), after: le.u8 })
+    const Outer = le.struct((d) => {
+      const inner = d.as(d.bytes(), Inner)
+      return { n: inner.length.u8(), inner, after: le.u8 }
     })
     const short = new Outer(new Uint8Array([1, 10, 99]))
     expect(short.inner.a).toBe(10)
@@ -345,9 +357,9 @@ describe("definition errors", () => {
   })
 
   test("array items must have a fixed size", () => {
-    const Var = le.def((d) => {
-      const n = d.u8()
-      return d.struct({ n, data: le.bytes({ length: n }) })
+    const Var = le.struct((d) => {
+      const data = d.bytes()
+      return { n: data.length.u8(), data }
     })
     expect(() => le.array(Var, { length: 2 })).toThrow(TypeError)
   })
@@ -366,7 +378,7 @@ describe("layout information", () => {
       ["src_device_id", 6, false, false],
       ["dst_device_id", 7, false, false],
       ["payload", 8, true, false],
-      ["checksum", undefined, false, false],
+      ["checksum", undefined, true, false],
     ])
     expect(info.members[1]!.type).toBe(le.u16)
     expect(le.u16[layout]).toMatchObject({ kind: "scalar", name: "u16", endian: "little" })
@@ -400,9 +412,9 @@ describe("unions", () => {
   test("is a C union: every member has a fixed size", () => {
     // a size from another member, a member that takes the rest, and an optional member
     expect(() =>
-      le.def((d) => {
-        const n = d.u8()
-        return d.union({ data: le.bytes({ length: n }), n })
+      le.union((d) => {
+        const data = d.bytes()
+        return { n: data.length.u8(), data }
       }),
     ).toThrow(TypeError)
     expect(() => le.union({ tag: le.u8, rest: le.bytes() })).toThrow(TypeError)
@@ -418,9 +430,12 @@ describe("unions", () => {
   })
 
   test("a checksum cannot be a member, as it would cover itself", () => {
-    expect(() => le.union({ a: le.u8, sum: le.u8.check(() => 0, { from: "a", to: "a" }) })).toThrow(
-      TypeError,
-    )
+    expect(() =>
+      le.union((d) => {
+        const a = d.u8()
+        return { a, sum: d.checksum(d.u8, () => 0, d.span(a, a)) }
+      }),
+    ).toThrow(TypeError)
   })
 })
 

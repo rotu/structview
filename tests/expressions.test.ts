@@ -1,6 +1,6 @@
 /**
- * @file The rules for expressions: functions of a `def`'s scope over handles and numbers. Realistic
- *   uses are in tests/formats/.
+ * @file The rules for expressions: functions of a struct's scope over its fields and numbers.
+ *   Realistic uses are in tests/formats/.
  */
 import { binary, layout, layoutOf, structByteLength, type Expr, type Scope } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -26,10 +26,10 @@ describe("operators", () => {
     ["a > b ? a : b", (d, a, b) => d.cond(d.gt(a, b), a, b), 7],
     ["a == 7 ? 1 : 0", (d, a) => d.cond(d.eq(a, 7), 1, 0), 1],
   ])("%s, with a = 7 and b = 2", (_, expression, expected) => {
-    const S = le.def((d) => {
+    const S = le.struct((d) => {
       const a = d.u8()
       const b = d.u8()
-      return d.struct({ a, b, data: le.bytes({ length: expression(d, a, b) }) })
+      return { a, b, data: d.bytes({ length: expression(d, a, b) }) }
     })
     const s = new S(new Uint8Array(2 + 32).fill(7, 0, 1).fill(2, 1, 2))
     expect(s.data.length).toBe(expected)
@@ -39,18 +39,18 @@ describe("operators", () => {
 describe("values", () => {
   test("constants from code are numbers in an expression", () => {
     const RECORD_SIZE = 12
-    const Table = le.def((d) => {
+    const Table = le.struct((d) => {
       const count = d.u16()
-      return d.struct({ count, records: le.bytes({ length: d.mul(count, RECORD_SIZE) }) })
+      return { count, records: d.bytes({ length: d.mul(count, RECORD_SIZE) }) }
     })
     expect(structByteLength(new Table(new Uint8Array(40).fill(3, 0, 1)))).toBe(2 + 36)
   })
 
   test("an expression made once can be read by several members", () => {
-    const S = le.def((d) => {
+    const S = le.struct((d) => {
       const n = d.u8()
       const twice = d.mul(n, 2)
-      return d.struct({ n, a: le.bytes({ length: twice }), b: le.bytes({ length: twice }) })
+      return { n, a: d.bytes({ length: twice }), b: d.bytes({ length: twice }) }
     })
     expect(structByteLength(new S(new Uint8Array([1, 0, 0, 0, 0])))).toBe(5)
   })
@@ -58,14 +58,14 @@ describe("values", () => {
 
 describe("when the view is made", () => {
   test("a size that is negative, or not an integer, is an error", () => {
-    const S = le.def((d) => {
+    const S = le.struct((d) => {
       const n = d.u8()
-      return d.struct({ n, data: le.bytes({ length: d.sub(n, 4) }) })
+      return { n, data: d.bytes({ length: d.sub(n, 4) }) }
     })
     expect(() => new S(new Uint8Array([2, 0, 0, 0]))).toThrow(RangeError)
-    const F = le.def((d) => {
+    const F = le.struct((d) => {
       const x = d.f32()
-      return d.struct({ x, data: le.bytes({ length: d.mul(x, 2) }) })
+      return { x, data: d.bytes({ length: d.mul(x, 2) }) }
     })
     expect(() => new F(new Float32Array([1.25, 0, 0]))).toThrow(RangeError)
   })
@@ -73,9 +73,9 @@ describe("when the view is made", () => {
 
 describe("layout information", () => {
   test("gives an expression as data: the operator, then the operands, members by name", () => {
-    const S = le.def((d) => {
+    const S = le.struct((d) => {
       const n = d.u8()
-      return d.struct({ n, data: le.bytes({ length: d.mul(d.add(n, 1), 2) }) })
+      return { n, data: d.bytes({ length: d.mul(d.add(n, 1), 2) }) }
     })
     const info = layoutOf(S[layout].members[1]!.type)
     expect(info).toMatchObject({ kind: "bytes", length: ["*", ["+", "n", 1], 2] })

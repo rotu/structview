@@ -1,8 +1,8 @@
 /**
  * @file A 24-bit, uncompressed BMP image: a file header, an info header (`BITMAPINFOHEADER`), and
  *   the pixels, where each row is padded to a multiple of 4 bytes. The rows' count, width, and
- *   stride come from fields of the info header, a nested struct: handles placed in it, and read
- *   after it.
+ *   stride come from fields of the info header, a nested struct: they are declared in the outer
+ *   struct's scope, placed in the nested one, and read after it.
  */
 import { binary, check, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -11,46 +11,46 @@ const le = binary({ endian: "little" })
 
 const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
 
-class Bitmap extends le.def((d) => {
+class Bitmap extends le.struct((d) => {
   const pixel_offset = d.u32() // where the pixels start, from the start of the file
   const width = d.i32()
   const height = d.i32() // positive: the rows run from the bottom up
   const bits_per_pixel = d.u16()
 
-  const FileHeader = d.struct({
-    magic: le.constant(le.u16, 0x4d42), // "BM"
-    file_size: le.u32,
-    reserved: le.u32,
+  const file = d.struct({
+    magic: d.const(d.u16, 0x4d42), // "BM"
+    file_size: d.u32(),
+    reserved: d.u32(),
     pixel_offset,
   })
 
-  const InfoHeader = d.struct({
-    header_size: le.u32, // 40, or more for a newer header
+  const info = d.struct({
+    header_size: d.u32(), // 40, or more for a newer header
     width,
     height,
-    planes: le.constant(le.u16, 1),
+    planes: d.const(d.u16, 1),
     bits_per_pixel,
-    compression: le.u32,
-    image_size: le.u32,
-    x_pixels_per_meter: le.i32,
-    y_pixels_per_meter: le.i32,
-    colors_used: le.u32,
-    colors_important: le.u32,
+    compression: d.u32(),
+    image_size: d.u32(),
+    x_pixels_per_meter: d.i32(),
+    y_pixels_per_meter: d.i32(),
+    colors_used: d.u32(),
+    colors_important: d.u32(),
   })
 
-  const Row = d.struct({ pixels: le.array(Bgr, { length: width }) })
+  const row = d.struct({ pixels: d.array(Bgr, { length: width }) })
 
-  return d.struct({
-    file: FileHeader,
-    info: InfoHeader,
+  return {
+    file,
+    info,
     // the rest of a header longer than BITMAPINFOHEADER, or anything else before the pixels
-    gap: le.bytes({ length: d.sub(pixel_offset, 54) }),
-    rows: le.array(Row, {
+    gap: d.bytes({ length: d.sub(pixel_offset, info.end) }),
+    rows: d.array(row, {
       length: height,
       // each row is padded to a multiple of 4 bytes
       byteStride: d.mul(d.div(d.add(d.mul(width, bits_per_pixel), 31), 32), 4),
     }),
-  })
+  }
 }) {}
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
@@ -149,15 +149,15 @@ describe("BMP", () => {
     expect(bmp.info.planes).toBe(1)
     expect(bmp.rows.item(1).pixels.length).toBe(2)
     expect(() =>
-      // @ts-expect-error info.height is needed: it is a handle, read by the rows' count
+      // info.height is needed: the number of rows is read from it (not in the types yet)
       Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, bits_per_pixel: 24 } }),
     ).toThrow(TypeError)
   })
 
   test("fields the layout reads are read-only, in the nested struct too", () => {
     const bmp = new Bitmap(bitmapBytes(pixels))
-    // @ts-expect-error read-only: the rows' width and stride come from it
-    expect(() => (bmp.info.width = 5)).toThrow(TypeError)
+    // read-only because the rows' width and stride are read from it (not in the types yet)
+    expect(() => ((bmp.info as { width: number }).width = 5)).toThrow(TypeError)
     bmp.info.x_pixels_per_meter = 2835
     expect(bmp.info.x_pixels_per_meter).toBe(2835)
   })
