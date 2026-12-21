@@ -1790,11 +1790,12 @@ interface Frame {
 
 /** What a walk over a definition keeps */
 interface Ctx {
+  /** The bytes a view reads its fields from: `undefined` for `alloc`, which reads them from values */
   readonly dv: DataView | undefined
   readonly values: Map<object, unknown>
   readonly spaces: Map<StructPlan, number>
-  /** `alloc`: the values given, else `undefined` */
-  readonly alloc: Values | undefined
+  /** For `alloc`, the values given for the walk's outermost struct, where inferred counts are found */
+  readonly given: Values | undefined
   /** In an array's item, whose static fields are not read */
   readonly item: boolean
 }
@@ -1803,15 +1804,18 @@ type Values = { readonly [name: string]: unknown }
 
 type View = StructInternals & { [STATE]?: Frame }
 
-function newCtx(dv: DataView | undefined, alloc: Values | undefined): Ctx {
-  return { dv, values: new Map(), spaces: new Map(), alloc, item: false }
+function newCtx(dv: DataView | undefined, given: Values | undefined): Ctx {
+  return { dv, values: new Map(), spaces: new Map(), given, item: false }
 }
 
 /**
- * Work out where every member of a struct is: the first stage of making a view, or of `alloc`
+ * Work out where every member of a struct is: the first stage of making a view, or of `alloc`. Both
+ * are the same walk: a view reads its fields from bytes and has a space, its byte length; `alloc`
+ * reads them from the values given, and its space is open (`Infinity`), so a member that takes the
+ * rest is as large as its value.
  *
  * @param start Where the struct starts in the DataView
- * @param space The space it is given: `Infinity` for `alloc`
+ * @param space The space it is given: `Infinity` for an open space
  * @param exact Whether the struct must fill its space
  * @param values For `alloc`, the values given for this struct
  */
@@ -1836,7 +1840,6 @@ function resolve(
     shared: ctx.item,
   }
   if (sp.readsSpace) ctx.spaces.set(sp, space)
-  const alloc = ctx.alloc !== undefined
   let size = -1
   let extent = 0
   for (let i = 0; i < n; i++) {
@@ -1858,7 +1861,7 @@ function resolve(
     const s = memberSize(e, frame, ctx, start + offset, room, values)
     if (s > room) throwTooShort(e.path, s, Math.max(room, 0))
     if ((e.role === "static" && !ctx.item) || e.records) {
-      const value = alloc ? allocValue(e, values, ctx) : e.scalar!.decode(ctx.dv!, start + offset)
+      const value = fieldValue(e, ctx, start + offset, values)
       ctx.values.set(e.object, value)
       frame.slots[i] = value
     }
@@ -1871,7 +1874,8 @@ function resolve(
     if (extent > size) {
       throw new RangeError(`The struct's members need ${extent} bytes, but its size is ${size}`)
     }
-  } else if (sp.spaceSized && !alloc) {
+  } else if (sp.spaceSized && space !== Infinity) {
+    // An open space gives no size: the members' extent does
     size = space
   } else {
     size = extent
@@ -1904,14 +1908,13 @@ function memberSize(
     case "bytes":
       return e.fixedSize ?? sizedBy(e, ctx, frame, room, values)
     case "codec":
-      return e.fixedSize ?? regionSize(e, frame, ctx, room, values)
+      return e.fixedSize ?? sizedBy(e, ctx, frame, room, values)
     case "struct": {
-      const size = e.region ? (e.fixedSize ?? regionSize(e, frame, ctx, room, values)) : undefined
+      const size = e.region ? (e.fixedSize ?? sizedBy(e, ctx, frame, room, values)) : undefined
       const plan = e.child
       if (plan === undefined) {
         // A class from defineStruct: of its own size, or the rest
-        if (size === undefined)
-          return e.fixedSize ?? (ctx.alloc !== undefined && room === Infinity ? 0 : room)
+        if (size === undefined) return e.fixedSize ?? restSize(e, room, values, 1)
         if (e.legacyMin > size) throwTooShort(e.path, e.legacyMin, size)
         return size
       }
@@ -1950,7 +1953,7 @@ function startFromEnd(
   return end - size
 }
 
-/** The size of a bytes member or a fence from its length, or the rest */
+/** The size of a bytes member or a fence's region from its length, or the rest */
 function sizedBy(
   e: Entry,
   ctx: Ctx,
@@ -1959,41 +1962,37 @@ function sizedBy(
   values: Values | undefined,
 ): number {
   if (e.size !== undefined) return sizeValue(e.size(ctx, frame), `The size of ${e.path}`)
-  // The rest
-  if (ctx.alloc === undefined || room !== Infinity) return room
-  const value = values?.[e.name]
-  if (value === undefined) return 0
-  return bytesValue(e.path, value).length
+  return restSize(e, room, values, 1)
 }
 
-/** The size of a fence's region: its length, or the rest (for `alloc`, from the value given) */
-function regionSize(
-  e: Entry,
-  frame: Frame,
-  ctx: Ctx,
-  room: number,
-  values: Values | undefined,
-): number {
-  return e.size === undefined && ctx.alloc !== undefined && room === Infinity
-    ? fenceAllocSize(e, ctx, values)
-    : sizedBy(e, ctx, frame, room, values)
-}
-
-/** `alloc`'s size for a fence that takes the rest, from its value */
-function fenceAllocSize(e: Entry, ctx: Ctx, values: Values | undefined): number {
+/**
+ * The size of a member that takes the rest: the room left in its struct, or in an open space
+ * (`alloc`'s), the size of the value given for it
+ *
+ * @param stride For an array, the space each item takes
+ */
+function restSize(e: Entry, room: number, values: Values | undefined, stride: number): number {
+  if (room !== Infinity) return room
   const value = values?.[e.name]
   if (value === undefined) return 0
-  if (e.codec !== undefined) {
-    if (e.codec.byteLengthOf === undefined) {
-      throw new TypeError(`alloc cannot size ${e.path}: its codec has no byteLengthOf`)
+  switch (e.kind) {
+    case "bytes":
+      return bytesValue(e.path, value).length
+    case "array":
+      return itemValues(e.path, value).length * stride
+    case "codec": {
+      const codec = e.codec!
+      if (codec.byteLengthOf === undefined) {
+        throw new TypeError(`alloc cannot size ${e.path}: its codec has no byteLengthOf`)
+      }
+      return codec.byteLengthOf(value)
     }
-    return e.codec.byteLengthOf(value)
+    default: {
+      if (e.child === undefined) throw new TypeError(`alloc cannot size ${e.path} from a value`)
+      const own = value as Values
+      return resolve(e.child, newCtx(undefined, own), 0, Infinity, false, own).size
+    }
   }
-  if (e.child !== undefined) {
-    return resolve(e.child, newCtx(undefined, value as Values), 0, Infinity, false, value as Values)
-      .size
-  }
-  throw new TypeError(`alloc cannot size ${e.path} from a value`)
 }
 
 /**
@@ -2008,17 +2007,14 @@ function resolveClass(
   exact: boolean,
   values: unknown,
 ): Frame | undefined {
-  if (ctx.alloc !== undefined) {
-    const own = (values ?? {}) as Values
-    return resolve(plan, newCtx(undefined, own), at, space, exact, own)
-  }
   if (!plan.needsState) {
     const size = plan.fixedSize!
     if (size > space) throwTooShort("The struct", size, space)
     if (exact && size !== space) throwLeftOver(size, space)
     return undefined
   }
-  return resolve(plan, newCtx(ctx.dv, undefined), at, space, exact, undefined)
+  const own = values as Values | undefined
+  return resolve(plan, newCtx(ctx.dv, own), at, space, exact, own)
 }
 
 /** The size of an array member, and what the view keeps of it: its class, or its items' frame */
@@ -2050,12 +2046,7 @@ function arraySize(
     throw new RangeError(`The byteStride of ${e.path} must be positive, not ${stride}`)
   let size: number
   if (e.sizeInput === undefined) {
-    if (ctx.alloc !== undefined && room === Infinity) {
-      const items = values?.[e.name]
-      size = items === undefined ? 0 : itemValues(e.path, items).length * stride
-    } else {
-      size = room
-    }
+    size = restSize(e, room, values, stride)
   } else {
     const n =
       typeof e.sizeInput === "number"
@@ -2079,15 +2070,20 @@ function arraySize(
   return size
 }
 
+/** A static or recorded field's value: read from the bytes, or for `alloc`, from the values */
+function fieldValue(e: Entry, ctx: Ctx, at: number, values: Values | undefined): unknown {
+  return ctx.dv === undefined ? givenValue(e, values, ctx) : e.scalar!.decode(ctx.dv, at)
+}
+
 /** A static field's value for `alloc`: given, or from the member whose size it gives */
-function allocValue(e: Entry, values: Values | undefined, ctx: Ctx): unknown {
+function givenValue(e: Entry, values: Values | undefined, ctx: Ctx): unknown {
   const role = e.role
   if (role === "const") return (e.node as ScalarNode).value
   if (role !== "static") return undefined
   let value = values?.[e.name]
   if (value === undefined) {
     for (const path of e.inferredFrom) {
-      let x: unknown = ctx.alloc
+      let x: unknown = ctx.given
       for (const name of path) x = (x as Values | undefined)?.[name]
       if (isArrayLike(x)) {
         value = typeof zeroOf(e.scalar!) === "bigint" ? BigInt(x.length) : x.length
