@@ -74,15 +74,19 @@ describe("making a view", () => {
     expect(new Packet(bytes.buffer).payload_length).toBe(2)
     const padded = new Uint8Array(20)
     padded.set(bytes, 5)
-    const p = new Packet(padded.subarray(5))
+    const p = new Packet(padded.subarray(5, 5 + 12))
     expect(structByteOffset(p)).toBe(5)
     expect([...p.payload]).toEqual([1, 2])
-    expect(new Packet({ buffer: padded.buffer, byteOffset: 5 }).payload_length).toBe(2)
+    const region = { buffer: padded.buffer, byteOffset: 5, byteLength: 12 }
+    expect(new Packet(region).payload_length).toBe(2)
   })
 
-  test("ignores bytes past what the layout needs", () => {
-    const p = new Packet(packetBytes([1, 2], [0xff, 0xff, 0xff]))
-    expect(structByteLength(p)).toBe(12)
+  test("bytes past the struct are an error; prefix views the start of them", () => {
+    const bytes = packetBytes([1, 2], [0xff, 0xff, 0xff])
+    expect(() => new Packet(bytes)).toThrow(RangeError)
+    const p = Packet.prefix(bytes)
+    expect(p).toBeInstanceOf(Packet)
+    expect(structByteLength(p)).toBe(12) // where the next record would start
     expect([...p.payload]).toEqual([1, 2])
   })
 
@@ -323,20 +327,25 @@ describe("members", () => {
     expect(short.inner.a).toBe(10)
     expect(short.inner.more).toBeUndefined()
     expect(short.after).toBe(99)
-    const long = new Outer(new Uint8Array([3, 10, 11, 12, 99]))
+    const long = new Outer(new Uint8Array([2, 10, 11, 99]))
     expect(long.inner.more).toBe(11)
     expect(long.after).toBe(99)
+    // a fence longer than its struct is an error, unless it says prefix
+    expect(() => new Outer(new Uint8Array([3, 10, 11, 12, 99]))).toThrow(RangeError)
   })
 
   test("optional members are there if the space covers them", () => {
     const Report = le.struct({ pitch: le.f32, roll: le.f32, heave_m: le.optional(le.f32) })
     expect(Report[layout].byteLength).toBeUndefined()
     expect(Report[layout].minByteLength).toBe(8)
-    const v1 = new Report(new Uint8Array(10))
+    const v1 = new Report(new Uint8Array(8))
     expectTypeOf(v1.heave_m).toEqualTypeOf<number | undefined>()
     expect(v1.heave_m).toBeUndefined()
     expect(structByteLength(v1)).toBe(8)
     expect(() => (v1.heave_m = 1)).toThrow(RangeError)
+    // 10 bytes: heave_m is not there, and 2 are left over
+    expect(() => new Report(new Uint8Array(10))).toThrow(RangeError)
+    expect(structByteLength(Report.prefix(new Uint8Array(10)))).toBe(8)
     const v2 = new Report(new Uint8Array(12))
     v2.heave_m = 2.5
     expect(v2.heave_m).toBe(2.5)

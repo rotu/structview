@@ -109,7 +109,7 @@ describe("WAV", () => {
 
   test("edits samples in place", () => {
     const bytes = waveBytes(stereo)
-    new Wave(bytes).frames.item(2).samples.set(1, 1000)
+    new Wave(bytes).frames.item(2).samples.setItem(1, 1000)
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
   })
 
@@ -126,7 +126,7 @@ describe("WAV", () => {
     })
     expect(structByteLength(wav)).toBe(44 + 8)
     expect(wav.frames.length).toBe(2)
-    wav.frames.item(1).samples.set(0, -7)
+    wav.frames.item(1).samples.setItem(0, -7)
     expect(wav.frames.item(1).samples.item(0)).toBe(-7)
     expect(check(wav)).toEqual(["riff_size"]) // the constants are written; riff_size is not yet
     update(wav)

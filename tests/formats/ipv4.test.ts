@@ -2,7 +2,8 @@
  * @file An IPv4 packet (RFC 791): the header's length, in 32-bit words, is the low nibble of its
  *   first byte, and the options' length is a calc over it. (With bitfields, the header's length
  *   would be a field of its own.) The total length is the packet's size, so the payload is the rest
- *   of the packet, and an Ethernet frame's padding after it is not part of it.
+ *   of the packet. In a minimum-size Ethernet frame, padding follows it: the frame reads the packet
+ *   by prefix.
  */
 import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -61,8 +62,8 @@ function ipv4Bytes({
 }
 
 describe("IPv4", () => {
-  test("reads a header without options, and ignores the Ethernet padding after the packet", () => {
-    const ip = new Ipv4(ipv4Bytes({ payload: udpHeader, padding: 18 }))
+  test("reads a header without options", () => {
+    const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
     expect(ip.version_ihl).toBe(0x45)
     expect(ip.total_length).toBe(28)
     expect(ip.ttl).toBe(64)
@@ -72,6 +73,14 @@ describe("IPv4", () => {
     expect([...ip.options]).toEqual([])
     expect([...ip.payload]).toEqual(udpHeader)
     expect(structByteLength(ip)).toBe(28)
+  })
+
+  test("in a minimum-size Ethernet frame, padding follows the packet: read it by prefix", () => {
+    const bytes = ipv4Bytes({ payload: udpHeader, padding: 18 })
+    expect(() => new Ipv4(bytes)).toThrow(RangeError) // the total length is 28, not 46
+    const ip = Ipv4.prefix(bytes)
+    expect(structByteLength(ip)).toBe(28)
+    expect([...ip.payload]).toEqual(udpHeader)
   })
 
   test("reads options, whose length comes from the header's length", () => {

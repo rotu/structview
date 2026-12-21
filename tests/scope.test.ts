@@ -217,8 +217,9 @@ describe("positions, and the struct's size", () => {
       return { id: d.u32(), scale: d.abs(16, d.f32) }
     })
     expect(Register[layout].byteLength).toBe(32)
-    expect(structByteLength(new Register(new Uint8Array(40)))).toBe(32)
+    expect(structByteLength(new Register(new Uint8Array(32)))).toBe(32)
     expect(() => new Register(new Uint8Array(20))).toThrow(RangeError)
+    expect(() => new Register(new Uint8Array(40))).toThrow(RangeError)
   })
 
   test("a struct's size from a field: a member that takes the rest takes the rest of the struct", () => {
@@ -227,9 +228,13 @@ describe("positions, and the struct's size", () => {
       d.byteLength(size)
       return { size, kind: d.u8(), body: d.bytes() }
     })
-    const c = new Chunk(new Uint8Array([4, 1, 9, 8, 0x77, 0x77]))
-    expect([...c.body]).toEqual([9, 8])
-    expect(structByteLength(c)).toBe(4)
+    // two chunks, one after the other: each read by prefix
+    const bytes = new Uint8Array([4, 1, 9, 8, 3, 2, 7])
+    const first = Chunk.prefix(bytes)
+    expect([...first.body]).toEqual([9, 8])
+    expect(structByteLength(first)).toBe(4)
+    const second = Chunk.prefix(bytes.subarray(structByteLength(first)))
+    expect([second.kind, ...second.body]).toEqual([2, 7])
     expect(Chunk.alloc({ size: 6 }).body.length).toBe(4)
   })
 
@@ -239,8 +244,39 @@ describe("positions, and the struct's size", () => {
       d.byteLength(size)
       return { size, pitch: d.i16(), heave: le.optional(le.i16) }
     })
-    expect(new Report(new Uint8Array([3, 1, 0, 2, 0])).heave).toBeUndefined()
+    expect(new Report(new Uint8Array([3, 1, 0])).heave).toBeUndefined()
     expect(new Report(new Uint8Array([5, 1, 0, 2, 0])).heave).toBe(2)
+  })
+
+  test("d.space is the space the struct is given, for a struct that depends on it", () => {
+    // the first half of the bytes, then the second
+    const Halves = le.struct((d) => {
+      const half = d.calc([d.space], (n) => n / 2)
+      return { front: d.bytes({ length: half }), back: d.bytes({ length: half }) }
+    })
+    const h = new Halves(new Uint8Array([1, 2, 3, 4]))
+    expect([[...h.front], [...h.back]]).toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+    expect(() => new Halves(new Uint8Array(3))).toThrow(RangeError) // 1.5 bytes is not a size
+    expect(Halves[layout].byteLength).toBeUndefined()
+  })
+
+  test("a region holding a struct is exact, unless it says prefix", () => {
+    const Point = le.struct({ x: le.u8, y: le.u8 })
+    const Exact = le.struct((d) => {
+      const n = d.static(d.u8)
+      return { n, point: d.as(d.bytes({ length: n }), Point) }
+    })
+    const Prefix = le.struct((d) => {
+      const n = d.static(d.u8)
+      return { n, point: d.as(d.bytes({ length: n }), Point, { prefix: true }) }
+    })
+    const bytes = new Uint8Array([3, 5, 6, 0xff]) // a point, then a byte it does not know
+    expect(() => new Exact(bytes)).toThrow(RangeError)
+    expect(new Prefix(bytes).point.y).toBe(6)
+    expect(structByteLength(new Prefix(bytes))).toBe(4) // the region is the outer struct's
   })
 
   test("members must fit in the struct's size", () => {

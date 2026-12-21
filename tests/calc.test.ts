@@ -16,7 +16,7 @@ describe("calcs", () => {
       const columns = d.static(d.u8)
       return { rows, columns, cells: d.bytes({ length: d.calc([rows, columns], (r, c) => r * c) }) }
     })
-    const s = new S(new Uint8Array([2, 3, 1, 2, 3, 4, 5, 6, 7]))
+    const s = new S(new Uint8Array([2, 3, 1, 2, 3, 4, 5, 6]))
     expect([...s.cells]).toEqual([1, 2, 3, 4, 5, 6])
     expect(structByteLength(s)).toBe(2 + 6)
   })
@@ -45,7 +45,7 @@ describe("calcs", () => {
       const count = d.static(d.u16)
       return { count, records: d.bytes({ length: d.calc([count], (n) => n * RECORD_SIZE) }) }
     })
-    expect(structByteLength(new Table(new Uint8Array(40).fill(3, 0, 1)))).toBe(2 + 36)
+    expect(structByteLength(new Table(new Uint8Array(2 + 36).fill(3, 0, 1)))).toBe(2 + 36)
   })
 
   test("a calc made once can be read by several members, and by other calcs", () => {
@@ -58,7 +58,7 @@ describe("calcs", () => {
         b: d.bytes({ length: d.calc([twice], (x) => x + 1) }),
       }
     })
-    expect(structByteLength(new S(new Uint8Array(8).fill(1, 0, 1)))).toBe(1 + 2 + 3)
+    expect(structByteLength(new S(new Uint8Array(6).fill(1, 0, 1)))).toBe(1 + 2 + 3)
   })
 })
 
