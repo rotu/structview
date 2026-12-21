@@ -3,8 +3,8 @@
  *   whose frames hold one sample per channel. A frame's number of samples comes from the `fmt `
  *   chunk, so the frame's members are a function of that field, reused for a file and for a frame
  *   on its own. The data chunk's size is the frames' size in bytes, and the RIFF size follows from
- *   it, a constraint `update` maintains. Files with other chunks need a sequence of chunks, which
- *   this layout does not read.
+ *   it: a derived field, which `update` writes once the rest is filled in. Files with other chunks
+ *   need a sequence of chunks, which this layout does not read.
  */
 import {
   binary,
@@ -13,21 +13,22 @@ import {
   update,
   layoutOf,
   structByteLength,
-  type Expr,
   type Scope,
+  type Value,
 } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const le = binary({ endian: "little" })
 
 /** A frame's members: one sample for each channel */
-function frame(d: Scope, channels: Expr) {
+function frame(d: Scope, channels: Value) {
   return { samples: d.array(le.i16, { length: channels }) }
 }
 
 class Wave extends le.struct((d) => {
   const channels = d.static(d.u16)
   const block_align = d.static(d.u16) // bytes per frame
+  const data_size = d.static(d.u32) // the frames' size in bytes
 
   const format = d.struct({
     id: d.const(d.u32, 0x20746d66), // "fmt "
@@ -40,12 +41,17 @@ class Wave extends le.struct((d) => {
     bits_per_sample: d.u16(),
   })
 
-  const frames = d.array(d.struct(frame(d, channels)), { byteStride: block_align })
-  const data_size = frames.byteLength.u32()
+  const frames = d.array(d.struct(frame(d, channels)), {
+    byteLength: data_size,
+    byteStride: block_align,
+  })
 
   return {
     riff: d.const(d.u32, 0x46464952), // "RIFF"
-    riff_size: d.expect(d.u32, d.add(data_size, 36)), // the size of the rest of the file
+    riff_size: d.expect(
+      d.u32,
+      d.calc([data_size], (n) => n + 36),
+    ), // the size of the rest of the file
     wave: d.const(d.u32, 0x45564157), // "WAVE"
     format,
     data_id: d.const(d.u32, 0x61746164), // "data"
@@ -86,7 +92,7 @@ const stereo = [
 describe("WAV", () => {
   test("reads the format and the frames, each with a sample for each channel", () => {
     const wav = new Wave(waveBytes(stereo))
-    expect(check(wav, "riff").ok && check(wav, "wave").ok && check(wav, "data_id").ok).toBe(true)
+    expect(check(wav)).toEqual([])
     expect(check(wav, "riff_size")).toEqual({ actual: 48, expected: 48, ok: true })
     expect(wav.format.channels).toBe(2)
     expect(wav.format.sample_rate).toBe(44100)
@@ -107,7 +113,7 @@ describe("WAV", () => {
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
   })
 
-  test("alloc makes a file from the format and the data's size, and fills in the RIFF size", () => {
+  test("alloc makes a file from the format and the data's size; update writes the RIFF size", () => {
     const wav = Wave.alloc({
       format: {
         channels: 2,
@@ -119,11 +125,13 @@ describe("WAV", () => {
       data_size: 8,
     })
     expect(structByteLength(wav)).toBe(44 + 8)
-    expect(wav.riff_size).toBe(44)
-    expect(check(wav, "riff").ok && check(wav.format, "id").ok).toBe(true)
     expect(wav.frames.length).toBe(2)
     wav.frames.item(1).samples.set(0, -7)
     expect(wav.frames.item(1).samples.item(0)).toBe(-7)
+    expect(check(wav)).toEqual(["riff_size"]) // the constants are written; riff_size is not yet
+    update(wav)
+    expect(wav.riff_size).toBe(44)
+    expect(check(wav)).toEqual([])
   })
 
   test("the frame's function makes a type for a frame on its own", () => {
@@ -143,10 +151,14 @@ describe("WAV", () => {
     expect(wav.riff_size).toBe(48)
   })
 
-  test("layout information gives sizes as expressions over the members they read", () => {
+  test("layout information gives sizes by the fields they read", () => {
     const members = Wave[layout].members
     const frames = members.find((m) => m.name === "frames")!
-    expect(layoutOf(frames.type)).toMatchObject({ kind: "array", byteStride: "format.block_align" })
+    expect(layoutOf(frames.type)).toMatchObject({
+      kind: "array",
+      byteLength: "data_size",
+      byteStride: "format.block_align",
+    })
     expect(members.find((m) => m.name === "data_size")).toMatchObject({ setsLayout: true })
   })
 })

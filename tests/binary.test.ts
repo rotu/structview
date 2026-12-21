@@ -37,10 +37,11 @@ function sum16(bytes: Uint8Array): number {
 
 class Packet extends le.struct((d) => {
   const start = d.const(d.u16, 0x5242)
-  const payload = d.bytes()
+  const payload_length = d.static(d.u16)
+  const payload = d.bytes({ length: payload_length })
   return {
     start,
-    payload_length: payload.length.u16(),
+    payload_length,
     packet_id: d.u16(),
     src_device_id: d.u8(),
     dst_device_id: d.u8(),
@@ -183,10 +184,20 @@ describe("alloc", () => {
     expect(q.payload_length).toBe(12)
     expect(q.packet_id).toBe(1300)
     expect(check(q, "start").ok).toBe(true)
+    expect(q.checksum).toBe(0) // a derived field: update writes it
     // @ts-expect-error payload_length is required
     expect(() => Packet.alloc({})).toThrow(TypeError)
     // @ts-expect-error not a member
     expect(() => Packet.alloc({ payload_length: 1, nope: 1 })).toThrow(TypeError)
+  })
+
+  test("writes no derived fields; update writes them once the rest is filled in", () => {
+    const q = Packet.alloc({ payload_length: 2 })
+    expect(check(q)).toEqual(["checksum"])
+    q.payload.set([4, 5])
+    expect(update(q)).toBe(q)
+    expect(q.checksum).toBe(0x42 + 0x52 + 2 + 4 + 5) // start, payload_length, payload
+    expect(check(q)).toEqual([])
   })
 
   test("fills in a length field from the bytes of the member it measures", () => {
@@ -246,8 +257,8 @@ describe("members", () => {
 
   test("a nested struct that resolves its own layout", () => {
     const Name = le.struct((d) => {
-      const text = d.as(d.bytes(), le.utf8)
-      return { n: text.length.u8(), text }
+      const n = d.static(d.u8)
+      return { n, text: d.as(d.bytes({ length: n }), le.utf8) }
     })
     const Person = le.struct({ name: Name, age: le.u8 })
     const p = Person.alloc({ name: { n: 3, text: "Ann" }, age: 40 })
@@ -260,10 +271,10 @@ describe("members", () => {
   test("arrays of scalars and structs", () => {
     const Point = le.struct({ x: le.i16, y: le.i16 })
     const Shape = le.struct((d) => {
-      const points = d.array(Point)
+      const count = d.static(d.u8)
       return {
-        count: points.length.u8(),
-        points,
+        count,
+        points: d.array(Point, { length: count }),
         tags: le.array(le.u16, { length: 2 }),
         rest: le.array(le.u8),
       }
@@ -305,8 +316,8 @@ describe("members", () => {
   test("a fence holds a struct, sized by the outer struct", () => {
     const Inner = le.struct({ a: le.u8, more: le.optional(le.u8) })
     const Outer = le.struct((d) => {
-      const inner = d.as(d.bytes(), Inner)
-      return { n: inner.length.u8(), inner, after: le.u8 }
+      const n = d.static(d.u8)
+      return { n, inner: d.as(d.bytes({ length: n }), Inner), after: le.u8 }
     })
     const short = new Outer(new Uint8Array([1, 10, 99]))
     expect(short.inner.a).toBe(10)
@@ -358,8 +369,8 @@ describe("definition errors", () => {
 
   test("array items must have a fixed size", () => {
     const Var = le.struct((d) => {
-      const data = d.bytes()
-      return { n: data.length.u8(), data }
+      const n = d.static(d.u8)
+      return { n, data: d.bytes({ length: n }) }
     })
     expect(() => le.array(Var, { length: 2 })).toThrow(TypeError)
   })
@@ -413,8 +424,8 @@ describe("unions", () => {
     // a size from another member, a member that takes the rest, and an optional member
     expect(() =>
       le.union((d) => {
-        const data = d.bytes()
-        return { n: data.length.u8(), data }
+        const n = d.static(d.u8)
+        return { n, data: d.bytes({ length: n }) }
       }),
     ).toThrow(TypeError)
     expect(() => le.union({ tag: le.u8, rest: le.bytes() })).toThrow(TypeError)

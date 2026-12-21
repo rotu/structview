@@ -1,8 +1,9 @@
 /**
  * @file An IPv4 packet (RFC 791): the header's length, in 32-bit words, is the low nibble of its
  *   first byte, and the total length covers the header and the payload. So the options' and the
- *   payload's lengths are expressions over two fields of the header. An expression is a value, so
- *   one the two lengths share is written once.
+ *   payload's lengths are calcs over two fields of the header. A calc is a value, so the header's
+ *   length, which both read, is written once. (With bitfields, the header's length would be a field
+ *   of its own.)
  */
 import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -12,7 +13,7 @@ const be = binary({ endian: "big" })
 class Ipv4 extends be.struct((d) => {
   const version_ihl = d.static(d.u8) // the version (4) in the high nibble, the header's length in words in the low
   const total_length = d.static(d.u16) // header and payload, in bytes
-  const header_length = d.mul(d.bitAnd(version_ihl, 0xf), 4)
+  const header_length = d.calc([version_ihl], (v) => (v & 0xf) * 4)
   return {
     version_ihl,
     dscp_ecn: d.u8(),
@@ -24,8 +25,8 @@ class Ipv4 extends be.struct((d) => {
     header_checksum: d.u16(),
     source: d.u32(),
     destination: d.u32(),
-    options: d.bytes({ length: d.sub(header_length, 20) }),
-    payload: d.bytes({ length: d.sub(total_length, header_length) }),
+    options: d.bytes({ length: d.calc([header_length], (n) => n - 20) }),
+    payload: d.bytes({ length: d.calc([total_length, header_length], (t, h) => t - h) }),
   }
 }) {}
 
@@ -114,7 +115,7 @@ describe("IPv4", () => {
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(TypeError)
   })
 
-  test("layout information: offsets are fixed up to the options, and lengths are as written", () => {
+  test("layout information: offsets are fixed up to the options; lengths name what they read", () => {
     const members = Ipv4[layout].members
     expect(members.map((m) => [m.name, m.byteOffset, m.setsLayout])).toEqual([
       ["version_ihl", 0, true],
@@ -132,11 +133,11 @@ describe("IPv4", () => {
     ])
     expect(layoutOf(members[10]!.type)).toMatchObject({
       kind: "bytes",
-      length: ["-", ["*", ["&", "version_ihl", 15], 4], 20],
+      length: { kind: "calc", reads: ["version_ihl"] },
     })
     expect(layoutOf(members[11]!.type)).toMatchObject({
       kind: "bytes",
-      length: ["-", "total_length", ["*", ["&", "version_ihl", 15], 4]],
+      length: { kind: "calc", reads: ["total_length", "version_ihl"] },
     })
   })
 })

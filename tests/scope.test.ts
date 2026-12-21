@@ -1,12 +1,20 @@
 /**
  * @file The rules for a struct's scope: `le.struct((d) => members)`. The scope makes members whose
- *   identity the rest of the definition can use: a length field declared from what it measures,
- *   expressions over fields, constraints, and spans. A struct made inside the callback reads the
- *   fields of the scope around it. `le.struct(members)` is the same as `le.struct(() => members)`.
- *   The example is a sprite sheet: its header gives the tiles' size, and every tile is a struct
- *   whose size comes from it.
+ *   identity the rest of the definition can use: static fields that sizes and positions read,
+ *   calcs, constraints, spans, unions that place members, and refs to members placed elsewhere. A
+ *   struct made inside the callback reads the fields of the scope around it. `le.struct(members)`
+ *   is the same as `le.struct(() => members)`. The example is a sprite sheet: its header gives the
+ *   tiles' size, and every tile is a struct whose size comes from it.
  */
-import { binary, check, layout, structByteLength, update, type Expr, type Scope } from "#src/mod.ts"
+import {
+  binary,
+  check,
+  layout,
+  structByteLength,
+  update,
+  type Scope,
+  type Value,
+} from "#src/mod.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
 const le = binary({ endian: "little" })
@@ -14,16 +22,11 @@ const le = binary({ endian: "little" })
 class SpriteSheet extends le.struct((d) => {
   const tile_width = d.static(d.u8)
   const tile_height = d.static(d.u8)
+  const count = d.static(d.u16)
   const tile = d.struct({
-    pixels: d.bytes({ length: d.mul(tile_width, tile_height) }), // 8-bit palette indices
+    pixels: d.bytes({ length: d.calc([tile_width, tile_height], (w, h) => w * h) }), // 8-bit palette indices
   })
-  const tiles = d.array(tile)
-  return {
-    tile_width,
-    tile_height,
-    count: tiles.length.u16(),
-    tiles,
-  }
+  return { tile_width, tile_height, count, tiles: d.array(tile, { length: count }) }
 }) {
   /** The palette index of a pixel */
   pixel(tile: number, x: number, y: number): number {
@@ -61,28 +64,33 @@ describe("a struct's scope", () => {
     expect(A[layout]).toEqual(B[layout])
   })
 
-  test("a length field is read-only; it is filled in from the member it measures", () => {
+  test("a static field that gives a length is read-only; alloc fills it in from the member", () => {
     const S = le.struct((d) => {
-      const data = d.bytes()
-      return { n: data.length.u8(), flags: d.u8(), data }
+      const n = d.static(d.u8)
+      return { n, flags: d.u8(), data: d.bytes({ length: n }) }
     })
     const s = new S(new Uint8Array([1, 0, 9]))
     expectTypeOf(s.n).toBeNumber()
-    // @ts-expect-error read-only: it is a length field
+    // @ts-expect-error read-only: the data's length reads it
     expect(() => (s.n = 2)).toThrow(TypeError)
     s.flags = 3
     expect(s.flags).toBe(3)
     expect(S.alloc({ data: new Uint8Array(5) }).n).toBe(5)
   })
 
-  test("an array's length field counts its items; its byte length field counts bytes", () => {
-    const S = le.struct((d) => {
-      const items = d.array(le.u16)
-      return { count: items.length.u8(), size: items.byteLength.u8(), items }
+  test("an array's size is a count of items, or a length in bytes", () => {
+    const ByCount = le.struct((d) => {
+      const count = d.static(d.u8)
+      return { count, items: d.array(le.u16, { length: count }) }
     })
-    const s = S.alloc({ count: 3 })
-    expect(s.size).toBe(6)
-    expect(structByteLength(s)).toBe(2 + 6)
+    expect(structByteLength(ByCount.alloc({ count: 3 }))).toBe(1 + 6)
+    const BySize = le.struct((d) => {
+      const size = d.static(d.u8)
+      return { size, items: d.array(le.u16, { byteLength: size }) }
+    })
+    expect(BySize.alloc({ size: 6 }).items.length).toBe(3)
+    // 5 bytes is not a whole number of items
+    expect(() => new BySize(new Uint8Array([5, 0, 0, 0, 0, 0]))).toThrow(RangeError)
   })
 
   test("a static field is read-only; sizes read only read-only fields", () => {
@@ -98,23 +106,16 @@ describe("a struct's scope", () => {
     ).toThrow(TypeError)
   })
 
-  test("a static field may have a value: a length field is a spelling of one", () => {
-    const A = le.struct((d) => {
-      const data = d.bytes()
-      return { n: d.static(d.u8, data.length), data }
-    })
-    const B = le.struct((d) => {
-      const data = d.bytes()
-      return { n: data.length.u8(), data }
-    })
-    expect(A[layout]).toEqual(B[layout])
-    expect(A.alloc({ data: new Uint8Array(3) }).n).toBe(3)
-  })
-
   test("a field only a constraint reads stays writable", () => {
     const S = le.struct((d) => {
       const size = d.u8()
-      return { size, total: d.expect(d.u8, d.add(size, 2)) }
+      return {
+        size,
+        total: d.expect(
+          d.u8,
+          d.calc([size], (n) => n + 2),
+        ),
+      }
     })
     const s = S.alloc({ size: 1 })
     s.size = 4
@@ -130,8 +131,8 @@ describe("a struct's scope", () => {
   })
 
   test("a function of fields gives members reused with different fields", () => {
-    function tile(d: Scope, width: Expr, height: Expr) {
-      return { pixels: d.bytes({ length: d.mul(width, height) }) }
+    function tile(d: Scope, width: Value, height: Value) {
+      return { pixels: d.bytes({ length: d.calc([width, height], (w, h) => w * h) }) }
     }
     const Atlas = le.struct((d) => {
       const icon_size = d.static(d.u8)
@@ -154,8 +155,12 @@ describe("a struct's scope", () => {
     const S = le.struct((d) => {
       const scale = d.static(d.u8)
       const entry = d.struct((e) => {
-        const name = e.bytes()
-        return { name_length: name.length.u8(), name, data: e.bytes({ length: scale }) }
+        const name_length = e.static(e.u8)
+        return {
+          name_length,
+          name: e.bytes({ length: name_length }),
+          data: e.bytes({ length: scale }),
+        }
       })
       return { scale, entry }
     })
@@ -165,22 +170,105 @@ describe("a struct's scope", () => {
   })
 })
 
-describe("constraints", () => {
-  const Message = le.struct((d) => {
-    const start = d.const(d.u8, 0x7e)
-    const body = d.bytes()
-    return {
-      start,
-      length: body.length.u8(),
-      body,
-      sum: d.checksum(d.u8, (b) => b.reduce((s, x) => (s + x) & 0xff, 0), d.span(start, body)),
-    }
+describe("unions and refs", () => {
+  // A file whose header says where its table starts; whatever lies between is not read
+  const File = le.struct((d) => {
+    const table_offset = d.static(d.u16)
+    const table = d.array(le.u16, { length: 2 })
+    d.union((u) => {
+      u.at(table_offset, table)
+    })
+    return { table_offset, name: d.bytes({ length: 4 }), table: d.ref(table) }
+  })
+  const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0xff, 0xff, 1, 0, 2, 0])
+
+  test("a union places members at offsets; the struct places the others in order", () => {
+    const f = new File(fileBytes)
+    expect([...f.name]).toEqual([0x61, 0x62, 0x63, 0x64])
+    expect([...f.table]).toEqual([1, 2])
+    expect(structByteLength(f)).toBe(12)
+    expect(File.alloc({ table_offset: 6 }).table.length).toBe(2)
   })
 
-  test("alloc writes every constraint; check reports them and update writes them", () => {
+  test("a member after one the union placed follows it", () => {
+    const S = le.struct((d) => {
+      const at = d.static(d.u8)
+      const a = d.u8()
+      d.union((u) => u.at(at, a))
+      return { at, a: d.ref(a), b: d.u8() }
+    })
+    const s = new S(new Uint8Array([3, 0, 0, 7, 9]))
+    expect([s.a, s.b]).toEqual([7, 9])
+  })
+
+  test("several members at one offset are placed in order from it; members may overlap", () => {
+    const S = le.struct((d) => {
+      const x = d.u16()
+      const y = d.u16()
+      const both = d.u32()
+      d.union((u) => {
+        u.at(0, x, y)
+        u.at(0, both)
+      })
+      return { x: d.ref(x), y: d.ref(y), both: d.ref(both) }
+    })
+    const s = new S(new Uint8Array([1, 0, 2, 0]))
+    expect([s.x, s.y, s.both]).toEqual([1, 2, 0x00020001])
+    expect(S[layout].byteLength).toBe(4)
+  })
+
+  test("a ref exposes a field placed in a nested struct", () => {
+    const S = le.struct((d) => {
+      const version = d.u8()
+      return { header: d.struct({ magic: d.u8(), version }), version: d.ref(version) }
+    })
+    const s = new S(new Uint8Array([0x7f, 3]))
+    expect(s.version).toBe(3)
+    s.version = 4
+    expect(s.header.version).toBe(4)
+  })
+
+  test("a position reads only read-only fields", () => {
+    expect(() =>
+      le.struct((d) => {
+        const at = d.u8()
+        const a = d.u8()
+        // @ts-expect-error a position cannot read a writable field
+        d.union((u) => u.at(at, a))
+        return { at, a: d.ref(a) }
+      }),
+    ).toThrow(TypeError)
+  })
+
+  test("layout information gives where a union placed a member", () => {
+    const table = File[layout].members.find((m) => m.name === "table")
+    expect(table).toMatchObject({ byteOffset: undefined, at: "table_offset", ref: true })
+  })
+})
+
+describe("constraints", () => {
+  const sum8 = (bytes: Uint8Array) => bytes.reduce((s, x) => (s + x) & 0xff, 0)
+
+  const Message = le.struct((d) => {
+    const start = d.const(d.u8, 0x7e)
+    const length = d.static(d.u8)
+    const body = d.bytes({ length })
+    return { start, length, body, sum: d.checksum(d.u8, sum8, d.span(start, body)) }
+  })
+
+  test("alloc writes the layout and the constants; update writes the derived fields", () => {
     const m = Message.alloc({ body: new Uint8Array([1, 2]) })
     expect(m.start).toBe(0x7e)
+    expect(m.length).toBe(2)
+    expect(m.sum).toBe(0)
+    expect(check(m)).toEqual(["sum"])
+    expect(update(m)).toBe(m)
     expect(m.sum).toBe(0x7e + 2 + 1 + 2)
+    expect(check(m)).toEqual([])
+  })
+
+  test("check and update take a constraint by name", () => {
+    const m = update(Message.alloc({ body: new Uint8Array([1, 2]) }))
     m.body[0] = 5
     expect(check(m, "sum")).toEqual({ actual: 0x83, expected: 0x87, ok: false })
     expect(update(m, "sum")).toBe(0x87)
@@ -189,6 +277,20 @@ describe("constraints", () => {
     expect(() => (m.sum = 0)).toThrow(TypeError)
     // @ts-expect-error read-only: update writes it
     expect(() => (m.start = 0)).toThrow(TypeError)
+  })
+
+  test("update writes nested structs' constraints before the ones whose span covers them", () => {
+    const Frame = le.struct((d) => {
+      const header = d.struct((h) => ({ kind: h.u8(), header_sum: h.checksum(h.u8, sum8) }))
+      const body = d.bytes({ length: 2 })
+      return { header, body, frame_sum: d.checksum(d.u8, sum8, d.span(header, body)) }
+    })
+    const f = update(Frame.alloc({ header: { kind: 3 }, body: new Uint8Array([1, 2]) }))
+    expect(f.header.header_sum).toBe(3)
+    expect(f.frame_sum).toBe(3 + 3 + 1 + 2)
+    expect(check(f)).toEqual([])
+    f.header.kind = 4
+    expect(check(f)).toEqual(["header.header_sum", "frame_sum"])
   })
 
   test("a span's ends stay writable: a span reads only where they are", () => {
@@ -202,7 +304,7 @@ describe("constraints", () => {
     expect(update(s, "sum")).toBe(5)
   })
 
-  test("a span is a range of members, or of byte offsets in the struct", () => {
+  test("a span's ends are members or byte offsets in the struct", () => {
     const S = le.struct((d) => {
       const a = d.u8()
       const b = d.u8()
@@ -211,24 +313,40 @@ describe("constraints", () => {
         b,
         by_members: d.checksum(d.u8, (x) => x.length, d.span(a, b)),
         by_offsets: d.checksum(d.u8, (x) => x.length, d.span(0, 2)),
-        by_ends: d.checksum(d.u8, (x) => x.length, d.span(a.start, b.end)),
+        mixed: d.checksum(d.u8, (x) => x.length, d.span(1, b)),
       }
     })
-    const s = S.alloc({})
-    expect([update(s, "by_members"), update(s, "by_offsets"), update(s, "by_ends")]).toEqual([
-      2, 2, 2,
-    ])
+    const s = update(S.alloc())
+    expect([s.by_members, s.by_offsets, s.mixed]).toEqual([2, 2, 1])
   })
 
   test("expect makes a field whose value follows from others", () => {
     const S = le.struct((d) => {
-      const body = d.bytes()
-      const size = body.length.u8()
-      return { total: d.expect(d.u8, d.add(size, 2)), size, body }
+      const size = d.static(d.u8)
+      return {
+        total: d.expect(
+          d.u8,
+          d.calc([size], (n) => n + 2),
+        ),
+        size,
+        body: d.bytes({ length: size }),
+      }
     })
-    const s = S.alloc({ body: new Uint8Array(3) })
+    const s = update(S.alloc({ body: new Uint8Array(3) }))
     expect(s.total).toBe(5)
     expect(check(s, "total").ok).toBe(true)
+  })
+
+  test("a checksum is a spelling of expect, with a span read as bytes", () => {
+    const A = le.struct((d) => {
+      const a = d.u8()
+      return { a, sum: d.checksum(d.u8, sum8, d.span(a, a)) }
+    })
+    const B = le.struct((d) => {
+      const a = d.u8()
+      return { a, sum: d.expect(d.u8, d.calc([d.span(a, a)], sum8)) }
+    })
+    expect(update(A.alloc({ a: 9 })).sum).toBe(update(B.alloc({ a: 9 })).sum)
   })
 
   test("a span is bytes: it may cover the checksum's own, which the function gets as they are", () => {
@@ -257,12 +375,6 @@ describe("definition errors", () => {
         return { data: d.bytes({ length: n }), n }
       }),
     ).toThrow(/earlier/)
-    expect(() =>
-      le.struct((d) => {
-        const data = d.bytes()
-        return { data, n: data.length.u8() }
-      }),
-    ).toThrow(/earlier/)
   })
 
   test("a field read but never placed is an error", () => {
@@ -278,10 +390,26 @@ describe("definition errors", () => {
         return { n, again: d.struct({ n }) }
       }),
     ).toThrow(TypeError)
+    expect(() =>
+      le.struct((d) => {
+        const a = d.u8()
+        d.union((u) => u.at(1, a))
+        return { a } // placed by the union: name it with d.ref(a)
+      }),
+    ).toThrow(TypeError)
+  })
+
+  test("a ref to a member placed nowhere is an error", () => {
+    expect(() =>
+      le.struct((d) => {
+        const a = d.u8()
+        return { a: d.ref(a) }
+      }),
+    ).toThrow(TypeError)
   })
 
   test("a field from another struct's scope is an error", () => {
-    let leaked: Expr = 0
+    let leaked: Value = 0
     le.struct((d) => {
       const n = d.static(d.u8)
       leaked = n
