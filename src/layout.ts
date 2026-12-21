@@ -400,7 +400,7 @@ type NeedsAlloc<X> = [AllocOf<X>] extends [never]
   ? false
   : {} extends AllocOf<X>
     ? false
-    : AllocOf<X> extends Uint8Array
+    : AllocOf<X> extends Iterable<unknown>
       ? false
       : AllocOf<X> extends object
         ? true
@@ -463,6 +463,20 @@ export type ArrayOfItem<Of> =
       : Of extends Member<infer I extends object, any, any, any>
         ? StructArray<I>
         : never
+
+/** What `alloc` takes for one of an array's items */
+export type ItemAllocOf<Of> = Of extends ScalarMaker<infer T> ? T : AllocOf<Of>
+
+/** What `alloc` takes for an array: its items' values, such as an `Array` or a typed array */
+export type ItemValues<T> = ArrayLike<T> & Iterable<T>
+
+/** The member type of `d.array(of, options)`: `"sized"` if a static field gives its number of items */
+export type ArrayMember<Of, O> = Member<
+  ArrayOfItem<Of>,
+  "readonly",
+  O extends { readonly length: Member<any, any, "static", any> } ? "sized" : "plain",
+  ItemValues<ItemAllocOf<Of>>
+>
 
 /** Options of an array member */
 export interface ArrayOptions {
@@ -575,10 +589,10 @@ export interface Scope {
    * bytes. Its size is `length` items, or `byteLength` bytes, or, with neither, the rest of the
    * struct (only as the last member).
    */
-  array<const Of extends ArrayItem>(
+  array<const Of extends ArrayItem, const O extends ArrayOptions = {}>(
     of: Of,
-    options?: ArrayOptions,
-  ): Member<ArrayOfItem<Of>, "readonly", "plain", never>
+    options?: O,
+  ): ArrayMember<Of, O>
   /**
    * A fence: a region that the struct sizes, such as `d.bytes({ length })`, read by `contents`, a
    * codec (`binary.utf8`) or a struct class of any layout. A struct must fill the region, unless

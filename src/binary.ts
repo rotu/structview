@@ -12,6 +12,7 @@ import {
   type AnyStructClass,
   type Codec,
   type Endian,
+  type ItemValues,
   type Member,
   type Members,
   type Scalar,
@@ -129,7 +130,7 @@ export interface Binary {
       readonly byteLength?: number
       readonly byteStride?: number
     },
-  ): Member<ArrayOf<Of>, "readonly", "plain", never>
+  ): Member<ArrayOf<Of>, "readonly", "plain", ItemValues<AllocOf<Of>>>
 
   /**
    * A fence: a region that the struct sizes, such as `bytes({ length: 16 })`, read by `contents`, a

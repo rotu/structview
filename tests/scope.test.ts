@@ -445,6 +445,131 @@ describe("constraints", () => {
   })
 })
 
+describe("array items", () => {
+  const sum8 = (bytes: Uint8Array) => bytes.reduce((s, x) => (s + x) & 0xff, 0)
+
+  const Record = le.struct((d) => {
+    const tag = d.const(d.u8, 0xaa)
+    const value = d.u8()
+    return { tag, value, sum: d.checksum(d.u8, sum8, d.span(tag, value)) }
+  })
+
+  const Log = le.struct((d) => {
+    const count = d.static(d.u8)
+    const records = d.array(Record, { length: count })
+    return { count, records, total: d.checksum(d.u8, sum8, d.span(records, records)) }
+  })
+
+  test("alloc writes the constants of every item", () => {
+    const log = Log.alloc({ count: 3 })
+    expect([...log.records].map((r) => r.tag)).toEqual([0xaa, 0xaa, 0xaa])
+    expect(check(log)).toEqual(["records.0.sum", "records.1.sum", "records.2.sum", "total"])
+  })
+
+  test("alloc takes the items' values, and fills in a count field from them", () => {
+    const log = Log.alloc({ records: [{ value: 1 }, { value: 2 }] })
+    expect(log.count).toBe(2)
+    expect([...log.records].map((r) => [r.tag, r.value])).toEqual([
+      [0xaa, 1],
+      [0xaa, 2],
+    ])
+    const wrong: Parameters<typeof Log.alloc>[0] = {
+      // @ts-expect-error an item's value is a number
+      records: [{ value: "1" }],
+    }
+    expect(wrong).toBeDefined()
+    // @ts-expect-error a constraint takes no value
+    expect(() => Log.alloc({ records: [{ value: 1, tag: 0 }] })).toThrow(TypeError)
+  })
+
+  test("update writes every item's constraints before a checksum over the array", () => {
+    const log = update(Log.alloc({ records: [{ value: 1 }, { value: 2 }] }))
+    expect([...log.records].map((r) => r.sum)).toEqual([0xab, 0xac])
+    expect(log.total).toBe((0xaa + 1 + 0xab + 0xaa + 2 + 0xac) & 0xff)
+    expect(check(log)).toEqual([])
+    log.records.item(1).value = 5
+    expect(check(log)).toEqual(["records.1.sum", "total"])
+  })
+
+  test("items a scope made, whose layout reads a field outside them", () => {
+    const Sheet = le.struct((d) => {
+      const size = d.static(d.u8)
+      const tile = d.struct((t) => {
+        const id = t.const(t.u8, 7)
+        const pixels = t.bytes({ length: size })
+        return { id, pixels, sum: t.checksum(t.u8, sum8, t.span(id, pixels)) }
+      })
+      return { size, tiles: d.array(tile, { length: 2 }) }
+    })
+    const sheet = Sheet.alloc({ size: 2, tiles: [{ pixels: new Uint8Array([1, 2]) }, {}] })
+    expect([...sheet.tiles].map((t) => [t.id, ...t.pixels])).toEqual([
+      [7, 1, 2],
+      [7, 0, 0],
+    ])
+    expect(check(sheet)).toEqual(["tiles.0.sum", "tiles.1.sum"])
+    update(sheet)
+    expect([...sheet.tiles].map((t) => t.sum)).toEqual([10, 7])
+    expect(check(sheet)).toEqual([])
+  })
+
+  test("a constraint in an item can read a read-only field outside it", () => {
+    const S = le.struct((d) => {
+      const version = d.static(d.u8)
+      const entry = d.struct((e) => ({ version: e.expect(e.u8, version), data: e.u8() }))
+      return { version, entries: d.array(entry, { length: 2 }) }
+    })
+    const s = S.alloc({ version: 3 })
+    expect(check(s)).toEqual(["entries.0.version", "entries.1.version"])
+    update(s)
+    expect([...s.entries].map((e) => e.version)).toEqual([3, 3])
+  })
+
+  test("arrays of scalars take an array or typed array, as many items as they hold", () => {
+    const S = le.struct((d) => {
+      const n = d.static(d.u16)
+      return { n, samples: d.array(d.f32, { length: n }), tail: d.array(le.u8) }
+    })
+    const s = S.alloc({ samples: new Float32Array([0.5, 1.5]), tail: [1, 2, 3] })
+    expect(s.n).toBe(2)
+    expect([...s.samples]).toEqual([0.5, 1.5])
+    expect([...s.tail]).toEqual([1, 2, 3])
+    expect(structByteLength(s)).toBe(2 + 8 + 3)
+    const Fixed = le.struct({ xy: le.array(le.u8, { length: 2 }) })
+    expect([...Fixed.alloc({ xy: [4, 5] }).xy]).toEqual([4, 5])
+    expect(() => Fixed.alloc({ xy: [4] })).toThrow(RangeError)
+  })
+
+  test("alloc writes the static fields of items, which are read-only", () => {
+    const Tagged = le.struct((d) => ({ kind: d.static(d.u8), value: d.u16() }))
+    const S = le.struct((d) => {
+      const item = d.struct((i) => ({ kind: i.static(i.u8), value: i.u8() }))
+      return { items: d.array(item, { length: 2 }), tagged: le.array(Tagged, { length: 1 }) }
+    })
+    const s = S.alloc({
+      items: [{ kind: 1, value: 2 }, { kind: 3 }],
+      tagged: [{ kind: 4, value: 500 }],
+    })
+    expect([...s.items].map((x) => [x.kind, x.value])).toEqual([
+      [1, 2],
+      [3, 0],
+    ])
+    expect([s.tagged.item(0).kind, s.tagged.item(0).value]).toEqual([4, 500])
+  })
+
+  test("items in items, and structs in items, with their indices in the names", () => {
+    const Page = le.struct({ head: Record, lines: le.array(Record, { length: 2 }) })
+    const Book = le.struct({ pages: le.array(Page, { length: 2 }) })
+    const book = Book.alloc()
+    expect(book.pages.item(1).head.tag).toBe(0xaa)
+    expect(book.pages.item(1).lines.item(1).tag).toBe(0xaa)
+    const failing = check(book)
+    expect(failing).toHaveLength(6)
+    expect(failing[4]).toBe("pages.1.lines.0.sum")
+    update(book)
+    expect(check(book)).toEqual([])
+  })
+})
+
 describe("definition errors", () => {
   test("a field is read after it is placed", () => {
     expect(() =>

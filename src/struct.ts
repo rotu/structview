@@ -649,7 +649,10 @@ interface Entry {
   setsLayout: boolean
   /** Whether a view keeps the value it had when made, for a constraint outside its struct */
   records: boolean
-  /** Static fields: the members whose size it gives, whose value `alloc` can take it from */
+  /**
+   * Static fields: the members whose size (bytes) or number of items (arrays) it gives, whose value
+   * `alloc` can take it from
+   */
   inferredFrom: (readonly string[])[]
   /** Constraints */
   expected: Live | undefined
@@ -1075,7 +1078,7 @@ class Definition {
         } else if (e.sizeInput !== undefined) {
           e.size = this.layoutInput(e.sizeInput, what, e.order, sp, [])
           const n = nodeOf(e.sizeInput)
-          if (n?.kind === "scalar" && !e.inBytes && e.kind === "bytes" && sp.items.length === 0) {
+          if (n?.kind === "scalar" && !e.inBytes && e.kind !== "fence" && sp.items.length === 0) {
             this.fields.get(e.sizeInput as object)!.inferredFrom.push(e.segments)
           }
         }
@@ -1804,7 +1807,7 @@ function memberSize(
       return child?.size ?? plan.fixedSize!
     }
     case "array":
-      return arraySize(e, frame, ctx, room)
+      return arraySize(e, frame, ctx, room, values)
   }
 }
 
@@ -1867,7 +1870,13 @@ function resolveClass(
 }
 
 /** The size of an array member, and what the view keeps of it: its class, or its items' frame */
-function arraySize(e: Entry, frame: Frame, ctx: Ctx, room: number): number {
+function arraySize(
+  e: Entry,
+  frame: Frame,
+  ctx: Ctx,
+  room: number,
+  values: Values | undefined,
+): number {
   let stride = e.strideConst
   if (stride === undefined && e.stride !== undefined) {
     stride = sizeValue(e.stride(ctx), `The byteStride of ${e.path}`)
@@ -1889,7 +1898,12 @@ function arraySize(e: Entry, frame: Frame, ctx: Ctx, room: number): number {
     throw new RangeError(`The byteStride of ${e.path} must be positive, not ${stride}`)
   let size: number
   if (e.sizeInput === undefined) {
-    size = ctx.alloc !== undefined && room === Infinity ? 0 : room
+    if (ctx.alloc !== undefined && room === Infinity) {
+      const items = values?.[e.name]
+      size = items === undefined ? 0 : itemValues(e.path, items).length * stride
+    } else {
+      size = room
+    }
   } else {
     const n =
       typeof e.sizeInput === "number"
@@ -1923,7 +1937,7 @@ function allocValue(e: Entry, values: Values | undefined, ctx: Ctx): unknown {
     for (const path of e.inferredFrom) {
       let x: unknown = ctx.alloc
       for (const name of path) x = (x as Values | undefined)?.[name]
-      if (x instanceof Uint8Array) {
+      if (isArrayLike(x)) {
         value = typeof zeroOf(e.scalar!) === "bigint" ? BigInt(x.length) : x.length
         break
       }
@@ -1933,6 +1947,15 @@ function allocValue(e: Entry, values: Values | undefined, ctx: Ctx): unknown {
     throw new TypeError(`alloc needs a value for ${e.path}: a size or an offset reads it`)
   }
   return value
+}
+
+/** Whether `alloc` was given an array's or a bytes member's items */
+function isArrayLike(value: unknown): value is ArrayLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as ArrayLike<unknown>).length === "number"
+  )
 }
 
 /** What a scalar type reads from zero bytes */
@@ -1961,6 +1984,13 @@ function throwLeftOver(size: number, space: number): never {
   throw new RangeError(
     `The struct is ${size} bytes, but it is given ${space}: ${space - size} are left over. Read it with prefix to view the start of the bytes.`,
   )
+}
+
+function itemValues(path: string, value: unknown): ArrayLike<unknown> {
+  if (!isArrayLike(value)) {
+    throw new TypeError(`alloc takes the items of ${path}, such as an Array or a typed array`)
+  }
+  return value
 }
 
 function bytesValue(path: string, value: unknown): Uint8Array {
@@ -2029,6 +2059,7 @@ function rootClass(sp: StructPlan): abstract new (...args: never[]) => Struct {
       const buffer = new ArrayBuffer(frame.size)
       writeLayout(sp, frame, new DataView(buffer), 0)
       const view = new (this as unknown as new (source: StructSource) => object)(buffer)
+      if (hasConstants(sp)) writeConstants(view as View, sp)
       assign(sp, view as View, values)
       return view as never
     }
@@ -2056,13 +2087,57 @@ function writeLayout(sp: StructPlan, frame: Frame, dv: DataView, base: number): 
   }
 }
 
-/** Set the members `values` gives, other than the static fields, which are written */
+/** Whether a struct has constants, or structs in it do */
+function hasConstants(sp: StructPlan): boolean {
+  let has = constantPlans.get(sp)
+  if (has === undefined) {
+    has = sp.entries.some((e) => {
+      if (e.role === "const") return true
+      const plan = e.kind === "array" ? itemPlanOf(e) : (e.child ?? e.classPlan)
+      return plan !== undefined && hasConstants(plan)
+    })
+    constantPlans.set(sp, has)
+  }
+  return has
+}
+
+const constantPlans = new WeakMap<StructPlan, boolean>()
+
+/**
+ * Write a new struct's constants, those in arrays' items too: `writeLayout` wrote the others
+ * already, but not those, since it works from the frame, not from views
+ */
+function writeConstants(view: View, sp: StructPlan): void {
+  for (const e of sp.entries) {
+    if (!isPresent(view, e)) continue
+    if (e.role === "const") write(view, e)
+    else {
+      for (const [, v, plan] of inside(view, e)) {
+        if (!hasConstants(plan)) break
+        writeConstants(v, plan)
+      }
+    }
+  }
+}
+
+/**
+ * Set the members `values` gives. Static fields are written with the layout, except those of
+ * arrays' items, which are written here.
+ */
 function assign(sp: StructPlan, view: View, values: Values): void {
   for (const name of Object.keys(values)) {
     const e = sp.byName.get(name)
     if (e === undefined) throw new TypeError(`alloc: ${name} is not a member`)
     const value = values[name]
-    if (value === undefined || e.role === "static") continue
+    if (value === undefined) continue
+    if (e.role === "static") {
+      // Written with the layout unless the view is an item's, or has no frame to keep it
+      const frame = view[STATE]
+      if (frame === undefined || frame.shared) {
+        e.scalar!.encode(view[DATAVIEW], view[OFFSET] + offsetIn(view, e), value)
+      }
+      continue
+    }
     const target = view as unknown as Record<string, unknown>
     switch (e.kind) {
       case "scalar":
@@ -2102,8 +2177,40 @@ function assign(sp: StructPlan, view: View, values: Values): void {
         break
       }
       case "array":
-        throw new TypeError(`alloc takes no value for ${e.path}: set its items once it is made`)
+        assignItems(e, target[name] as Items, itemValues(e.path, value))
+        break
     }
+  }
+}
+
+/** An array, as `alloc`, `check`, and `update` use one */
+interface Items {
+  readonly length: number
+  item(index: number): unknown
+  set(source: ArrayLike<unknown>): undefined
+}
+
+/** Set an array's items to the values `alloc` was given: as many as it holds */
+function assignItems(e: Entry, items: Items, values: ArrayLike<unknown>): void {
+  if (values.length !== items.length) {
+    throw new RangeError(
+      `${e.path} has ${items.length} items, but alloc was given ${values.length}`,
+    )
+  }
+  const plan = itemPlanOf(e)
+  if (plan === undefined && !isStructClass(e.itemKey)) {
+    items.set(Array.from(values))
+    return
+  }
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i]
+    if (value === undefined) continue
+    if (typeof value !== "object" || value === null) {
+      throw new TypeError(`alloc takes an object of values for each item of ${e.path}`)
+    }
+    const item = items.item(i) as View
+    if (plan !== undefined) assign(plan, item, value as Values)
+    else Object.assign(item, value)
   }
 }
 
@@ -2471,26 +2578,37 @@ function isPresent(view: View, e: Entry): boolean {
   return !e.optional || view[STATE]!.sizes[e.index]! >= 0
 }
 
-/** The views of the structs in a view, with their plans */
-function* nested(view: View, sp: StructPlan): Generator<readonly [Entry, View, StructPlan]> {
-  for (const e of sp.entries) {
-    if (e.kind !== "struct" && e.kind !== "class" && e.kind !== "fence") continue
-    if (!isPresent(view, e)) continue
-    const plan = e.child ?? e.classPlan
-    if (plan === undefined) continue
-    yield [e, (view as unknown as Record<string, View>)[e.name]!, plan]
+/** The plan of an array's items, if they are structs from a combinator */
+function itemPlanOf(e: Entry): StructPlan | undefined {
+  return e.child ?? classPlanOf(e.itemKey)
+}
+
+/**
+ * The views of the structs in a member of a view that is there, with their names and plans: a
+ * nested struct, or each item of an array of structs (named `"items.2"`)
+ */
+function* inside(view: View, e: Entry): Generator<readonly [string, View, StructPlan]> {
+  const target = view as unknown as Record<string, unknown>
+  if (e.kind === "array") {
+    const plan = itemPlanOf(e)
+    if (plan === undefined) return
+    const items = target[e.name] as Items
+    for (let i = 0; i < items.length; i++) yield [`${e.name}.${i}`, items.item(i) as View, plan]
+    return
   }
+  if (e.kind !== "struct" && e.kind !== "class" && e.kind !== "fence") return
+  const plan = e.child ?? e.classPlan
+  if (plan !== undefined) yield [e.name, target[e.name] as View, plan]
 }
 
 function failing(view: View, sp: StructPlan, prefix: string, found: string[]): void {
-  const inner = new Map<Entry, readonly [View, StructPlan]>()
-  for (const [e, v, plan] of nested(view, sp)) inner.set(e, [v, plan])
   for (const e of sp.entries) {
-    const child = inner.get(e)
-    if (child !== undefined) failing(child[0], child[1], `${prefix}${e.name}.`, found)
-    else if (e.expected !== undefined && isPresent(view, e)) {
+    if (!isPresent(view, e)) continue
+    if (e.expected !== undefined) {
       const actual = (view as unknown as Record<string, unknown>)[e.name]
       if (actual !== e.expected(view)) found.push(prefix + e.name)
+    } else {
+      for (const [name, v, plan] of inside(view, e)) failing(v, plan, `${prefix}${name}.`, found)
     }
   }
 }
@@ -2529,7 +2647,9 @@ function write(view: View, e: Entry): unknown {
 }
 
 function updateAll(view: View, sp: StructPlan): void {
-  for (const [, v, plan] of nested(view, sp)) updateAll(v, plan)
+  for (const e of sp.entries) {
+    if (isPresent(view, e)) for (const [, v, plan] of inside(view, e)) updateAll(v, plan)
+  }
   const present = sp.constraints.filter((e) => isPresent(view, e))
   for (const e of present) if (!e.hasSpan) write(view, e)
   // A constraint whose span covers another's bytes is written after it
