@@ -559,6 +559,43 @@ type Evaluator = (ctx: Ctx, frame: Frame) => unknown
 /** Works out a value from a view, for a constraint */
 type Live = (view: View) => unknown
 
+/** How a value is used, which says what it may read: see `Definition.value` */
+type Use = LayoutUse | ViewUse
+
+interface LayoutUse {
+  readonly kind: "layout"
+  /** What the value is, for messages */
+  readonly what: string
+  /** The struct it is read in */
+  readonly sp: StructPlan
+  /** Its place in the walk: what it reads is placed before it */
+  readonly order: number
+  /** The members it reads, as they are found */
+  readonly reads: Entry[]
+}
+
+type ViewUse =
+  | { readonly kind: "position"; readonly what: string; readonly sp: StructPlan }
+  | {
+      readonly kind: "constraint"
+      readonly what: string
+      readonly sp: StructPlan
+      /** The spans it reads, as they are found */
+      readonly spans: ((view: View) => readonly [number, number])[]
+    }
+
+function notAValue(use: Use): TypeError {
+  return new TypeError(
+    `${use.what} must be ${
+      use.kind === "layout"
+        ? "a number, a static field, or a calc"
+        : use.kind === "position"
+          ? "a position: a number, a read-only field, d.offset(member) or d.end(member), d.space, or a calc"
+          : "a value, a field, a calc, or a span"
+    }`,
+  )
+}
+
 /** What a struct in a definition is: its members, where they go, and its class */
 interface StructPlan {
   readonly handle: object
@@ -1004,88 +1041,147 @@ class Definition {
   }
 
   // -------------------------------------------------------------------------------------------
-  // What sizes and offsets read
+  // Values: what sizes, positions and constraints read
 
-  /** Check what a size or an offset reads, and make its evaluator */
-  layoutInput(
-    input: Input,
-    what: string,
-    order: number,
-    sp: StructPlan,
-    reads: Entry[],
-    inCalc = false,
-  ): Evaluator {
-    if (typeof input === "number") {
-      if (!inCalc) checkInteger(input, what, 0)
+  /**
+   * Check what a value reads, and make what works it out. Every value is compiled here, whatever
+   * its use: a number, a field, a calc of values, a position (`d.offset`, `d.end`), `d.space`, or
+   * for a constraint, a span. The use says which of those it may read, and when it is worked out:
+   *
+   * - `layout`: a size or a position, while a view's layout is resolved, from read-only fields and
+   *   the positions of members placed before it
+   * - `position`: a span's end, from a view: what the layout gives, so no writable field or span
+   * - `constraint`: from a view: its fields, the read-only fields around it, positions, and spans
+   *
+   * @param inCalc Whether the value is a calc's input, which may be any value
+   */
+  value(input: Input, use: LayoutUse, inCalc?: boolean): Evaluator
+  value(input: Input, use: ViewUse, inCalc?: boolean): Live
+  value(input: Input, use: Use, inCalc?: boolean): Evaluator | Live
+  value(input: Input, use: Use, inCalc = false): Evaluator | Live {
+    const { what, sp } = use
+    if (typeof input !== "object" || input === null) {
+      if (!inCalc && use.kind !== "constraint") checkInteger(input as number, what, 0)
       return () => input
     }
     const node = nodeOf(input)
-    if (node === undefined || node.root === undefined) {
-      throw new TypeError(`${what} must be a number, a static field, or a calc`)
-    }
+    if (node === undefined || node.root === undefined) throw notAValue(use)
     if (node.root !== this.root) {
       throw new TypeError(`${what} reads a field from another struct's scope`)
     }
     switch (node.kind) {
-      case "scalar": {
-        const e = this.fieldEntry(input as object, what)
-        if (node.role === "field") {
-          throw new TypeError(
-            `${what} reads ${e.path}, a writable field: sizes and offsets read only read-only fields, such as d.static(d.u8)`,
-          )
-        }
-        if (e.order >= order)
-          throw new TypeError(`${what} reads ${e.path}, which must be placed earlier`)
-        const inItem = e.sp.items.at(-1)
-        if (inItem !== undefined) {
-          throw new TypeError(
-            sp.items.includes(inItem)
-              ? `${what} reads ${e.path}, a field in an array's item: the items of an array must have a fixed size, which does not depend on their bytes`
-              : `${what} reads ${e.path}, a field in an array's item, outside that item`,
-          )
-        }
-        e.setsLayout = true
-        // A static field is read when a view is made; another read-only one, when the layout reads it
-        if (node.role !== "static") e.records = true
-        reads.push(e)
-        const handle = input as object
-        return (ctx) => ctx.values.get(handle)
-      }
+      case "scalar":
+        return this.fieldValue(input as object, node, use)
       case "calc": {
         const inputs = node.inputs.map((x, i) =>
-          this.layoutInput(x, `${what} (input ${i} of a calc)`, order, sp, reads, true),
+          this.value(x, { ...use, what: `${what} (input ${i} of a calc)` }, true),
         )
         const fn = node.fn
-        return (ctx, frame) => fn(...inputs.map((x) => x(ctx, frame)))
+        if (use.kind === "layout") {
+          const read = inputs as Evaluator[]
+          return (ctx, frame) => fn(...read.map((x) => x(ctx, frame)))
+        }
+        const read = inputs as Live[]
+        return (view: View) => fn(...read.map((x) => x(view)))
       }
       case "where": {
         const e = this.positionEntry(node, sp, what)
-        if (e.order >= order) {
+        if (use.kind !== "layout") return node.side === "offset" ? liveStart(e) : liveEnd(e)
+        if (e.order >= use.order) {
           throw new TypeError(`${what} reads where ${e.path} is, so it must be placed earlier`)
         }
-        reads.push(e)
+        use.reads.push(e)
         return node.side === "offset" ? startIn(e.index) : endIn(e.index)
       }
-      case "space": {
-        const of = this.structs.get(node.struct)
-        let s: StructPlan | undefined = sp
-        while (s !== undefined && s !== of) s = s.parent
-        if (of === undefined || s === undefined) {
-          throw new TypeError(`${what} reads d.space of a struct it is not in`)
-        }
-        if (of.items.length > 0) {
+      case "space":
+        return this.spaceValue(node, use)
+      case "span": {
+        if (use.kind !== "constraint") {
           throw new TypeError(
-            `${what} reads d.space in an array's item: the items of an array must have a fixed size`,
+            `${what} reads a span: ${use.kind === "layout" ? "sizes and offsets cannot read bytes" : "a span's ends are positions"}`,
           )
         }
-        of.readsSpace = true
-        return (ctx) => ctx.spaces.get(of)
+        const range = this.spanRange(node, sp, what)
+        use.spans.push(range)
+        return (view: View) => {
+          const [start, end] = range(view)
+          return new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start)
+        }
       }
-      case "span":
-        throw new TypeError(`${what} reads a span: sizes and offsets cannot read bytes`)
       default:
-        throw new TypeError(`${what} must be a number, a static field, or a calc`)
+        throw notAValue(use)
     }
+  }
+
+  /** A field's value */
+  fieldValue(handle: object, node: ScalarNode, use: Use): Evaluator | Live {
+    const { what, sp } = use
+    const e = this.fieldEntry(handle, what)
+    if (node.role === "field" && use.kind !== "constraint") {
+      throw new TypeError(
+        `${what} reads ${e.path}, a writable field: ${use.kind === "layout" ? "sizes and offsets read only read-only fields, such as d.static(d.u8)" : "a span's ends are positions the layout gives"}`,
+      )
+    }
+    if (use.kind === "layout") {
+      if (e.order >= use.order)
+        throw new TypeError(`${what} reads ${e.path}, which must be placed earlier`)
+      const inItem = e.sp.items.at(-1)
+      if (inItem !== undefined) {
+        throw new TypeError(
+          sp.items.includes(inItem)
+            ? `${what} reads ${e.path}, a field in an array's item: the items of an array must have a fixed size, which does not depend on their bytes`
+            : `${what} reads ${e.path}, a field in an array's item, outside that item`,
+        )
+      }
+      e.setsLayout = true
+      // A static field is read when a view is made; another read-only one, when the layout reads it
+      if (node.role !== "static") e.records = true
+      use.reads.push(e)
+      return (ctx: Ctx) => ctx.values.get(handle)
+    }
+    // From a view: a field of its struct from the view, another as the view's layout read it
+    const inside =
+      e.sp.items.length === sp.items.length &&
+      sp.segments.every((name, i) => e.segments[i] === name)
+    if (inside) {
+      const names = e.segments.slice(sp.segments.length)
+      return (view: View) => {
+        let value: unknown = view
+        for (const name of names) value = (value as Record<string, unknown>)[name]
+        return value
+      }
+    }
+    if (node.role === "field" || e.sp.items.length > 0) {
+      throw new TypeError(
+        `${what} reads ${e.path}: a constraint reads the fields of its struct, and read-only fields outside it`,
+      )
+    }
+    e.records = true
+    sp.needsValues = true
+    return (view: View) => view[STATE]!.values.get(handle)
+  }
+
+  /** `d.space`: the space a struct is given */
+  spaceValue(node: SpaceNode, use: Use): Evaluator | Live {
+    const { what, sp } = use
+    const of = this.structs.get(node.struct)
+    if (use.kind !== "layout") {
+      if (of !== sp) throw new TypeError(`${what} reads d.space of another struct`)
+      sp.needsValues = true
+      return (view: View) => view[STATE]!.space
+    }
+    let s: StructPlan | undefined = sp
+    while (s !== undefined && s !== of) s = s.parent
+    if (of === undefined || s === undefined) {
+      throw new TypeError(`${what} reads d.space of a struct it is not in`)
+    }
+    if (of.items.length > 0) {
+      throw new TypeError(
+        `${what} reads d.space in an array's item: the items of an array must have a fixed size`,
+      )
+    }
+    of.readsSpace = true
+    return (ctx: Ctx) => ctx.spaces.get(of)
   }
 
   /** The member whose position `node` is: one of `sp`'s */
@@ -1119,7 +1215,7 @@ class Definition {
         if (typeof e.sizeInput === "number") {
           checkInteger(e.sizeInput, what, 0)
         } else if (e.sizeInput !== undefined) {
-          e.size = this.layoutInput(e.sizeInput, what, e.order, sp, [])
+          e.size = this.value(e.sizeInput, { kind: "layout", what, sp, order: e.order, reads: [] })
           const n = nodeOf(e.sizeInput)
           const measures = e.kind === "bytes" || (e.kind === "array" && !e.inBytes)
           if (n?.kind === "scalar" && measures && sp.items.length === 0) {
@@ -1131,19 +1227,23 @@ class Definition {
         if (typeof e.strideInput === "number") {
           e.strideConst = checkInteger(e.strideInput, `The byteStride of ${e.path}`, 1)
         } else if (e.strideInput !== undefined) {
-          e.stride = this.layoutInput(e.strideInput, `The byteStride of ${e.path}`, e.order, sp, [])
+          const what = `The byteStride of ${e.path}`
+          e.stride = this.value(e.strideInput, {
+            kind: "layout",
+            what,
+            sp,
+            order: e.order,
+            reads: [],
+          })
         }
       }
     }
     if (sp.byteLengthInput !== undefined) {
       const reads: Entry[] = []
-      sp.byteLength = this.layoutInput(
-        sp.byteLengthInput,
-        `The size of ${sp.path ? sp.path.slice(0, -1) : "the struct"}`,
-        sp.endOrder + 0.5,
-        sp,
-        reads,
-      )
+      const what = `The size of ${sp.path ? sp.path.slice(0, -1) : "the struct"}`
+      // Its size is read once every member is placed
+      const order = sp.endOrder + 0.5
+      sp.byteLength = this.value(sp.byteLengthInput, { kind: "layout", what, sp, order, reads })
       const last = Math.max(-1, ...reads.map((e) => e.order))
       const at = sp.entries.findIndex((e) => e.order > last)
       sp.byteLengthAt = at < 0 ? sp.entries.length : at
@@ -1158,13 +1258,10 @@ class Definition {
     const input = e.offsetInput
     const where = `The ${e.placement === "end" ? "end" : "offset"} of ${e.path}`
     let given: Evaluator
-    if (input === undefined) {
-      given = () => 0
-    } else if (typeof input === "number") {
-      const n = checkInteger(input, where, 0)
-      given = () => n
+    if (input === undefined || typeof input === "number") {
+      given = this.value(input ?? 0, { kind: "layout", what: where, sp, order: e.order, reads: [] })
     } else {
-      const read = this.layoutInput(input, where, e.order, sp, [])
+      const read = this.value(input, { kind: "layout", what: where, sp, order: e.order, reads: [] })
       const path = e.path
       given = (ctx, frame) => position(read(ctx, frame), path)
     }
@@ -1190,86 +1287,12 @@ class Definition {
         sp.constraints.push(e)
       } else if (node.role === "expect") {
         const spans: ((view: View) => readonly [number, number])[] = []
-        e.expected = this.liveInput(node.expected, sp, `The value of ${e.path}`, spans)
+        const what = `The value of ${e.path}`
+        e.expected = this.value(node.expected, { kind: "constraint", what, sp, spans })
         e.spans = spans
         e.hasSpan = spans.length > 0
         sp.constraints.push(e)
       }
-    }
-  }
-
-  /** A constraint's input, read from a view of the constraint's struct */
-  liveInput(
-    input: Input,
-    sp: StructPlan,
-    what: string,
-    spans: ((view: View) => readonly [number, number])[],
-    layoutOnly = false,
-  ): Live {
-    if (typeof input !== "object" || input === null) return () => input
-    const node = nodeOf(input)
-    if (node === undefined || node.root === undefined) {
-      throw new TypeError(`${what} must be a value, a field, a calc, or a span`)
-    }
-    if (node.root !== this.root) {
-      throw new TypeError(`${what} reads a field from another struct's scope`)
-    }
-    switch (node.kind) {
-      case "scalar": {
-        const e = this.fieldEntry(input as object, what)
-        if (layoutOnly && node.role === "field") {
-          throw new TypeError(
-            `${what} reads ${e.path}, a writable field: a span's ends are positions the layout gives`,
-          )
-        }
-        const inside =
-          e.sp.items.length === sp.items.length &&
-          sp.segments.every((name, i) => e.segments[i] === name)
-        if (inside) {
-          const names = e.segments.slice(sp.segments.length)
-          return (view) => {
-            let value: unknown = view
-            for (const name of names) value = (value as Record<string, unknown>)[name]
-            return value
-          }
-        }
-        if (node.role === "field" || e.sp.items.length > 0) {
-          throw new TypeError(
-            `${what} reads ${e.path}: a constraint reads the fields of its struct, and read-only fields outside it`,
-          )
-        }
-        e.records = true
-        sp.needsValues = true
-        const handle = input as object
-        return (view) => view[STATE]!.values.get(handle)
-      }
-      case "calc": {
-        const inputs = node.inputs.map((x) => this.liveInput(x, sp, what, spans, layoutOnly))
-        const fn = node.fn
-        return (view) => fn(...inputs.map((x) => x(view)))
-      }
-      case "span": {
-        if (layoutOnly) throw new TypeError(`${what} reads a span: a span's ends are positions`)
-        const range = this.spanRange(node, sp, what)
-        spans.push(range)
-        return (view) => {
-          const [start, end] = range(view)
-          return new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start)
-        }
-      }
-      case "where": {
-        const e = this.positionEntry(node, sp, what)
-        return node.side === "offset" ? liveStart(e) : liveEnd(e)
-      }
-      case "space": {
-        if (this.structs.get(node.struct) !== sp) {
-          throw new TypeError(`${what} reads d.space of another struct`)
-        }
-        sp.needsValues = true
-        return (view) => view[STATE]!.space
-      }
-      default:
-        throw new TypeError(`${what} must be a value, a field, a calc, or a span`)
     }
   }
 
@@ -1280,24 +1303,12 @@ class Definition {
     what: string,
   ): (view: View) => readonly [number, number] {
     // Each end is a position the layout gives: a value, not a member
-    const end = (value: unknown, side: "start" | "end"): ((view: View) => unknown) => {
-      const where = `The ${side} of the span of ${what}`
-      if (typeof value === "number") {
-        checkInteger(value, where, 0)
-        return () => value
-      }
-      const node = nodeOf(value)
-      if (
-        node?.kind === "scalar" ? this.fields.get(value as object) === undefined : !isValue(node)
-      ) {
-        throw new TypeError(
-          `${where} must be a position: a number, a read-only field, d.offset(member) or d.end(member), d.space, or a calc`,
-        )
-      }
-      return this.liveInput(value, sp, where, [], true)
-    }
-    const from = end(node.from, "start")
-    const to = end(node.to, "end")
+    const from = this.value(node.from, {
+      kind: "position",
+      what: `The start of the span of ${what}`,
+      sp,
+    })
+    const to = this.value(node.to, { kind: "position", what: `The end of the span of ${what}`, sp })
     return (view) => {
       const start = sizeValue(from(view), `The start of the span of ${what}`)
       const stop = sizeValue(to(view), `The end of the span of ${what}`)
@@ -2104,11 +2115,6 @@ function isArrayLike(value: unknown): value is ArrayLike<unknown> {
     value !== null &&
     typeof (value as ArrayLike<unknown>).length === "number"
   )
-}
-
-/** Whether a node is a value a calc can read, other than a field or a span */
-function isValue(node: Node | undefined): boolean {
-  return node?.kind === "calc" || node?.kind === "where" || node?.kind === "space"
 }
 
 /** What a scalar type reads from zero bytes */
