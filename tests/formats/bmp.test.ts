@@ -106,7 +106,8 @@ describe("BMP", () => {
     expect(bmp.rows.length).toBe(2)
     const top = bmp.rows.item(1)
     expect(top.pixels.length).toBe(3)
-    expect({ ...top.pixels.item(2) }).toEqual({ b: 16, g: 17, r: 18 })
+    const pixel = top.pixels.item(2)
+    expect([pixel.b, pixel.g, pixel.r]).toEqual([16, 17, 18])
     expect([...bmp.rows].map((row) => [...row.pixels].map((p) => p.r))).toEqual([
       [3, 6, 9],
       [12, 15, 18],

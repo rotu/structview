@@ -7,15 +7,17 @@
 
 import { Struct } from "./core.ts"
 import { fieldRecord, type FieldRecord } from "./internals.ts"
+import { layout, type AnyMember, type StructInfo } from "./layout.ts"
+import { utf8 } from "./members.ts"
 import {
-  layout,
+  array,
+  as,
+  bytes,
+  classFixedSize,
+  legacyArray,
   registerLegacyStruct,
-  structClassSize,
-  type AnyMember,
   type LegacyField,
-  type StructInfo,
-} from "./layout.ts"
-import { array, as, bytes, utf8 } from "./members.ts"
+} from "./struct.ts"
 import type { Constructor, MixinFromProps, SubclassWithProperties } from "./types.ts"
 
 /**
@@ -115,22 +117,23 @@ function memberOf(
       return as(bytes({ length: record.byteLength }), utf8)
     case "struct": {
       const { type, byteLength } = record
-      const size = structClassSize(type)
+      const size = classFixedSize(type)
       if (byteLength !== undefined && byteLength === size) return type as AnyMember
-      return as(bytes({ length: byteLength }), type as AnyMember as never)
+      return as(bytes({ length: byteLength }), type, { prefix: true })
     }
     case "array": {
       const { length, inBytes, byteStride } = record
-      let count: number | string | undefined
       if (typeof length === "number") {
-        count = inBytes ? length / byteStride : length
-      } else if (length !== undefined) {
-        // A length from another field of the struct, by its descriptor
-        if (inBytes) return undefined
-        count = nameOf(length)
-        if (count === undefined) return undefined
+        return array(
+          record.of,
+          inBytes ? { byteLength: length, byteStride } : { length, byteStride },
+        )
       }
-      return array(record.of as never, { length: count, byteStride })
+      if (length === undefined) return array(record.of, { byteStride })
+      // A length from another field of the struct, by its descriptor
+      if (inBytes) return undefined
+      const name = nameOf(length)
+      return name === undefined ? undefined : legacyArray(record.of, name, byteStride)
     }
   }
 }

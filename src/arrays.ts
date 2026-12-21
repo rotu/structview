@@ -715,6 +715,28 @@ function structArrayClassWith<Item extends object>(
   return StructArray
 }
 
+/**
+ * An array class whose items `Maker` makes, with no fixed length: for struct classes from a
+ * combinator whose items' layout each view of the outer struct works out (see struct.ts). `key`
+ * stands for the item type in `set`, which copies bytewise from an array of the same key and
+ * stride. Not exported from mod.ts.
+ */
+export function structArrayClassOf(
+  key: object,
+  Maker: ViewMaker<object>,
+  byteStride: number,
+): { readonly prototype: StructArray<object> } {
+  return structArrayClassWith(
+    key as StructClass<object>,
+    byteStride,
+    undefined,
+    Maker,
+    indexChecker(byteStride, undefined, COUNT),
+    DATAVIEW,
+    OFFSET,
+  ) as unknown as { readonly prototype: StructArray<object> }
+}
+
 function scalarArrayClass<T>(type: ScalarType<T>, byteStride: number, fixedLength: LengthMode) {
   return scalarArrayClassWith(
     type,

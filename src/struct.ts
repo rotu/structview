@@ -1,0 +1,2577 @@
+/**
+ * @file Struct classes from combinators, such as `binary({ endian: "little" }).struct(...)`: the
+ *   members a scope makes, how a definition is checked and planned when its outermost struct is
+ *   made, how a view resolves its layout from its bytes, `alloc`, `check` and `update`, and
+ *   `layoutOf`. See docs/design/combinators.md. A definition is a tree of nodes: members, calcs,
+ *   spans. The members a scope makes (`d.u8()`, `d.bytes(...)`, `d.struct(...)`) have identity:
+ *   each is placed once, where a struct's members name it, and the rest of the definition can read
+ *   it. The members a namespace makes (`le.u8`, `le.bytes(...)`) are templates, placed as often as
+ *   they are named. When the outermost struct is made, its tree is walked once, in order, which
+ *   places every member, checks what each size, offset, and constraint reads, and makes a plan, a
+ *   class, and layout information for each struct in it. Making a view resolves its layout: one
+ *   walk over the plan, in order, reads each static field, works out each member's offset and size,
+ *   and keeps them in the view's frame (`STATE`), one for each struct in it. An array's items share
+ *   one frame: their layout depends only on fields outside them.
+ */
+
+import { Struct } from "./core.ts"
+import {
+  DATAVIEW as importedDATAVIEW,
+  LENGTH as importedLENGTH,
+  OFFSET as importedOFFSET,
+  STATE as importedSTATE,
+  byteLengthOf as importedByteLengthOf,
+  checkInteger,
+  viewMaker,
+  type StructInternals,
+  type ViewMaker,
+} from "./internals.ts"
+import { defineArray, structArrayClassOf } from "./arrays.ts"
+import {
+  layout,
+  type AnyMember,
+  type ArrayInfo,
+  type BytesInfo,
+  type CalcInfo,
+  type CheckResult,
+  type Codec,
+  type FenceInfo,
+  type MemberInfo,
+  type Members,
+  type OptionalInfo,
+  type ScalarInfo,
+  type SizeInfo,
+  type StructInfo,
+  type StructOf,
+  type StructSource,
+  type TypeInfo,
+} from "./layout.ts"
+import type { ScalarType } from "./types.ts"
+
+// Module-local aliases on purpose; see the note in fields.ts
+const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
+const OFFSET: typeof importedOFFSET = importedOFFSET
+const LENGTH: typeof importedLENGTH = importedLENGTH
+const STATE: typeof importedSTATE = importedSTATE
+const byteLengthOf = importedByteLengthOf
+
+// ---------------------------------------------------------------------------------------------
+// Nodes
+
+/** A definition's identity: the outermost struct's, shared by every scope inside it */
+type Root = object
+
+/** What a size, an offset, or a calc reads: a number, or a node (a field, a calc, `d.space`, a span) */
+type Input = unknown
+
+type FieldRole = "field" | "static" | "const" | "expect"
+
+interface ScalarNode {
+  readonly kind: "scalar"
+  readonly root: Root | undefined
+  readonly role: FieldRole
+  readonly scalar: ScalarType<unknown>
+  /** A constant's value */
+  readonly value: unknown
+  /** What an expected field's value follows from */
+  readonly expected: Input
+}
+interface BytesNode {
+  readonly kind: "bytes"
+  readonly root: Root | undefined
+  readonly length: Input
+}
+interface ArrayNode {
+  readonly kind: "array"
+  readonly root: Root | undefined
+  readonly of: unknown
+  readonly length: Input
+  readonly byteLength: Input
+  readonly byteStride: Input
+}
+interface FenceNode {
+  readonly kind: "fence"
+  readonly root: Root | undefined
+  readonly region: object
+  readonly contents: unknown
+  readonly prefix: boolean
+}
+interface OptionalNode {
+  readonly kind: "optional"
+  readonly root: Root | undefined
+  readonly of: unknown
+}
+interface PositionNode {
+  readonly kind: "position"
+  readonly root: Root | undefined
+  readonly abs: boolean
+  readonly offset: Input
+  readonly of: unknown
+}
+interface StructNode {
+  readonly kind: "struct"
+  readonly root: Root
+  readonly union: boolean
+  members: object
+  byteLength: Input
+  /** The struct's `d.space` */
+  space: object
+}
+interface CalcNode {
+  readonly kind: "calc"
+  readonly root: Root
+  readonly inputs: readonly Input[]
+  readonly fn: (...values: unknown[]) => unknown
+}
+interface SpanNode {
+  readonly kind: "span"
+  readonly root: Root
+  readonly from: unknown
+  readonly to: unknown
+  /** For a checksum's default span: the struct's bytes before this member */
+  readonly before: object | undefined
+}
+interface SpaceNode {
+  readonly kind: "space"
+  readonly root: Root
+  /** The struct whose space it is */
+  readonly struct: object
+}
+
+type Node =
+  | ScalarNode
+  | BytesNode
+  | ArrayNode
+  | FenceNode
+  | OptionalNode
+  | PositionNode
+  | StructNode
+  | CalcNode
+  | SpanNode
+  | SpaceNode
+
+/** Every node, by the object a combinator gave for it */
+const nodes = new WeakMap<object, Node>()
+
+function nodeOf(value: unknown): Node | undefined {
+  return (typeof value === "object" || typeof value === "function") && value !== null
+    ? nodes.get(value)
+    : undefined
+}
+
+/** A new node's object. A template's is frozen with its layout information now; a handle's later. */
+function newNode(data: Node, info?: TypeInfo): object {
+  const handle = info === undefined ? {} : Object.freeze({ [layout]: info })
+  nodes.set(handle, data)
+  return handle
+}
+
+/** The key of a scope's scalar types (`d.u8`) on the function that makes a field of the type */
+const SCALAR_OF: unique symbol = Symbol("structview.scalarOf")
+
+function isScalarType(type: unknown): type is ScalarType<unknown> {
+  return (
+    (typeof type === "object" || typeof type === "function") &&
+    type !== null &&
+    typeof Reflect.get(type, "decode") === "function" &&
+    typeof Reflect.get(type, "encode") === "function" &&
+    typeof Reflect.get(type, "BYTE_LENGTH") === "number"
+  )
+}
+
+function isStructClass(type: unknown): type is abstract new (...args: never[]) => Struct {
+  return typeof type === "function" && type.prototype instanceof Struct
+}
+
+/** The scalar type of `d.u8` or `le.u8` */
+function scalarOf(type: unknown, what: string): ScalarType<unknown> {
+  if (typeof type === "function" && SCALAR_OF in type) {
+    return (type as { readonly [SCALAR_OF]: ScalarType<unknown> })[SCALAR_OF]
+  }
+  if (isScalarType(type) && !isStructClass(type)) return type
+  throw new TypeError(`${what} must be a scalar type, such as d.u16`)
+}
+
+/** The scalar types a scope offers, by name, from its namespace */
+export interface ScalarSet {
+  readonly [name: string]: ScalarType<unknown>
+}
+
+/** The names of a namespace's scalar types */
+export const scalarNames: readonly string[] = Object.freeze([
+  "u8",
+  "i8",
+  "u16",
+  "i16",
+  "u32",
+  "i32",
+  "u64",
+  "i64",
+  "f16",
+  "f32",
+  "f64",
+  "bool",
+])
+
+// ---------------------------------------------------------------------------------------------
+// Templates: the members a namespace makes
+
+const one = { alignment: 1 } as const
+
+function optionalNumber(value: unknown, name: string, min: 0 | 1): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "object" && value !== null) {
+    throw new TypeError(
+      `${name} must be a number here; a size from a field or a calc is for a scope's members, such as d.bytes(...)`,
+    )
+  }
+  return checkInteger(value, name, min)
+}
+
+/** The size of an array's items, if they have a fixed one */
+function fixedItemSize(of: unknown): number | undefined {
+  if (isStructClass(of)) {
+    const info = classInfo(of)
+    return info.byteLength
+  }
+  if (isScalarType(of)) return checkInteger(of.BYTE_LENGTH, "BYTE_LENGTH", 1)
+  if (typeof of === "function" && SCALAR_OF in of) return scalarOf(of, "of").BYTE_LENGTH
+  return undefined
+}
+
+/** Bytes: the namespace's `bytes` */
+export function bytes(options: { readonly length?: number } = {}): AnyMember {
+  const length = optionalNumber(options.length, "length", 0)
+  const info: BytesInfo = Object.freeze({
+    kind: "bytes",
+    length,
+    byteLength: length,
+    minByteLength: length ?? 0,
+    ...one,
+  })
+  return newNode({ kind: "bytes", root: undefined, length }, info) as AnyMember
+}
+
+/** An array: the namespace's `array` */
+export function array(
+  of: unknown,
+  options: {
+    readonly length?: number
+    readonly byteLength?: number
+    readonly byteStride?: number
+  } = {},
+): AnyMember {
+  checkItemType(of)
+  const size = fixedItemSize(of)
+  if (size === undefined) {
+    throw new TypeError(
+      "An array's items must have a fixed size: this struct's size depends on its bytes",
+    )
+  }
+  const length = optionalNumber(options.length, "length", 0)
+  const byteLength = optionalNumber(options.byteLength, "byteLength", 0)
+  const byteStride = optionalNumber(options.byteStride, "byteStride", 1) ?? size
+  if (length !== undefined && byteLength !== undefined) {
+    throw new TypeError("An array takes length or byteLength, not both")
+  }
+  if (byteStride < size) {
+    throw new RangeError(`byteStride must be at least the item's size, ${size}`)
+  }
+  if (byteLength !== undefined && byteLength % byteStride !== 0) {
+    throw new RangeError(
+      `byteLength ${byteLength} is not a whole number of strides of ${byteStride}`,
+    )
+  }
+  const fixed = length === undefined ? byteLength : length * byteStride
+  const info: ArrayInfo = Object.freeze({
+    kind: "array",
+    of: of as AnyMember,
+    length: length ?? (byteLength === undefined ? undefined : byteLength / byteStride),
+    byteLength: fixed,
+    byteStride,
+    minByteLength: fixed ?? 0,
+    ...one,
+  })
+  return newNode(
+    { kind: "array", root: undefined, of, length, byteLength, byteStride: options.byteStride },
+    info,
+  ) as AnyMember
+}
+
+/**
+ * An array whose length is a field of a class from `defineStruct`, named: only for its layout
+ * information
+ */
+export function legacyArray(of: unknown, length: string, byteStride: number): AnyMember {
+  const info: ArrayInfo = Object.freeze({
+    kind: "array",
+    of: of as AnyMember,
+    length,
+    byteLength: undefined,
+    byteStride,
+    minByteLength: 0,
+    ...one,
+  })
+  return Object.freeze({ [layout]: info }) as AnyMember
+}
+
+function checkItemType(of: unknown): void {
+  if (isStructClass(of) || isScalarType(of)) return
+  if (typeof of === "function" && SCALAR_OF in of) return
+  const node = nodeOf(of)
+  if (node?.kind === "struct") return
+  throw new TypeError("An array's items must be a scalar type, a struct class, or a struct")
+}
+
+function checkContents(contents: unknown): void {
+  if (isStructClass(contents)) {
+    classInfo(contents)
+    return
+  }
+  if (
+    typeof contents === "object" &&
+    contents !== null &&
+    typeof Reflect.get(contents, "decode") === "function" &&
+    typeof Reflect.get(contents, "encode") === "function"
+  ) {
+    return
+  }
+  throw new TypeError("A fence's contents must be a struct class or a codec, such as binary.utf8")
+}
+
+/** The definition a node belongs to, if any: a template made of handles belongs to theirs */
+function rootOf(value: unknown): Root | undefined {
+  return nodeOf(value)?.root
+}
+
+/** A fence: the namespace's `as`, and the scope's */
+export function as(
+  region: unknown,
+  contents: unknown,
+  options: { readonly prefix?: boolean } = {},
+  root?: Root,
+): AnyMember {
+  const regionNode = nodeOf(region)
+  if (regionNode?.kind !== "bytes") {
+    throw new TypeError("A fence's region must be bytes, such as d.bytes({ length })")
+  }
+  checkContents(contents)
+  const prefix = options.prefix === true
+  const data: FenceNode = {
+    kind: "fence",
+    root: root ?? regionNode.root,
+    region: region as object,
+    contents,
+    prefix,
+  }
+  if (data.root !== undefined) return newNode(data) as AnyMember
+  const regionInfo = (region as { readonly [layout]: BytesInfo })[layout]
+  const contentsSize = isStructClass(contents) ? classInfo(contents) : undefined
+  if (contentsSize?.byteLength !== undefined && regionInfo.byteLength !== undefined) {
+    checkFits(contentsSize.byteLength, regionInfo.byteLength, prefix)
+  }
+  const info: FenceInfo = Object.freeze({
+    kind: "fence",
+    region: region as AnyMember,
+    contents: contents as FenceInfo["contents"],
+    prefix,
+    byteLength: regionInfo.byteLength,
+    minByteLength: Math.max(regionInfo.minByteLength, contentsSize?.minByteLength ?? 0),
+    ...one,
+  })
+  return newNode(data, info) as AnyMember
+}
+
+/** A struct of a fixed size in a region of a fixed size: it must fit, and fill it unless prefix */
+function checkFits(size: number, region: number, prefix: boolean): void {
+  if (size > region || (!prefix && size !== region)) {
+    throw new TypeError(
+      `A struct of ${size} bytes in a region of ${region}: ${size > region ? "it does not fit" : "bytes are left over; say { prefix: true } to allow that"}`,
+    )
+  }
+}
+
+/** An optional member: the namespace's `optional`, and the scope's */
+export function optional(of: unknown, root?: Root): AnyMember {
+  const inner = nodeOf(of)
+  if (inner?.kind === "optional") {
+    throw new TypeError("A member is optional or not: optional(optional(...))")
+  }
+  const data: OptionalNode = { kind: "optional", root: root ?? rootOf(of), of }
+  if (data.root !== undefined) return newNode(data) as AnyMember
+  const ofInfo = layoutOf(of as AnyMember)
+  const info: OptionalInfo = Object.freeze({
+    kind: "optional",
+    of: of as AnyMember,
+    byteLength: fixedSizeOf(ofInfo),
+    minByteLength: 0,
+    ...one,
+  })
+  return newNode(data, info) as AnyMember
+}
+
+function fixedSizeOf(info: TypeInfo): number | undefined {
+  return typeof info.byteLength === "number" ? info.byteLength : undefined
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scopes
+
+type Members0 = { readonly [name: string]: unknown }
+
+/** A struct node: its members, from an object or from a callback given a scope */
+function structNode(root: Root, arg: unknown, union: boolean, scalars: ScalarSet): object {
+  const data: StructNode = {
+    kind: "struct",
+    root,
+    union,
+    members: {},
+    byteLength: undefined,
+    space: {},
+  }
+  const handle = newNode(data)
+  data.space = newNode({ kind: "space", root, struct: handle })
+  const members =
+    typeof arg === "function" ? (arg as (d: unknown) => unknown)(scope(root, data, scalars)) : arg
+  if (typeof members !== "object" || members === null || Array.isArray(members)) {
+    throw new TypeError(
+      "Expected an object of members, such as { length: le.u16 }, or a function that returns one",
+    )
+  }
+  data.members = members
+  return handle
+}
+
+/** The scope of a struct node: `d` in `le.struct((d) => members)` */
+function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
+  const field = (role: FieldRole, type: unknown, extra: Partial<ScalarNode> = {}) =>
+    newNode({
+      kind: "scalar",
+      root,
+      role,
+      scalar: scalarOf(type, "The type"),
+      value: undefined,
+      expected: undefined,
+      ...extra,
+    })
+  /** A member argument: a scope's scalar type stands for a new field of it */
+  const member = (value: unknown): unknown =>
+    typeof value === "function" && SCALAR_OF in value ? field("field", value) : value
+  const d: Record<string | symbol, unknown> = {}
+  for (const name of scalarNames) {
+    const type = scalars[name]!
+    d[name] = Object.freeze(Object.assign(() => field("field", type), { [SCALAR_OF]: type }))
+  }
+  return Object.freeze(
+    Object.assign(d, {
+      static: (type: unknown) => field("static", type),
+      const: (type: unknown, value: unknown) => field("const", type, { value }),
+      expect: (type: unknown, value: unknown) => field("expect", type, { expected: value }),
+      checksum(type: unknown, algorithm: unknown, span?: unknown) {
+        if (typeof algorithm !== "function") throw new TypeError("algorithm must be a function")
+        const handle = {}
+        const covers =
+          span ?? newNode({ kind: "span", root, from: 0, to: undefined, before: handle })
+        const expected = newNode({
+          kind: "calc",
+          root,
+          inputs: [covers],
+          fn: algorithm as (...values: unknown[]) => unknown,
+        })
+        nodes.set(handle, {
+          kind: "scalar",
+          root,
+          role: "expect",
+          scalar: scalarOf(type, "The type"),
+          value: undefined,
+          expected,
+        })
+        return handle
+      },
+      calc(inputs: unknown, fn: unknown) {
+        if (!Array.isArray(inputs)) throw new TypeError("A calc's inputs must be an array")
+        if (typeof fn !== "function") throw new TypeError("A calc's function must be a function")
+        return newNode({
+          kind: "calc",
+          root,
+          inputs: [...(inputs as unknown[])],
+          fn: fn as (...values: unknown[]) => unknown,
+        })
+      },
+      span: (from: unknown, to: unknown) =>
+        newNode({ kind: "span", root, from, to, before: undefined }),
+      space: data.space,
+      byteLength(value: unknown) {
+        if (data.byteLength !== undefined) throw new TypeError("A struct's size is set once")
+        data.byteLength = value
+      },
+      abs: (offset: unknown, of: unknown) =>
+        newNode({ kind: "position", root, abs: true, offset, of: member(of) }),
+      rel: (offset: unknown, of: unknown) =>
+        newNode({ kind: "position", root, abs: false, offset, of: member(of) }),
+      bytes: (options: { readonly length?: unknown } = {}) =>
+        newNode({ kind: "bytes", root, length: options.length }),
+      array(
+        of: unknown,
+        options: {
+          readonly length?: unknown
+          readonly byteLength?: unknown
+          readonly byteStride?: unknown
+        } = {},
+      ) {
+        checkItemType(of)
+        if (options.length !== undefined && options.byteLength !== undefined) {
+          throw new TypeError("An array takes length or byteLength, not both")
+        }
+        return newNode({
+          kind: "array",
+          root,
+          of,
+          length: options.length,
+          byteLength: options.byteLength,
+          byteStride: options.byteStride,
+        })
+      },
+      as: (region: unknown, contents: unknown, options?: { readonly prefix?: boolean }) =>
+        as(region, contents, options, root),
+      optional: (of: unknown) => optional(member(of), root),
+      struct: (arg: unknown) => structNode(root, arg, false, scalars),
+      union: (arg: unknown) => structNode(root, arg, true, scalars),
+    }),
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plans
+
+/** Works out a value when a view is made, from what the walk has read so far */
+type Evaluator = (ctx: Ctx) => unknown
+/** Works out a value from a view, for a constraint */
+type Live = (view: View) => unknown
+
+/** What a struct in a definition is: its members, where they go, and its class */
+interface StructPlan {
+  readonly handle: object
+  readonly union: boolean
+  readonly entries: Entry[]
+  readonly byName: Map<string, Entry>
+  /** Its place in the walk of the definition */
+  readonly order: number
+  /** The place in the walk of its last member, or of what that member holds */
+  endOrder: number
+  /** The arrays' items it is in, outermost first, itself included if it is one */
+  readonly items: readonly StructPlan[]
+  /** Its members' paths start with this, such as `"format."` */
+  readonly path: string
+  /** The member names from the outermost struct to it */
+  readonly segments: readonly string[]
+  readonly parent: StructPlan | undefined
+  /** Its size, from `d.byteLength`, and where in its members that can be worked out */
+  byteLengthInput: Input
+  byteLength: Evaluator | undefined
+  byteLengthAt: number
+  /** Whether something reads `d.space` of it */
+  readsSpace: boolean
+  /** Whether its size is its space: it reads it, or has a member that takes the rest */
+  spaceSized: boolean
+  fixedSize: number | undefined
+  minSize: number
+  /** Whether its views need a frame: anything about them that a view works out */
+  needsState: boolean
+  /** Whether its constraints read values worked out when the view was made */
+  needsValues: boolean
+  /** Its constraints, in order */
+  constraints: Entry[]
+  Class: abstract new (...args: never[]) => Struct
+  Maker: ViewMaker<View>
+  info: StructInfo
+}
+
+type EntryKind = "scalar" | "bytes" | "array" | "fence" | "struct" | "class"
+
+/** A member of a struct, placed */
+interface Entry {
+  readonly name: string
+  readonly index: number
+  readonly order: number
+  /** Its path from the outermost struct, such as `"format.block_align"` */
+  readonly path: string
+  readonly segments: readonly string[]
+  readonly sp: StructPlan
+  /** The member as given, for its layout information: a type, a template, or a handle */
+  readonly type: object
+  /** The member's node, for a handle or a template */
+  readonly node: Node | undefined
+  /** The object the node is under: a handle (whose identity counts) or a template */
+  readonly object: object
+  readonly kind: EntryKind
+  readonly role: FieldRole | undefined
+  readonly scalar: ScalarType<unknown> | undefined
+  readonly optional: boolean
+  readonly abs: boolean
+  readonly offsetInput: Input
+  /** A number given for the offset */
+  offsetConst: number | undefined
+  offset: Evaluator | undefined
+  /** Where it starts in every view, if it does */
+  constOffset: number | undefined
+  /** For a nested struct, or an array of structs a scope made: its plan */
+  child: StructPlan | undefined
+  /** For a struct class, as a member or a fence's contents: its plan, if from a combinator */
+  classPlan: StructPlan | undefined
+  /** For a struct class: makes its views */
+  classMaker: ViewMaker<View> | undefined
+  codec: Codec<unknown> | undefined
+  prefix: boolean
+  fixedSize: number | undefined
+  minSize: number
+  /** Whether it takes the rest of the space */
+  rest: boolean
+  /** Bytes and fences: the size; arrays: the number of items, or the size in bytes */
+  sizeInput: Input
+  size: Evaluator | undefined
+  /** Arrays: whether `sizeInput` is in bytes */
+  inBytes: boolean
+  strideInput: Input
+  stride: Evaluator | undefined
+  strideConst: number | undefined
+  /** Arrays: the item type, for the array class */
+  itemKey: object | undefined
+  itemSize: number | undefined
+  /** Arrays whose class is the same in every view: its stride, and its class */
+  constArray: boolean
+  fixedStride: number | undefined
+  constMaker: ViewMaker<unknown> | undefined
+  /** A class from defineStruct, as a member or a fence's contents: its size, if fixed */
+  legacySize: number | undefined
+  legacyMin: number
+  /** Whether a size or a position reads it */
+  setsLayout: boolean
+  /** Whether a view keeps the value it had when made, for a constraint outside its struct */
+  records: boolean
+  /** Static fields: the members whose size it gives, whose value `alloc` can take it from */
+  inferredFrom: (readonly string[])[]
+  /** Constraints */
+  expected: Live | undefined
+  spans: ((view: View) => readonly [number, number])[]
+  hasSpan: boolean
+}
+
+/** Plans of struct classes from a combinator, by class */
+const classPlans = new WeakMap<object, StructPlan>()
+/** Plans of every struct from a combinator, by the prototype of its views */
+const viewPlans = new WeakMap<object, StructPlan>()
+
+/** The plan of a struct class from a combinator, or of a class that extends one */
+function classPlanOf(type: unknown): StructPlan | undefined {
+  for (let t = type; typeof t === "function"; t = Object.getPrototypeOf(t)) {
+    const plan = classPlans.get(t)
+    if (plan) return plan
+  }
+  return undefined
+}
+
+/** The plan of the struct a view is a view of */
+function viewPlanOf(view: unknown): StructPlan | undefined {
+  if (typeof view !== "object" || view === null) return undefined
+  for (let p = Object.getPrototypeOf(view) as object | null; p; p = Object.getPrototypeOf(p)) {
+    const plan = viewPlans.get(p)
+    if (plan) return plan
+  }
+  return undefined
+}
+
+/** Whether a name is like an array index, which JavaScript lists before the other keys */
+function isIndexLike(name: string): boolean {
+  return /^(?:0|[1-9]\d*)$/.test(name)
+}
+
+/**
+ * The struct class of a definition: walk it, check it, and plan it
+ *
+ * @param union Whether the outermost struct is a union
+ */
+export function structClass(arg: unknown, union: boolean, scalars: ScalarSet): StructOf<Members> {
+  const root: Root = {}
+  const handle = structNode(root, arg, union, scalars)
+  return new Definition(root).finish(handle) as unknown as StructOf<Members>
+}
+
+/** A definition being planned, from its outermost struct */
+class Definition {
+  readonly root: Root
+  /** Every struct, in the order of the walk */
+  readonly plans: StructPlan[] = []
+  readonly structs = new Map<object, StructPlan>()
+  /** Every placed field, by its handle */
+  readonly fields = new Map<object, Entry>()
+  /** Every handle placed */
+  readonly placed = new Set<object>()
+  /** Handles of members, other than fields, and their entries: for spans */
+  readonly members = new Map<object, Entry>()
+  /** Handles that wrap a member, for their layout information */
+  readonly wrappers: [object, Entry][] = []
+  /** Bytes regions of fences, for their layout information */
+  readonly regions: [object, Entry][] = []
+  counter = 0
+
+  constructor(root: Root) {
+    this.root = root
+  }
+
+  finish(handle: object): unknown {
+    this.place(handle, nodes.get(handle) as StructNode, undefined, "", [], [], false)
+    for (const sp of this.plans) this.readLayout(sp)
+    for (const sp of this.plans) this.readConstraints(sp)
+    for (const sp of this.plans.toReversed()) this.shape(sp)
+    for (const sp of this.plans.toReversed()) this.build(sp, sp === this.plans[0])
+    this.describeHandles()
+    return this.plans[0]!.Class
+  }
+
+  claim(value: unknown, where: string): void {
+    const node = nodeOf(value)
+    if (node?.root === undefined) return
+    if (node.root !== this.root) {
+      throw new TypeError(`${where} is a member from another struct's scope`)
+    }
+    if (this.placed.has(value as object)) {
+      throw new TypeError(`${where} is a member placed twice: a scope's member is placed once`)
+    }
+    this.placed.add(value as object)
+  }
+
+  /** Place the members of a struct node, and of the structs in it */
+  place(
+    handle: object,
+    data: StructNode,
+    parent: StructPlan | undefined,
+    path: string,
+    segments: readonly string[],
+    items: readonly StructPlan[],
+    item: boolean,
+  ): StructPlan {
+    const sp = {
+      handle,
+      union: data.union,
+      entries: [],
+      byName: new Map(),
+      order: this.counter++,
+      endOrder: 0,
+      items: [] as StructPlan[],
+      path,
+      segments,
+      parent,
+      byteLengthInput: data.byteLength,
+      byteLength: undefined,
+      byteLengthAt: 0,
+      readsSpace: false,
+      spaceSized: false,
+      fixedSize: undefined,
+      minSize: 0,
+      needsState: false,
+      needsValues: false,
+      constraints: [],
+    } as unknown as StructPlan
+    ;(sp as { items: readonly StructPlan[] }).items = item ? [...items, sp] : items
+    this.plans.push(sp)
+    this.structs.set(handle, sp)
+    const members = data.members as Members0
+    for (const name of Object.keys(members)) {
+      if (isIndexLike(name)) {
+        throw new TypeError(
+          `Member ${name} has a name like an array index, whose place in the object is not where it was written`,
+        )
+      }
+      const entry = this.entry(sp, name, members[name])
+      sp.entries.push(entry)
+      sp.byName.set(name, entry)
+    }
+    sp.endOrder = this.counter - 1
+    return sp
+  }
+
+  /** The entry of a member */
+  entry(sp: StructPlan, name: string, given: unknown): Entry {
+    const where = `Member ${sp.path}${name}`
+    let value = given
+    let type = given as object
+    let optional = false
+    let position: PositionNode | undefined
+    const wrappers: object[] = []
+    for (;;) {
+      if (typeof value === "function" && SCALAR_OF in value) {
+        value = newNode({
+          kind: "scalar",
+          root: this.root,
+          role: "field",
+          scalar: scalarOf(value, "The type"),
+          value: undefined,
+          expected: undefined,
+        })
+        if (!optional) type = value as object
+      }
+      this.claim(value, where)
+      const node = nodeOf(value)
+      if (node?.kind === "position") {
+        if (position !== undefined || optional) {
+          throw new TypeError(`${where}: give a member one position, outside optional(...)`)
+        }
+        position = node
+        wrappers.push(value as object)
+        value = node.of
+        type = value as object
+        continue
+      }
+      if (node?.kind === "optional") {
+        if (optional) throw new TypeError("A member is optional or not: optional(optional(...))")
+        optional = true
+        value = node.of
+        continue
+      }
+      break
+    }
+    const node = nodeOf(value)
+    const path = sp.path + name
+    const segments = [...sp.segments, name]
+    const base = {
+      name,
+      index: sp.entries.length,
+      order: this.counter++,
+      path,
+      segments,
+      sp,
+      type,
+      node,
+      object: value as object,
+      role: undefined,
+      scalar: undefined,
+      optional,
+      abs: sp.union || position?.abs === true,
+      offsetInput: sp.union ? 0 : position?.offset,
+      offsetConst: undefined,
+      offset: undefined,
+      constOffset: undefined,
+      child: undefined,
+      classPlan: undefined,
+      classMaker: undefined,
+      codec: undefined,
+      prefix: false,
+      fixedSize: undefined,
+      minSize: 0,
+      rest: false,
+      sizeInput: undefined,
+      size: undefined,
+      inBytes: false,
+      strideInput: undefined,
+      stride: undefined,
+      strideConst: undefined,
+      itemKey: undefined,
+      itemSize: undefined,
+      constArray: false,
+      fixedStride: undefined,
+      constMaker: undefined,
+      legacySize: undefined,
+      legacyMin: 0,
+      setsLayout: false,
+      records: false,
+      inferredFrom: [],
+      expected: undefined,
+      spans: [],
+      hasSpan: false,
+    }
+    let entry: Entry
+    if (node === undefined) {
+      if (isStructClass(value)) {
+        entry = { ...base, kind: "class" } as Entry
+        this.classMember(entry, value)
+      } else if (isScalarType(value)) {
+        entry = { ...base, kind: "scalar", role: "field", scalar: value } as Entry
+        entry.fixedSize = checkInteger(value.BYTE_LENGTH, "BYTE_LENGTH", 1)
+      } else {
+        throw new TypeError(
+          `${where} must be a type, such as le.u16, le.bytes(...), or a struct class`,
+        )
+      }
+    } else {
+      switch (node.kind) {
+        case "scalar":
+          entry = { ...base, kind: "scalar", role: node.role, scalar: node.scalar } as Entry
+          entry.fixedSize = checkInteger(node.scalar.BYTE_LENGTH, "BYTE_LENGTH", 1)
+          if (node.root !== undefined) this.fields.set(value as object, entry)
+          break
+        case "bytes":
+          entry = { ...base, kind: "bytes", sizeInput: node.length } as Entry
+          break
+        case "array": {
+          entry = { ...base, kind: "array", strideInput: node.byteStride } as Entry
+          entry.inBytes = node.length === undefined && node.byteLength !== undefined
+          entry.sizeInput = entry.inBytes ? node.byteLength : node.length
+          const of = node.of
+          const ofNode = nodeOf(of)
+          if (ofNode?.kind === "struct") {
+            this.claim(of, `The items of ${where}`)
+            entry.child = this.place(
+              of as object,
+              ofNode,
+              sp,
+              `${path}[].`,
+              segments,
+              sp.items,
+              true,
+            )
+          } else if (isStructClass(of)) {
+            const size = classInfo(of).byteLength
+            if (size === undefined) {
+              throw new TypeError(
+                `The items of ${where} must have a fixed size: this struct's size depends on its bytes`,
+              )
+            }
+            entry.itemKey = of
+            entry.itemSize = size
+          } else {
+            const scalar = scalarOf(of, `The items of ${where}`)
+            entry.itemKey = scalar
+            entry.itemSize = checkInteger(scalar.BYTE_LENGTH, "BYTE_LENGTH", 1)
+          }
+          break
+        }
+        case "fence": {
+          entry = { ...base, kind: "fence", prefix: node.prefix } as Entry
+          this.claim(node.region, `The region of ${where}`)
+          const region = nodes.get(node.region) as BytesNode
+          entry.sizeInput = region.length
+          this.regions.push([node.region, entry])
+          if (isStructClass(node.contents)) this.classMember(entry, node.contents)
+          else entry.codec = node.contents as Codec<unknown>
+          break
+        }
+        case "struct":
+          entry = { ...base, kind: "struct" } as Entry
+          entry.child = this.place(value as object, node, sp, `${path}.`, segments, sp.items, false)
+          break
+        default:
+          throw new TypeError(`${where} is a ${node.kind}, not a member`)
+      }
+    }
+    if (node?.root !== undefined && entry.kind !== "scalar")
+      this.members.set(value as object, entry)
+    // Wrappers of this member get its layout information
+    for (const wrapper of wrappers) this.wrappers.push([wrapper, entry])
+    return entry
+  }
+
+  /** A struct class as a member, or as a fence's contents */
+  classMember(entry: Entry, type: object): void {
+    const plan = classPlanOf(type)
+    entry.classMaker = viewMaker<View>(type as { readonly prototype: unknown })
+    if (plan !== undefined) {
+      entry.classPlan = plan
+      return
+    }
+    // A class from defineStruct, or with a static BYTE_LENGTH: of a fixed size, or the rest
+    const info = classInfo(type)
+    entry.legacySize = info.byteLength
+    entry.legacyMin = info.minByteLength
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // What sizes and offsets read
+
+  /** Check what a size or an offset reads, and make its evaluator */
+  layoutInput(
+    input: Input,
+    what: string,
+    order: number,
+    sp: StructPlan,
+    reads: Entry[],
+    inCalc = false,
+  ): Evaluator {
+    if (typeof input === "number") {
+      if (!inCalc) checkInteger(input, what, 0)
+      return () => input
+    }
+    const node = nodeOf(input)
+    if (node === undefined || node.root === undefined) {
+      throw new TypeError(`${what} must be a number, a static field, or a calc`)
+    }
+    if (node.root !== this.root) {
+      throw new TypeError(`${what} reads a field from another struct's scope`)
+    }
+    switch (node.kind) {
+      case "scalar": {
+        const e = this.fieldEntry(input as object, what)
+        if (node.role === "field") {
+          throw new TypeError(
+            `${what} reads ${e.path}, a writable field: sizes and offsets read only read-only fields, such as d.static(d.u8)`,
+          )
+        }
+        if (e.order >= order)
+          throw new TypeError(`${what} reads ${e.path}, which must be placed earlier`)
+        const inItem = e.sp.items.at(-1)
+        if (inItem !== undefined) {
+          throw new TypeError(
+            sp.items.includes(inItem)
+              ? `${what} reads ${e.path}, a field in an array's item: the items of an array must have a fixed size, which does not depend on their bytes`
+              : `${what} reads ${e.path}, a field in an array's item, outside that item`,
+          )
+        }
+        e.setsLayout = true
+        // A static field is read when a view is made; another read-only one, when the layout reads it
+        if (node.role !== "static") e.records = true
+        reads.push(e)
+        const handle = input as object
+        return (ctx) => ctx.values.get(handle)
+      }
+      case "calc": {
+        const inputs = node.inputs.map((x, i) =>
+          this.layoutInput(x, `${what} (input ${i} of a calc)`, order, sp, reads, true),
+        )
+        const fn = node.fn
+        return (ctx) => fn(...inputs.map((x) => x(ctx)))
+      }
+      case "space": {
+        const of = this.structs.get(node.struct)
+        let s: StructPlan | undefined = sp
+        while (s !== undefined && s !== of) s = s.parent
+        if (of === undefined || s === undefined) {
+          throw new TypeError(`${what} reads d.space of a struct it is not in`)
+        }
+        if (of.items.length > 0) {
+          throw new TypeError(
+            `${what} reads d.space in an array's item: the items of an array must have a fixed size`,
+          )
+        }
+        of.readsSpace = true
+        return (ctx) => ctx.spaces.get(of)
+      }
+      case "span":
+        throw new TypeError(`${what} reads a span: sizes and offsets cannot read bytes`)
+      default:
+        throw new TypeError(`${what} must be a number, a static field, or a calc`)
+    }
+  }
+
+  fieldEntry(handle: object, what: string): Entry {
+    const e = this.fields.get(handle)
+    if (e === undefined) {
+      throw new TypeError(`${what} reads a field that is not placed in the struct`)
+    }
+    return e
+  }
+
+  /** Check what the sizes and offsets of a struct's members read */
+  readLayout(sp: StructPlan): void {
+    for (const e of sp.entries) {
+      const what = `The size of ${e.path}`
+      if (typeof e.offsetInput === "number") {
+        e.offsetConst = checkInteger(e.offsetInput, `The offset of ${e.path}`, 0)
+      } else if (e.offsetInput !== undefined) {
+        e.offset = this.layoutInput(e.offsetInput, `The offset of ${e.path}`, e.order, sp, [])
+      }
+      if (e.kind === "bytes" || e.kind === "fence" || e.kind === "array") {
+        if (typeof e.sizeInput === "number") {
+          checkInteger(e.sizeInput, what, 0)
+        } else if (e.sizeInput !== undefined) {
+          e.size = this.layoutInput(e.sizeInput, what, e.order, sp, [])
+          const n = nodeOf(e.sizeInput)
+          if (n?.kind === "scalar" && !e.inBytes && e.kind === "bytes" && sp.items.length === 0) {
+            this.fields.get(e.sizeInput as object)!.inferredFrom.push(e.segments)
+          }
+        }
+      }
+      if (e.kind === "array") {
+        if (typeof e.strideInput === "number") {
+          e.strideConst = checkInteger(e.strideInput, `The byteStride of ${e.path}`, 1)
+        } else if (e.strideInput !== undefined) {
+          e.stride = this.layoutInput(e.strideInput, `The byteStride of ${e.path}`, e.order, sp, [])
+        }
+      }
+    }
+    if (sp.byteLengthInput !== undefined) {
+      const reads: Entry[] = []
+      sp.byteLength = this.layoutInput(
+        sp.byteLengthInput,
+        `The size of ${sp.path ? sp.path.slice(0, -1) : "the struct"}`,
+        sp.endOrder + 0.5,
+        sp,
+        reads,
+      )
+      const last = Math.max(-1, ...reads.map((e) => e.order))
+      const at = sp.entries.findIndex((e) => e.order > last)
+      sp.byteLengthAt = at < 0 ? sp.entries.length : at
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // What constraints read
+
+  readConstraints(sp: StructPlan): void {
+    for (const e of sp.entries) {
+      if (e.kind !== "scalar" || e.node?.kind !== "scalar") continue
+      const node = e.node
+      if (node.role === "const") {
+        const value = node.value
+        e.expected = () => value
+        sp.constraints.push(e)
+      } else if (node.role === "expect") {
+        const spans: ((view: View) => readonly [number, number])[] = []
+        e.expected = this.liveInput(node.expected, sp, `The value of ${e.path}`, spans)
+        e.spans = spans
+        e.hasSpan = spans.length > 0
+        sp.constraints.push(e)
+      }
+    }
+  }
+
+  /** A constraint's input, read from a view of the constraint's struct */
+  liveInput(
+    input: Input,
+    sp: StructPlan,
+    what: string,
+    spans: ((view: View) => readonly [number, number])[],
+  ): Live {
+    if (typeof input !== "object" || input === null) return () => input
+    const node = nodeOf(input)
+    if (node === undefined || node.root === undefined) {
+      throw new TypeError(`${what} must be a value, a field, a calc, or a span`)
+    }
+    if (node.root !== this.root) {
+      throw new TypeError(`${what} reads a field from another struct's scope`)
+    }
+    switch (node.kind) {
+      case "scalar": {
+        const e = this.fieldEntry(input as object, what)
+        const inside =
+          e.sp.items.length === sp.items.length &&
+          sp.segments.every((name, i) => e.segments[i] === name)
+        if (inside) {
+          const names = e.segments.slice(sp.segments.length)
+          return (view) => {
+            let value: unknown = view
+            for (const name of names) value = (value as Record<string, unknown>)[name]
+            return value
+          }
+        }
+        if (node.role === "field" || e.sp.items.length > 0) {
+          throw new TypeError(
+            `${what} reads ${e.path}: a constraint reads the fields of its struct, and read-only fields outside it`,
+          )
+        }
+        e.records = true
+        sp.needsValues = true
+        const handle = input as object
+        return (view) => view[STATE]!.values.get(handle)
+      }
+      case "calc": {
+        const inputs = node.inputs.map((x) => this.liveInput(x, sp, what, spans))
+        const fn = node.fn
+        return (view) => fn(...inputs.map((x) => x(view)))
+      }
+      case "span": {
+        const range = this.spanRange(node, sp, what)
+        spans.push(range)
+        return (view) => {
+          const [start, end] = range(view)
+          return new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start)
+        }
+      }
+      case "space": {
+        if (this.structs.get(node.struct) !== sp) {
+          throw new TypeError(`${what} reads d.space of another struct`)
+        }
+        sp.needsValues = true
+        return (view) => view[STATE]!.space
+      }
+      default:
+        throw new TypeError(`${what} must be a value, a field, a calc, or a span`)
+    }
+  }
+
+  /** Where a span starts and ends in a view of `sp` */
+  spanRange(
+    node: SpanNode,
+    sp: StructPlan,
+    what: string,
+  ): (view: View) => readonly [number, number] {
+    const end = (value: unknown, side: "start" | "end"): ((view: View) => number) => {
+      if (typeof value === "number") {
+        checkInteger(value, `An end of the span of ${what}`, 0)
+        return () => value
+      }
+      const e = this.fields.get(value as object) ?? this.members.get(value as object)
+      if (e === undefined || e.sp !== sp) {
+        throw new TypeError(`${what}: a span's ends are members of its struct, or offsets`)
+      }
+      const start = (view: View) => e.constOffset ?? view[STATE]!.offsets[e.index]!
+      if (side === "start") return start
+      return (view) => start(view) + (e.fixedSize ?? view[STATE]!.sizes[e.index]!)
+    }
+    if (node.before !== undefined) {
+      const e = this.fields.get(node.before)
+      if (e === undefined || e.sp !== sp) {
+        throw new TypeError(
+          `${what}: a checksum's default span is the bytes of its struct before it`,
+        )
+      }
+      return (view) => [0, e.constOffset ?? view[STATE]!.offsets[e.index]!]
+    }
+    const from = end(node.from, "start")
+    const to = end(node.to, "end")
+    return (view) => {
+      const range = [from(view), to(view)] as const
+      if (range[1] < range[0]) {
+        throw new RangeError(`The span of ${what} runs from ${range[0]} back to ${range[1]}`)
+      }
+      return range
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Sizes and offsets that do not depend on the bytes
+
+  /** Work out what a struct's sizes and offsets are in every view, and check its sequence */
+  shape(sp: StructPlan): void {
+    const inItem = sp.items.length > 0
+    for (const e of sp.entries) this.shapeEntry(e)
+
+    let running: number | undefined = 0
+    let extent: number | undefined = 0
+    let seqMin = 0
+    let absMin = 0
+    let firstOptional: Entry | undefined
+    let restEntry: Entry | undefined
+    let variable = false
+    for (const e of sp.entries) {
+      if (sp.union) {
+        if (e.fixedSize === undefined || e.optional) {
+          throw new TypeError(`${e.path}: every member of a union has a fixed size, as in C`)
+        }
+      } else if (!e.abs) {
+        if (restEntry !== undefined) {
+          throw new TypeError(
+            `${restEntry.path} takes the rest of the space it is given, so it must be the last member`,
+          )
+        }
+        if (e.rest) restEntry = e
+        if (e.optional) firstOptional ??= e
+        else if (firstOptional !== undefined) {
+          throw new TypeError(
+            `${e.path} follows the optional member ${firstOptional.path}, so it must be optional too`,
+          )
+        }
+      }
+      if ((e.rest || e.optional) && e.index < sp.byteLengthAt) {
+        throw new TypeError(
+          `${e.path} ${e.rest ? "takes the rest of" : "is optional in"} a struct whose size reads a field placed after it`,
+        )
+      }
+      if (e.rest && e.optional) {
+        throw new TypeError(
+          `${e.path} is optional and takes the rest of the space: a rest member that is absent is empty`,
+        )
+      }
+      if (inItem && (e.rest || e.optional)) {
+        throw new TypeError(
+          `${e.path}: the items of an array must have a fixed size, so they have no member that takes the rest, and no optional member`,
+        )
+      }
+      // Where it starts in every view, if it does
+      if (e.abs) e.constOffset = e.offsetConst
+      else if (running !== undefined && e.offset === undefined) {
+        e.constOffset = running + (e.offsetConst ?? 0)
+      }
+      const fixed = e.fixedSize !== undefined && !e.optional ? e.fixedSize : undefined
+      if (!e.abs) {
+        running =
+          e.constOffset !== undefined && fixed !== undefined ? e.constOffset + fixed : undefined
+        if (!e.optional) seqMin += (e.offsetConst ?? 0) + e.minSize
+      } else if (e.constOffset !== undefined && !e.optional) {
+        absMin = Math.max(absMin, e.constOffset + e.minSize)
+      }
+      if (e.constOffset === undefined || fixed === undefined) variable = true
+      if (extent !== undefined) {
+        extent =
+          e.constOffset !== undefined && fixed !== undefined
+            ? Math.max(extent, e.constOffset + fixed)
+            : undefined
+      }
+    }
+    sp.minSize = sp.union
+      ? Math.max(0, ...sp.entries.map((e) => e.minSize))
+      : Math.max(seqMin, absMin)
+    sp.spaceSized = sp.byteLengthInput === undefined && (sp.readsSpace || restEntry !== undefined)
+    if (inItem && sp.spaceSized) {
+      throw new TypeError(
+        `${sp.path}: the items of an array must have a fixed size, which does not depend on their space`,
+      )
+    }
+    if (typeof sp.byteLengthInput === "number") {
+      const size = sp.byteLengthInput
+      const least = extent ?? sp.minSize
+      if (least > size) {
+        throw new TypeError(`The struct's members need ${least} bytes, but its size is ${size}`)
+      }
+      sp.fixedSize = variable ? undefined : size
+      sp.minSize = size
+    } else if (sp.byteLengthInput !== undefined || sp.spaceSized || variable) {
+      sp.fixedSize = undefined
+    } else {
+      sp.fixedSize = extent
+    }
+    sp.needsState =
+      sp.fixedSize === undefined ||
+      sp.needsValues ||
+      sp.entries.some(
+        (e) =>
+          (e.role === "static" && !inItem) ||
+          e.records ||
+          e.child?.needsState === true ||
+          e.classPlan?.needsState === true ||
+          (e.kind === "array" && !e.constArray),
+      )
+  }
+
+  /** Work out what a member's size is in every view, if it is the same */
+  shapeEntry(e: Entry): void {
+    switch (e.kind) {
+      case "scalar":
+        e.minSize = e.fixedSize!
+        return
+      case "bytes":
+        if (typeof e.sizeInput === "number") e.fixedSize = e.sizeInput
+        else e.rest = e.sizeInput === undefined
+        e.minSize = e.fixedSize ?? 0
+        return
+      case "fence": {
+        if (typeof e.sizeInput === "number") e.fixedSize = e.sizeInput
+        else e.rest = e.sizeInput === undefined
+        const contents = e.classPlan
+        const size = contents?.fixedSize ?? e.legacySize
+        if (size !== undefined && e.fixedSize !== undefined) {
+          checkFits(size, e.fixedSize, e.prefix || contents === undefined)
+        }
+        e.minSize = Math.max(e.fixedSize ?? 0, contents?.minSize ?? e.legacyMin)
+        return
+      }
+      case "struct": {
+        const child = e.child!
+        e.fixedSize = child.fixedSize
+        e.minSize = child.minSize
+        e.rest = child.spaceSized
+        return
+      }
+      case "class": {
+        const plan = e.classPlan
+        if (plan !== undefined) {
+          e.fixedSize = plan.fixedSize
+          e.minSize = plan.minSize
+          e.rest = plan.spaceSized
+        } else {
+          e.fixedSize = e.legacySize
+          e.minSize = e.legacyMin
+          e.rest = e.fixedSize === undefined
+        }
+        if (e.sp.items.length > 0 && e.fixedSize === undefined) {
+          throw new TypeError(
+            `${e.path}: the items of an array must have a fixed size; this struct's depends on its bytes`,
+          )
+        }
+        return
+      }
+      case "array": {
+        const child = e.child
+        const itemSize =
+          child === undefined ? e.itemSize : child.needsState ? undefined : child.fixedSize
+        if (child !== undefined) e.itemSize = itemSize
+        const stride = e.strideConst ?? (e.stride === undefined ? itemSize : undefined)
+        if (stride !== undefined && itemSize !== undefined && stride < itemSize) {
+          throw new RangeError(
+            `The byteStride of ${e.path} must be at least its items' size, ${itemSize}`,
+          )
+        }
+        if (stride === 0) {
+          throw new TypeError(`The items of ${e.path} take no bytes: give it a byteStride`)
+        }
+        if (typeof e.sizeInput === "number" && stride !== undefined) {
+          if (e.inBytes && e.sizeInput % stride !== 0) {
+            throw new RangeError(
+              `The size of ${e.path}, ${e.sizeInput} bytes, is not a whole number of strides of ${stride}`,
+            )
+          }
+          e.fixedSize = e.inBytes ? e.sizeInput : e.sizeInput * stride
+        }
+        e.rest = e.sizeInput === undefined
+        e.minSize = e.fixedSize ?? 0
+        // The array class, if it is the same in every view
+        e.constArray = stride !== undefined && itemSize !== undefined
+        e.fixedStride = stride
+        if (e.constArray && child === undefined) e.constMaker = arrayMaker(e.itemKey, stride!, e)
+        return
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Classes and layout information
+
+  build(sp: StructPlan, outermost: boolean): void {
+    const Class = outermost ? rootClass(sp) : class extends Struct {}
+    sp.Class = Class
+    sp.Maker = viewMaker<View>(Class)
+    for (const e of sp.entries) {
+      if (e.kind === "array" && e.child !== undefined) {
+        e.itemKey = e.child.Class
+        if (e.constArray) e.constMaker = arrayMaker(e.child.Class, e.fixedStride!, e)
+      }
+    }
+    for (const e of sp.entries) {
+      Object.defineProperty(Class.prototype, e.name, {
+        ...descriptorOf(e),
+        enumerable: true,
+        configurable: true,
+      })
+    }
+    sp.info = Object.freeze({
+      kind: sp.union ? "union" : "struct",
+      rules: "binary",
+      members: Object.freeze(sp.entries.map((e) => this.memberInfo(e))),
+      byteLength: sp.fixedSize,
+      minByteLength: sp.minSize,
+      alignment: 1,
+    })
+    viewPlans.set(Class.prototype, sp)
+    if (outermost) {
+      Object.defineProperty(Class, layout, { value: sp.info })
+      classPlans.set(Class, sp)
+    }
+  }
+
+  memberInfo(e: Entry): MemberInfo {
+    const readOnly =
+      e.kind === "scalar" ? e.role !== "field" : e.kind === "fence" ? e.codec === undefined : true
+    const info: MemberInfo = {
+      name: e.name,
+      type: (e.kind === "scalar" && !e.optional ? e.scalar : e.type) as AnyMember,
+      byteOffset: e.constOffset,
+      readOnly,
+      setsLayout: e.setsLayout,
+    }
+    if (e.offsetInput !== undefined && !e.sp.union) {
+      Object.assign(info, { [e.abs ? "abs" : "rel"]: this.sizeInfo(e.offsetInput) })
+    }
+    return Object.freeze(info)
+  }
+
+  /** Where a size or an offset comes from, for layout information */
+  sizeInfo(input: Input): SizeInfo {
+    if (typeof input === "number") return input
+    const node = nodeOf(input)
+    if (node?.kind === "scalar") return this.fields.get(input as object)!.path
+    const reads: string[] = []
+    const flags = { space: false }
+    this.collectReads(input, reads, flags)
+    const info: CalcInfo = { kind: "calc", reads: Object.freeze(reads), readsSpace: flags.space }
+    return Object.freeze(info)
+  }
+
+  collectReads(input: Input, reads: string[], flags: { space: boolean }): void {
+    const node = nodeOf(input)
+    if (node?.kind === "scalar") {
+      const path = this.fields.get(input as object)?.path
+      if (path !== undefined && !reads.includes(path)) reads.push(path)
+    } else if (node?.kind === "calc") {
+      for (const x of node.inputs) this.collectReads(x, reads, flags)
+    } else if (node?.kind === "space") {
+      flags.space = true
+    }
+  }
+
+  /** Give each handle placed its layout information, and freeze it */
+  describeHandles(): void {
+    const describe = (handle: object, info: TypeInfo) => {
+      if (!Object.isFrozen(handle)) {
+        Object.defineProperty(handle, layout, { value: info })
+        Object.freeze(handle)
+      }
+    }
+    for (const sp of this.plans) describe(sp.handle, sp.info)
+    for (const [region, e] of this.regions) {
+      describe(region, this.bytesInfo(e))
+    }
+    for (const sp of this.plans) {
+      for (const e of sp.entries) {
+        const handle = e.object
+        if (nodeOf(handle)?.root === undefined) continue
+        let info: TypeInfo | undefined
+        switch (e.kind) {
+          case "scalar":
+            info = layoutOf(e.scalar as AnyMember)
+            break
+          case "bytes":
+            info = this.bytesInfo(e)
+            break
+          case "array":
+            info = this.arrayInfo(e)
+            break
+          case "fence": {
+            const region = nodes.get(e.object) as FenceNode
+            info = Object.freeze({
+              kind: "fence",
+              region: region.region as AnyMember,
+              contents: region.contents as FenceInfo["contents"],
+              prefix: e.prefix,
+              byteLength: e.fixedSize,
+              minByteLength: e.minSize,
+              ...one,
+            })
+            break
+          }
+          default:
+            break
+        }
+        if (info !== undefined) describe(handle, info)
+        if (e.optional && e.type !== handle && nodeOf(e.type)?.root !== undefined) {
+          const optionalInfo: OptionalInfo = Object.freeze({
+            kind: "optional",
+            of: handle as AnyMember,
+            byteLength: e.fixedSize,
+            minByteLength: 0,
+            ...one,
+          })
+          describe(e.type, optionalInfo)
+        }
+      }
+    }
+    for (const [wrapper, e] of this.wrappers) {
+      const info = Reflect.get(e.object, layout) as TypeInfo | undefined
+      if (info !== undefined) describe(wrapper, info)
+    }
+  }
+
+  bytesInfo(e: Entry): BytesInfo {
+    return Object.freeze({
+      kind: "bytes",
+      length: e.sizeInput === undefined ? undefined : this.sizeInfo(e.sizeInput),
+      byteLength: e.fixedSize,
+      minByteLength: e.fixedSize ?? 0,
+      ...one,
+    })
+  }
+
+  arrayInfo(e: Entry): ArrayInfo {
+    const node = e.node as ArrayNode
+    const of = (e.child === undefined ? node.of : e.child.handle) as AnyMember
+    const stride =
+      e.strideInput === undefined
+        ? (e.itemSize ?? e.child?.fixedSize)
+        : this.sizeInfo(e.strideInput)
+    return Object.freeze({
+      kind: "array",
+      of,
+      length: e.inBytes || e.sizeInput === undefined ? undefined : this.sizeInfo(e.sizeInput),
+      byteLength:
+        e.fixedSize ??
+        (e.inBytes && e.sizeInput !== undefined ? this.sizeInfo(e.sizeInput) : undefined),
+      byteStride: stride as SizeInfo,
+      minByteLength: e.minSize,
+      ...one,
+    })
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Array classes
+
+/** Array classes of scalars and struct classes, by item type and stride */
+const arrayMakers = new WeakMap<object, Map<number, ViewMaker<unknown>>>()
+
+/** Makes arrays of items of `key` (a scalar type or a struct class), `stride` bytes apart */
+function arrayMaker(key: object | undefined, stride: number, e: Entry): ViewMaker<unknown> {
+  if (key === undefined) throw new TypeError(`${e.path}: no item type`)
+  let byStride = arrayMakers.get(key)
+  if (byStride === undefined) {
+    byStride = new Map()
+    arrayMakers.set(key, byStride)
+  }
+  let maker = byStride.get(stride)
+  if (maker === undefined) {
+    const ArrayClass = defineArray({ of: key, byteStride: stride } as never)
+    maker = viewMaker<unknown>(ArrayClass as { readonly prototype: unknown })
+    byStride.set(stride, maker)
+  }
+  return maker
+}
+
+/** What an array of structs whose layout a view works out keeps in the view's frame */
+interface ItemSlot {
+  readonly frame: Frame
+  readonly stride: number
+}
+
+/** Makes arrays of the items of `sp`, each with `frame`, `stride` bytes apart */
+function itemArrayMaker(sp: StructPlan, slot: ItemSlot): ViewMaker<unknown> {
+  const Maker = frameMaker(sp.Class.prototype, slot.frame, DATAVIEW, OFFSET, LENGTH, STATE)
+  return viewMaker<unknown>(structArrayClassOf(sp.Class, Maker, slot.stride))
+}
+
+/**
+ * A constructor of views of a struct with a frame, `frame`: the items of an array, which share one.
+ * Its keys are parameters, for the reason in `newMaker` (internals.ts).
+ */
+function frameMaker(
+  prototype: object,
+  frame: Frame,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+  LENGTH: typeof importedLENGTH,
+  STATE: typeof importedSTATE,
+): ViewMaker<View> {
+  const Maker = function (this: View, dataView: DataView, offset: number, length: number) {
+    this[DATAVIEW] = dataView
+    this[OFFSET] = offset
+    this[LENGTH] = length
+    this[STATE] = frame
+  } as unknown as ViewMaker<View>
+  Maker.prototype = prototype as View
+  return Maker
+}
+
+// ---------------------------------------------------------------------------------------------
+// Resolving a layout
+
+/** What a view worked out about each struct in it when it was made */
+interface Frame {
+  /** Where each member starts, from the start of the struct */
+  readonly offsets: number[]
+  /** Each member's size, or -1 if it is an optional member that is absent */
+  readonly sizes: number[]
+  /** Per member: a static field's value, a view made of a struct member, an array's class */
+  readonly slots: unknown[]
+  /** Per member: the frame of a struct in it */
+  readonly children: (Frame | undefined)[]
+  /** Values of the fields read when the view was made, by handle */
+  readonly values: Map<object, unknown>
+  /** The space the struct was given */
+  readonly space: number
+  /** The struct's size */
+  size: number
+  /** Whether the frame is the items' of an array, which share it */
+  readonly shared: boolean
+}
+
+/** What a walk over a definition keeps */
+interface Ctx {
+  readonly dv: DataView | undefined
+  readonly values: Map<object, unknown>
+  readonly spaces: Map<StructPlan, number>
+  /** `alloc`: the values given, else `undefined` */
+  readonly alloc: Values | undefined
+  /** In an array's item, whose static fields are not read */
+  readonly item: boolean
+}
+
+type Values = { readonly [name: string]: unknown }
+
+type View = StructInternals & { [STATE]?: Frame }
+
+function newCtx(dv: DataView | undefined, alloc: Values | undefined): Ctx {
+  return { dv, values: new Map(), spaces: new Map(), alloc, item: false }
+}
+
+/**
+ * Work out where every member of a struct is: the first stage of making a view, or of `alloc`
+ *
+ * @param start Where the struct starts in the DataView
+ * @param space The space it is given: `Infinity` for `alloc`
+ * @param exact Whether the struct must fill its space
+ * @param values For `alloc`, the values given for this struct
+ */
+function resolve(
+  sp: StructPlan,
+  ctx: Ctx,
+  start: number,
+  space: number,
+  exact: boolean,
+  values: Values | undefined,
+): Frame {
+  const { entries } = sp
+  const n = entries.length
+  const frame: Frame = {
+    offsets: Array.from({ length: n }, () => 0),
+    sizes: Array.from({ length: n }, () => 0),
+    slots: Array.from({ length: n }, () => undefined),
+    children: Array.from({ length: n }, () => undefined),
+    values: ctx.values,
+    space,
+    size: 0,
+    shared: ctx.item,
+  }
+  if (sp.readsSpace) ctx.spaces.set(sp, space)
+  const alloc = ctx.alloc !== undefined
+  let size = -1
+  let next = 0
+  let extent = 0
+  for (let i = 0; i < n; i++) {
+    const e = entries[i]!
+    if (size < 0 && i === sp.byteLengthAt && sp.byteLength !== undefined) {
+      size = structSize(sp, ctx, space)
+    }
+    let offset = e.abs ? 0 : next
+    if (e.offsetConst !== undefined) offset += e.offsetConst
+    else if (e.offset !== undefined) offset += position(e.offset(ctx), e.path)
+    const room = (size >= 0 ? size : space) - offset
+    if (e.optional && !(room >= e.minSize)) {
+      frame.offsets[i] = offset
+      frame.sizes[i] = -1
+      continue
+    }
+    const s = memberSize(e, frame, ctx, start + offset, room, values)
+    if (s > room) throwTooShort(e.path, s, Math.max(room, 0))
+    if ((e.role === "static" && !ctx.item) || e.records) {
+      const value = alloc ? allocValue(e, values, ctx) : e.scalar!.decode(ctx.dv!, start + offset)
+      ctx.values.set(e.object, value)
+      frame.slots[i] = value
+    }
+    frame.offsets[i] = offset
+    frame.sizes[i] = s
+    if (!e.abs) next = offset + s
+    if (offset + s > extent) extent = offset + s
+  }
+  if (sp.byteLength !== undefined) {
+    if (size < 0) size = structSize(sp, ctx, space)
+    if (extent > size) {
+      throw new RangeError(`The struct's members need ${extent} bytes, but its size is ${size}`)
+    }
+  } else if (sp.spaceSized && !alloc) {
+    size = space
+  } else {
+    size = extent
+  }
+  if (exact && size !== space) throwLeftOver(size, space)
+  frame.size = size
+  return frame
+}
+
+/** The struct's size, from `d.byteLength` */
+function structSize(sp: StructPlan, ctx: Ctx, space: number): number {
+  const size = sizeValue(sp.byteLength!(ctx), "The struct's size")
+  if (size > space) throwTooShort("The struct", size, space)
+  return size
+}
+
+/** The size of a member in a view, and what the view keeps of it */
+function memberSize(
+  e: Entry,
+  frame: Frame,
+  ctx: Ctx,
+  at: number,
+  room: number,
+  values: Values | undefined,
+): number {
+  const i = e.index
+  switch (e.kind) {
+    case "scalar":
+      return e.fixedSize!
+    case "bytes":
+      return e.fixedSize ?? sizedBy(e, ctx, room, values)
+    case "fence": {
+      const size =
+        e.fixedSize ??
+        (e.size === undefined && ctx.alloc !== undefined && room === Infinity
+          ? fenceAllocSize(e, ctx, values)
+          : sizedBy(e, ctx, room, values))
+      const plan = e.classPlan
+      if (plan !== undefined) {
+        frame.children[i] = resolveClass(plan, ctx, at, size, !e.prefix, values?.[e.name])
+      } else if (e.classMaker !== undefined && e.legacyMin > size) {
+        throwTooShort(e.path, e.legacyMin, size)
+      }
+      return size
+    }
+    case "struct": {
+      const child = resolve(e.child!, ctx, at, room, false, values?.[e.name] as Values)
+      frame.children[i] = child
+      return child.size
+    }
+    case "class": {
+      const plan = e.classPlan
+      if (plan === undefined) {
+        return e.fixedSize ?? (ctx.alloc !== undefined && room === Infinity ? 0 : room)
+      }
+      const child = resolveClass(plan, ctx, at, room, false, values?.[e.name])
+      frame.children[i] = child
+      return child?.size ?? plan.fixedSize!
+    }
+    case "array":
+      return arraySize(e, frame, ctx, room)
+  }
+}
+
+/** The size of a bytes member or a fence from its length, or the rest */
+function sizedBy(e: Entry, ctx: Ctx, room: number, values: Values | undefined): number {
+  if (e.size !== undefined) return sizeValue(e.size(ctx), `The size of ${e.path}`)
+  // The rest
+  if (ctx.alloc === undefined || room !== Infinity) return room
+  const value = values?.[e.name]
+  if (value === undefined) return 0
+  return bytesValue(e.path, value).length
+}
+
+/** `alloc`'s size for a fence that takes the rest, from its value */
+function fenceAllocSize(e: Entry, ctx: Ctx, values: Values | undefined): number {
+  const value = values?.[e.name]
+  if (value === undefined) return 0
+  if (e.codec !== undefined) {
+    if (e.codec.byteLengthOf === undefined) {
+      throw new TypeError(`alloc cannot size ${e.path}: its codec has no byteLengthOf`)
+    }
+    return e.codec.byteLengthOf(value)
+  }
+  if (e.classPlan !== undefined) {
+    return resolve(
+      e.classPlan,
+      newCtx(undefined, value as Values),
+      0,
+      Infinity,
+      false,
+      value as Values,
+    ).size
+  }
+  throw new TypeError(`alloc cannot size ${e.path} from a value`)
+}
+
+/**
+ * The frame of a struct class's view, as a member or a fence's contents, or `undefined` for one of
+ * a fixed layout and no frame
+ */
+function resolveClass(
+  plan: StructPlan,
+  ctx: Ctx,
+  at: number,
+  space: number,
+  exact: boolean,
+  values: unknown,
+): Frame | undefined {
+  if (ctx.alloc !== undefined) {
+    const own = (values ?? {}) as Values
+    return resolve(plan, newCtx(undefined, own), at, space, exact, own)
+  }
+  if (!plan.needsState) {
+    const size = plan.fixedSize!
+    if (size > space) throwTooShort("The struct", size, space)
+    if (exact && size !== space) throwLeftOver(size, space)
+    return undefined
+  }
+  return resolve(plan, newCtx(ctx.dv, undefined), at, space, exact, undefined)
+}
+
+/** The size of an array member, and what the view keeps of it: its class, or its items' frame */
+function arraySize(e: Entry, frame: Frame, ctx: Ctx, room: number): number {
+  let stride = e.strideConst
+  if (stride === undefined && e.stride !== undefined) {
+    stride = sizeValue(e.stride(ctx), `The byteStride of ${e.path}`)
+  }
+  let itemSize = e.itemSize
+  let itemFrame: Frame | undefined
+  const child = e.child
+  if (child !== undefined && child.needsState) {
+    itemFrame = resolve(child, { ...ctx, item: true }, Number.NaN, Infinity, false, undefined)
+    itemSize = itemFrame.size
+  }
+  stride ??= itemSize!
+  if (stride < itemSize!) {
+    throw new RangeError(
+      `The byteStride of ${e.path}, ${stride}, is less than its items' size, ${itemSize}`,
+    )
+  }
+  if (stride < 1)
+    throw new RangeError(`The byteStride of ${e.path} must be positive, not ${stride}`)
+  let size: number
+  if (e.sizeInput === undefined) {
+    size = ctx.alloc !== undefined && room === Infinity ? 0 : room
+  } else {
+    const n =
+      typeof e.sizeInput === "number"
+        ? e.sizeInput
+        : sizeValue(e.size!(ctx), `The size of ${e.path}`)
+    if (e.inBytes) {
+      if (n % stride !== 0) {
+        throw new RangeError(
+          `${e.path} is ${n} bytes, which is not a whole number of items of ${stride} bytes`,
+        )
+      }
+      size = n
+    } else {
+      size = n * stride
+    }
+  }
+  if (e.constMaker === undefined) {
+    frame.slots[e.index] =
+      itemFrame === undefined ? arrayMaker(e.itemKey, stride, e) : { frame: itemFrame, stride }
+  }
+  return size
+}
+
+/** A static field's value for `alloc`: given, or from the member whose size it gives */
+function allocValue(e: Entry, values: Values | undefined, ctx: Ctx): unknown {
+  const role = e.role
+  if (role === "const") return (e.node as ScalarNode).value
+  if (role !== "static") return undefined
+  let value = values?.[e.name]
+  if (value === undefined) {
+    for (const path of e.inferredFrom) {
+      let x: unknown = ctx.alloc
+      for (const name of path) x = (x as Values | undefined)?.[name]
+      if (x instanceof Uint8Array) {
+        value = typeof zeroOf(e.scalar!) === "bigint" ? BigInt(x.length) : x.length
+        break
+      }
+    }
+  }
+  if (value === undefined && e.setsLayout) {
+    throw new TypeError(`alloc needs a value for ${e.path}: a size or an offset reads it`)
+  }
+  return value
+}
+
+/** What a scalar type reads from zero bytes */
+function zeroOf(type: ScalarType<unknown>): unknown {
+  return type.decode(new DataView(new ArrayBuffer(type.BYTE_LENGTH)), 0)
+}
+
+/** A size read from fields: a non-negative integer */
+function sizeValue(value: unknown, what: string): number {
+  const n = typeof value === "bigint" && value <= Number.MAX_SAFE_INTEGER ? Number(value) : value
+  if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) return n
+  throw new RangeError(
+    `${what} is ${String(value)}, which is not a size: not a non-negative integer`,
+  )
+}
+
+function position(value: unknown, path: string): number {
+  return sizeValue(value, `The offset of ${path}`)
+}
+
+function throwTooShort(what: string, needed: number, available: number): never {
+  throw new RangeError(`${what} needs ${needed} bytes, but only ${available} are left`)
+}
+
+function throwLeftOver(size: number, space: number): never {
+  throw new RangeError(
+    `The struct is ${size} bytes, but it is given ${space}: ${space - size} are left over. Read it with prefix to view the start of the bytes.`,
+  )
+}
+
+function bytesValue(path: string, value: unknown): Uint8Array {
+  if (!(value instanceof Uint8Array)) throw new TypeError(`alloc takes a Uint8Array for ${path}`)
+  return value
+}
+
+// ---------------------------------------------------------------------------------------------
+// Struct classes
+
+/** The `{ buffer, byteOffset, byteLength }` of a struct's source, for the `Struct` constructor */
+function regionOf(source: StructSource): {
+  readonly buffer: ArrayBufferLike
+  readonly byteOffset?: number
+  readonly byteLength?: number
+} {
+  if (typeof source !== "object" || source === null) {
+    throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
+  }
+  return "buffer" in source ? source : { buffer: source }
+}
+
+/** Resolve the layout of a new view of the outermost struct, and keep it on the view */
+function initView(sp: StructPlan, view: View, exact: boolean): void {
+  const space = byteLengthOf(view)
+  if (!sp.needsState) {
+    const size = sp.fixedSize!
+    if (size > space) throwTooShort("The struct", size, space)
+    if (exact && size !== space) throwLeftOver(size, space)
+    view[LENGTH] = size
+    return
+  }
+  const frame = resolve(
+    sp,
+    newCtx(view[DATAVIEW], undefined),
+    view[OFFSET],
+    space,
+    exact,
+    undefined,
+  )
+  view[LENGTH] = frame.size
+  view[STATE] = frame
+}
+
+/** The class of the outermost struct of a definition */
+function rootClass(sp: StructPlan): abstract new (...args: never[]) => Struct {
+  return class extends Struct {
+    constructor(source: StructSource) {
+      super(regionOf(source))
+      initView(sp, this as unknown as View, true)
+    }
+
+    static prefix(source: StructSource): unknown {
+      const region = new Struct(regionOf(source)) as unknown as View
+      const view = new (viewMaker<View>(this))(region[DATAVIEW], region[OFFSET], region[LENGTH])
+      initView(sp, view, false)
+      return view
+    }
+
+    static override alloc(...args: unknown[]): never {
+      const values = (args[0] ?? {}) as Values
+      if (typeof values !== "object" || values === null) {
+        throw new TypeError("alloc takes an object of values, by member name")
+      }
+      const frame = resolve(sp, newCtx(undefined, values), 0, Infinity, false, values)
+      const buffer = new ArrayBuffer(frame.size)
+      writeLayout(sp, frame, new DataView(buffer), 0)
+      const view = new (this as unknown as new (source: StructSource) => object)(buffer)
+      assign(sp, view as View, values)
+      return view as never
+    }
+  }
+}
+
+/** Write a new struct's static fields and constants, as `alloc` worked them out */
+function writeLayout(sp: StructPlan, frame: Frame, dv: DataView, base: number): void {
+  for (const e of sp.entries) {
+    const i = e.index
+    if (frame.sizes[i]! < 0) continue
+    const at = base + frame.offsets[i]!
+    if (e.kind === "scalar") {
+      if (e.role === "const") e.scalar!.encode(dv, at, (e.node as ScalarNode).value)
+      else if (e.role === "static" && frame.slots[i] !== undefined) {
+        e.scalar!.encode(dv, at, frame.slots[i])
+      }
+      continue
+    }
+    const child = frame.children[i]
+    const plan = e.child ?? e.classPlan
+    if (child !== undefined && plan !== undefined && e.kind !== "array") {
+      writeLayout(plan, child, dv, at)
+    }
+  }
+}
+
+/** Set the members `values` gives, other than the static fields, which are written */
+function assign(sp: StructPlan, view: View, values: Values): void {
+  for (const name of Object.keys(values)) {
+    const e = sp.byName.get(name)
+    if (e === undefined) throw new TypeError(`alloc: ${name} is not a member`)
+    const value = values[name]
+    if (value === undefined || e.role === "static") continue
+    const target = view as unknown as Record<string, unknown>
+    switch (e.kind) {
+      case "scalar":
+        if (e.role !== "field") {
+          throw new TypeError(
+            `alloc takes no value for ${e.path}: ${e.role === "const" ? "alloc writes the constant" : "update writes it, once the rest is filled in"}`,
+          )
+        }
+        target[name] = value
+        break
+      case "bytes": {
+        const bytes = target[name] as Uint8Array
+        const source = bytesValue(e.path, value)
+        if (source.length !== bytes.length) {
+          throw new RangeError(
+            `${e.path} is ${bytes.length} bytes, but alloc was given ${source.length}`,
+          )
+        }
+        bytes.set(source)
+        break
+      }
+      case "fence":
+        if (e.codec !== undefined) {
+          target[name] = value
+          break
+        }
+      // falls through: a fence holding a struct
+      case "struct":
+      case "class": {
+        if (typeof value !== "object" || value === null) {
+          throw new TypeError(`alloc takes an object of values for ${e.path}`)
+        }
+        const nested = target[name] as View
+        const plan = viewPlanOf(nested)
+        if (plan !== undefined) assign(plan, nested, value as Values)
+        else Object.assign(nested, value)
+        break
+      }
+      case "array":
+        throw new TypeError(`alloc takes no value for ${e.path}: set its items once it is made`)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Accessors
+
+type Descriptor = {
+  readonly get: (this: View) => unknown
+  readonly set?: (this: View, value: unknown) => void
+}
+
+/** Where a member starts in its view's DataView */
+function startOf(e: Entry): (view: View) => number {
+  const { constOffset, index } = e
+  return constOffset === undefined
+    ? (view) => view[OFFSET] + view[STATE]!.offsets[index]!
+    : (view) => view[OFFSET] + constOffset
+}
+
+/** A member's size in a view */
+function sizeOf(e: Entry): (view: View) => number {
+  const { index } = e
+  const fixed = e.optional ? undefined : e.fixedSize
+  return fixed === undefined ? (view) => view[STATE]!.sizes[index]! : () => fixed
+}
+
+/** The property descriptor of a member */
+function descriptorOf(e: Entry): Descriptor {
+  const descriptor = baseDescriptorOf(e)
+  if (!e.optional) return descriptor
+  // An optional member is there if its view gave it a size
+  const { index, path } = e
+  const { get, set } = descriptor
+  return {
+    get() {
+      return this[STATE]!.sizes[index]! >= 0 ? get.call(this) : undefined
+    },
+    ...(set && {
+      set(value: unknown) {
+        if (this[STATE]!.sizes[index]! < 0) {
+          throw new RangeError(`${path} is not in this struct: its space is too short to hold it`)
+        }
+        set.call(this, value)
+      },
+    }),
+  }
+}
+
+function baseDescriptorOf(e: Entry): Descriptor {
+  const start = startOf(e)
+  const size = sizeOf(e)
+  const index = e.index
+  switch (e.kind) {
+    case "scalar": {
+      const accessors = scalarDescriptor(e.scalar!, e.constOffset, start, DATAVIEW, OFFSET)
+      if (e.role === "field") return accessors
+      if (e.role === "static") {
+        const { get } = accessors
+        return {
+          get() {
+            const frame = this[STATE]
+            return frame === undefined || frame.shared ? get.call(this) : frame.slots[index]
+          },
+        }
+      }
+      return { get: accessors.get }
+    }
+    case "bytes":
+      return {
+        get() {
+          return new Uint8Array(this[DATAVIEW].buffer, start(this), size(this))
+        },
+      }
+    case "array": {
+      const constMaker = e.constMaker
+      if (constMaker !== undefined) {
+        return {
+          get() {
+            return new constMaker(this[DATAVIEW], start(this), size(this))
+          },
+        }
+      }
+      const child = e.child
+      return {
+        get() {
+          const frame = this[STATE]!
+          let Maker = frame.slots[index]
+          if (typeof Maker !== "function") {
+            Maker = itemArrayMaker(child!, Maker as ItemSlot)
+            frame.slots[index] = Maker
+          }
+          return new (Maker as ViewMaker<unknown>)(this[DATAVIEW], start(this), size(this))
+        },
+      }
+    }
+    case "fence":
+      if (e.codec !== undefined) return codecDescriptor(e.codec, start, size)
+      return viewDescriptor(e.classMaker!, index, start, size)
+    case "struct":
+      return viewDescriptor(e.child!.Maker, index, start, size)
+    case "class":
+      return viewDescriptor(e.classMaker!, index, start, size)
+  }
+}
+
+/**
+ * The getter of a struct member: a view with the frame its view worked out, kept for the next read
+ * unless the frame is shared
+ */
+function viewDescriptor(
+  Maker: ViewMaker<View>,
+  index: number,
+  start: (view: View) => number,
+  size: (view: View) => number,
+): Descriptor {
+  return {
+    get() {
+      const frame = this[STATE]
+      if (frame === undefined) return new Maker(this[DATAVIEW], start(this), size(this))
+      const kept = frame.slots[index]
+      if (kept !== undefined) return kept
+      const view = new Maker(this[DATAVIEW], start(this), size(this))
+      const child = frame.children[index]
+      if (child !== undefined) view[STATE] = child
+      if (!frame.shared) frame.slots[index] = view
+      return view
+    },
+  }
+}
+
+/**
+ * The accessors of a scalar member. One that always starts at the same place reads from there
+ * directly; what they use comes in as parameters, for the reason in `newMaker` (internals.ts).
+ */
+function scalarDescriptor(
+  type: ScalarType<unknown>,
+  constOffset: number | undefined,
+  start: (view: View) => number,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+): Descriptor & { readonly set: (this: View, value: unknown) => void } {
+  if (constOffset !== undefined) {
+    return {
+      get() {
+        return type.decode(this[DATAVIEW], this[OFFSET] + constOffset)
+      },
+      set(value) {
+        type.encode(this[DATAVIEW], this[OFFSET] + constOffset, value)
+      },
+    }
+  }
+  return {
+    get() {
+      return type.decode(this[DATAVIEW], start(this))
+    },
+    set(value) {
+      type.encode(this[DATAVIEW], start(this), value)
+    },
+  }
+}
+
+function codecDescriptor(
+  codec: Codec<unknown>,
+  start: (view: View) => number,
+  size: (view: View) => number,
+): Descriptor {
+  return {
+    get() {
+      return codec.decode(new Uint8Array(this[DATAVIEW].buffer, start(this), size(this)))
+    },
+    set(value) {
+      codec.encode(value, new Uint8Array(this[DATAVIEW].buffer, start(this), size(this)))
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout information of other types
+
+/** Layout information of each class from `defineStruct`, and others with a `BYTE_LENGTH` */
+const legacyInfos = new WeakMap<object, StructInfo>()
+/** What `defineStruct` registered, by class */
+const registeredLegacy = new WeakMap<object, StructInfo>()
+
+/** The registered information of a class from defineStruct, or of a class it extends */
+function registeredInfoOf(type: object): StructInfo | undefined {
+  for (let t: unknown = type; typeof t === "function"; t = Object.getPrototypeOf(t)) {
+    const info = registeredLegacy.get(t)
+    if (info) return info
+  }
+  return undefined
+}
+
+/** A class's static `BYTE_LENGTH`, if it declares one */
+function staticByteLength(type: object): number | undefined {
+  const size = Reflect.get(type, "BYTE_LENGTH") as unknown
+  if (size === undefined) return undefined
+  return checkInteger(size, "BYTE_LENGTH", 0)
+}
+
+/**
+ * The layout information of a struct class: its own from a combinator; for a class from
+ * `defineStruct`, its registered information with the size `BYTE_LENGTH` gives if it declares one
+ *
+ * @throws {TypeError} If it is neither, and declares no `BYTE_LENGTH`
+ */
+function classInfo(type: object): StructInfo {
+  const plan = classPlanOf(type)
+  if (plan !== undefined) return plan.info
+  let info = legacyInfos.get(type)
+  if (info === undefined) {
+    const base = registeredInfoOf(type)
+    const declared = staticByteLength(type)
+    if (base === undefined && declared === undefined) {
+      throw new TypeError(
+        "A struct class as a member must be from a combinator or defineStruct, or have a static BYTE_LENGTH",
+      )
+    }
+    const byteLength = declared ?? base?.byteLength
+    info = Object.freeze({
+      kind: "struct",
+      rules: "defineStruct",
+      members: base?.members ?? Object.freeze([]),
+      byteLength,
+      minByteLength: byteLength ?? base?.minByteLength ?? 0,
+      alignment: 1,
+    })
+    legacyInfos.set(type, info)
+  }
+  return info
+}
+
+/**
+ * The size of a struct class as a member, if it has a fixed one
+ *
+ * @throws {TypeError} If it is not a struct class a struct can hold
+ */
+export function classFixedSize(type: unknown): number | undefined {
+  if (!isStructClass(type)) throw new TypeError("Expected a struct class")
+  return classInfo(type).byteLength
+}
+
+/** A field of a class from `defineStruct`, as its field factory describes it */
+export interface LegacyField {
+  readonly name: string
+  readonly byteOffset: number
+  readonly type: AnyMember
+  /** Whether the class's property for it is read-only */
+  readonly readOnly: boolean
+}
+
+/**
+ * Register the layout of a class from `defineStruct`: where each field is, as its field factory
+ * describes it. The class keeps its own constructor and accessors, and its fields keep reading
+ * their positions and sizes from the bytes each time; this gives it layout information
+ * (`Class[layout]`), and lets it be a member of a struct from a combinator.
+ */
+export function registerLegacyStruct(
+  type: abstract new (...args: never[]) => Struct,
+  fields: readonly LegacyField[],
+): void {
+  const infos = fields.map((field) => layoutOf(field.type))
+  const sizeSources = new Set(
+    infos.map((info) => (info.kind === "array" || info.kind === "bytes" ? info.length : undefined)),
+  )
+  let fixedSize: number | undefined = 0
+  let minSize = 0
+  for (const [i, field] of fields.entries()) {
+    const info = infos[i]!
+    const fixed = fixedSizeOf(info)
+    minSize = Math.max(minSize, field.byteOffset + info.minByteLength)
+    fixedSize =
+      fixedSize === undefined || fixed === undefined
+        ? undefined
+        : Math.max(fixedSize, field.byteOffset + fixed)
+  }
+  const info: StructInfo = Object.freeze({
+    kind: "struct",
+    rules: "defineStruct",
+    members: Object.freeze(
+      fields.map((field) =>
+        Object.freeze({
+          name: field.name,
+          type: field.type,
+          byteOffset: field.byteOffset,
+          readOnly: field.readOnly,
+          setsLayout: sizeSources.has(field.name),
+        }),
+      ),
+    ),
+    byteLength: fixedSize,
+    minByteLength: minSize,
+    alignment: 1,
+  })
+  registeredLegacy.set(type, info)
+  // A getter, so that a subclass's static BYTE_LENGTH sets its size
+  Object.defineProperty(type, layout, {
+    get(this: object) {
+      return classInfo(this)
+    },
+  })
+}
+
+/** Information about a scalar type that has none of its own, such as `u16` from fields.ts */
+function scalarInfo(type: ScalarType<unknown>): ScalarInfo {
+  const name = Reflect.get(type, "name")
+  return Object.freeze({
+    kind: "scalar",
+    name: typeof name === "string" ? name : "",
+    endian: undefined,
+    byteLength: type.BYTE_LENGTH,
+    minByteLength: type.BYTE_LENGTH,
+    alignment: 1,
+  })
+}
+
+/**
+ * The layout information of any type that can be a member: `type[layout]` where it has one, and for
+ * a scalar type with none of its own (such as `u16` from the field factories, or one of your own),
+ * its size and name. A struct class from `defineStruct` gives the size its static `BYTE_LENGTH`
+ * says, if it declares one.
+ *
+ * @example
+ *   for (const member of Packet[layout].members) {
+ *     console.log(member.name, member.byteOffset, layoutOf(member.type).byteLength)
+ *   }
+ *
+ * @throws {TypeError} If `type` cannot be a member
+ */
+export function layoutOf(type: AnyMember): TypeInfo {
+  if (isStructClass(type)) return classInfo(type)
+  if ((typeof type === "object" || typeof type === "function") && type !== null) {
+    const own = Reflect.get(type, layout) as TypeInfo | undefined
+    if (own !== undefined) return own
+    if (isScalarType(type)) return scalarInfo(type)
+  }
+  throw new TypeError(
+    "Expected a type, such as le.u16, le.bytes(...), or a struct class; a scope's member has layout information once its struct is made",
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// check and update
+
+/** The names of a struct's members, for `check` and `update` */
+type MemberName<V> = Extract<Exclude<keyof V, keyof Struct>, string>
+
+function constraintOf(view: object, name: string): { sp: StructPlan; e: Entry } {
+  const sp = viewPlanOf(view)
+  if (sp === undefined) throw new TypeError("Expected a view of a struct from a combinator")
+  const e = sp.byName.get(name)
+  if (e === undefined) throw new TypeError(`${name} is not a member of this struct`)
+  if (e.expected === undefined) {
+    throw new TypeError(`${name} is not a constraint: d.const, d.expect, or d.checksum`)
+  }
+  return { sp, e }
+}
+
+/** Where a member starts in a view */
+function offsetIn(view: View, e: Entry): number {
+  return e.constOffset ?? view[STATE]!.offsets[e.index]!
+}
+
+function isPresent(view: View, e: Entry): boolean {
+  return !e.optional || view[STATE]!.sizes[e.index]! >= 0
+}
+
+/** The views of the structs in a view, with their plans */
+function* nested(view: View, sp: StructPlan): Generator<readonly [Entry, View, StructPlan]> {
+  for (const e of sp.entries) {
+    if (e.kind !== "struct" && e.kind !== "class" && e.kind !== "fence") continue
+    if (!isPresent(view, e)) continue
+    const plan = e.child ?? e.classPlan
+    if (plan === undefined) continue
+    yield [e, (view as unknown as Record<string, View>)[e.name]!, plan]
+  }
+}
+
+function failing(view: View, sp: StructPlan, prefix: string, found: string[]): void {
+  const inner = new Map<Entry, readonly [View, StructPlan]>()
+  for (const [e, v, plan] of nested(view, sp)) inner.set(e, [v, plan])
+  for (const e of sp.entries) {
+    const child = inner.get(e)
+    if (child !== undefined) failing(child[0], child[1], `${prefix}${e.name}.`, found)
+    else if (e.expected !== undefined && isPresent(view, e)) {
+      const actual = (view as unknown as Record<string, unknown>)[e.name]
+      if (actual !== e.expected(view)) found.push(prefix + e.name)
+    }
+  }
+}
+
+/**
+ * Check a view's constraints (`d.const`, `d.expect`, `d.checksum`): with a name, compare that one
+ * with what it should be; without, list the ones that differ, those of nested structs too (as
+ * `"header.sum"`), in order. Never throws for a mismatch: what to do about one is the caller's
+ * decision.
+ *
+ * @throws {TypeError} If `name` is not a constraint of `view`'s struct
+ */
+export function check<V extends Struct>(view: V): string[]
+export function check<V extends Struct, K extends MemberName<V>>(
+  view: V,
+  name: K,
+): CheckResult<V[K]>
+export function check(view: Struct, name?: string): unknown {
+  if (name === undefined) {
+    const sp = viewPlanOf(view)
+    if (sp === undefined) throw new TypeError("Expected a view of a struct from a combinator")
+    const found: string[] = []
+    failing(view as unknown as View, sp, "", found)
+    return found
+  }
+  const { e } = constraintOf(view, name)
+  const actual = (view as unknown as Record<string, unknown>)[name]
+  const expected = e.expected!(view as unknown as View)
+  return Object.freeze({ actual, expected, ok: actual === expected })
+}
+
+function write(view: View, e: Entry): unknown {
+  const value = e.expected!(view)
+  e.scalar!.encode(view[DATAVIEW], view[OFFSET] + offsetIn(view, e), value)
+  return value
+}
+
+function updateAll(view: View, sp: StructPlan): void {
+  for (const [, v, plan] of nested(view, sp)) updateAll(v, plan)
+  const present = sp.constraints.filter((e) => isPresent(view, e))
+  for (const e of present) if (!e.hasSpan) write(view, e)
+  // A constraint whose span covers another's bytes is written after it
+  const pending = present.filter((e) => e.hasSpan)
+  const where = new Map(
+    pending.map((e) => {
+      const start = offsetIn(view, e)
+      return [e, [start, start + e.fixedSize!] as const]
+    }),
+  )
+  while (pending.length > 0) {
+    const covers = (e: Entry, other: Entry) => {
+      const [start, end] = where.get(other)!
+      return e.spans.some((span) => {
+        const [from, to] = span(view)
+        return from < end && start < to
+      })
+    }
+    let i = pending.findIndex((e) => !pending.some((other) => other !== e && covers(e, other)))
+    if (i < 0) i = 0
+    write(view, pending[i]!)
+    pending.splice(i, 1)
+  }
+}
+
+/**
+ * Write a view's constraints (`d.const`, `d.expect`, `d.checksum`): with a name, that one, and
+ * return its value; without, every one, those of nested structs first and those whose span covers
+ * others after them, and return the view. Nothing writes them on their own: call this once the rest
+ * is filled in.
+ *
+ * @throws {TypeError} If `name` is not a constraint of `view`'s struct
+ */
+export function update<V extends Struct>(view: V): V
+export function update<V extends Struct, K extends MemberName<V>>(view: V, name: K): V[K]
+export function update(view: Struct, name?: string): unknown {
+  if (name === undefined) {
+    const sp = viewPlanOf(view)
+    if (sp === undefined) throw new TypeError("Expected a view of a struct from a combinator")
+    updateAll(view as unknown as View, sp)
+    return view
+  }
+  const { e } = constraintOf(view, name)
+  return write(view as unknown as View, e)
+}

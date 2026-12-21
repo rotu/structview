@@ -1,28 +1,26 @@
 /**
  * @file `binary({ endian })`: the binary layout, in which each member of a struct starts right
- *   after the one before it, with no padding and no alignment. Its types (`u16`, `f32`, ...) take
- *   the namespace's byte order.
+ *   after the one before it, with no padding and no alignment, unless it says where it goes. Its
+ *   types (`u16`, `f32`, ...) take the namespace's byte order.
  */
 
 import type { ArrayItemType, ArrayOf } from "./arrays.ts"
 import {
-  structClass,
   type AccessOf,
   type AllocOf,
   type AnyMember,
   type AnyStructClass,
   type Codec,
   type Endian,
-  type LengthSource,
   type Member,
   type Members,
-  type RefTargets,
-  type RefsOfMember,
   type Scalar,
+  type Scope,
   type StructOf,
   type ValueOf,
 } from "./layout.ts"
-import { array, as, bytes, constant, cstring, optional, scalar, utf8 } from "./members.ts"
+import { cstring, scalar, utf8 } from "./members.ts"
+import { array, as, bytes, optional, scalarNames, structClass, type ScalarSet } from "./struct.ts"
 import {
   bool as boolField,
   f16,
@@ -46,16 +44,12 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import type { ScalarType } from "./types.ts"
 
 /** Options for `binary` */
 export interface BinaryOptions {
   /** The byte order of the namespace's types */
   readonly endian: Endian
 }
-
-/** The name of a member that a size comes from, if `length` names one */
-export type RefName<L> = L extends string ? L : never
 
 /** The types and combinators of the binary layout, from `binary({ endian })` */
 export interface Binary {
@@ -76,34 +70,33 @@ export interface Binary {
   readonly bool: Scalar<boolean>
 
   /**
-   * A struct class: each member starts right after the one before it. Members are types of any
-   * namespace, struct classes, and the members `bytes`, `array`, `as`, `optional`, and `constant`
-   * make. A member whose size comes from an earlier member names it (`{ length: "count" }`); that
-   * member is then read-only on views, and reads the value it had when the view was made.
+   * A struct class: each member starts right after the one before it, unless it says where it goes
+   * (`d.abs`, `d.rel`). Members are types of any namespace, struct classes, and the members a
+   * namespace or a scope makes. Given a callback, the struct has a scope, `d`, which makes members
+   * the rest of the definition can read: static fields that sizes and positions read, calcs,
+   * constraints, and spans (see `Scope`).
    *
-   * `new Type(buffer)` makes a view over a buffer or a region of one; `Type.alloc(values)` makes
-   * one in a new buffer.
+   * `new Type(buffer)` makes a view over a buffer or a region of one, which the struct must fill;
+   * `Type.prefix(buffer)` views the start of one; `Type.alloc(values)` makes one in a new buffer.
    *
    * @example
    *   const le = binary({ endian: "little" })
-   *   class Packet extends le.struct({
-   *     length: le.u16,
-   *     id: le.u16,
-   *     payload: le.bytes({ length: "length" }),
+   *   class Packet extends le.struct((d) => {
+   *     const length = d.static(d.u16)
+   *     return { length, id: d.u16(), payload: d.bytes({ length }) }
    *   }) {}
    *   const p = new Packet(buffer)
    *   const q = Packet.alloc({ length: 12, id: 7 })
    *
-   * @throws {TypeError} If a member is not a type, a size comes from a member that is not an
-   *   earlier scalar, a member that takes the rest of the struct is not last, or a member follows
-   *   an optional one without being optional itself
+   * @throws {TypeError} If a member is not a type, a member is placed twice, a size or an offset
+   *   reads a field that is writable or placed after it, a member that takes the rest of the struct
+   *   is not last, or a member follows an optional one without being optional itself
    */
-  struct<const M extends Members>(members: M & RefTargets<M>): StructOf<M>
+  struct<const M extends Members>(members: M | ((d: Scope) => M)): StructOf<M>
 
   /**
    * A union class, as in C: every member starts at the start of the union, so they all view the
-   * same bytes, and the union is as long as its longest member. Members are as for `struct`; a size
-   * may come from any other member.
+   * same bytes, and the union is as long as its longest member. Every member has a fixed size.
    *
    * @example
    *   const le = binary({ endian: "little" })
@@ -111,45 +104,44 @@ export interface Binary {
    *   const w = Word.alloc({ value: 0x01020304 })
    *   w.bytes.item(0) // 4
    *
-   * @throws {TypeError} As `struct` does, and for a checksum member, which would cover itself
+   * @throws {TypeError} As `struct` does, and for a member without a fixed size
    */
-  union<const M extends Members>(members: M & RefTargets<M>): StructOf<M>
+  union<const M extends Members>(members: M | ((d: Scope) => M)): StructOf<M>
 
   /**
-   * Bytes, read as a `Uint8Array` over them: `length` of them, as many as an earlier member says
-   * (by its name), or, without a length, the rest of the struct (only as the last member)
+   * Bytes, read as a `Uint8Array` over them: `length` of them, or, without a length, the rest of
+   * the struct (only as the last member). A scope's `d.bytes` takes a length from a field.
    */
-  bytes<const L extends LengthSource = undefined>(options?: {
-    readonly length?: L
-  }): Member<Uint8Array, "readonly", RefName<NoInfer<L>>, Uint8Array>
+  bytes(options?: { readonly length?: number }): Member<Uint8Array, "readonly", "plain", Uint8Array>
 
   /**
    * An array of items of a fixed size: scalars, or structs of a fixed size. Reads as a
-   * `ScalarArray` or a `StructArray` over its bytes.
+   * `ScalarArray` or a `StructArray` over its bytes. A scope's `d.array` takes sizes from fields.
    *
-   * @param options `length`, the number of items: a number, the name of an earlier member, or
-   *   nothing for as many as fit in the rest of the struct (only as the last member). `byteStride`,
-   *   bytes from the start of one item to the start of the next, defaults to the item's size; each
-   *   item takes `byteStride` bytes, the last one too.
+   * @param options `length`, the number of items, or `byteLength`, the size in bytes, or neither
+   *   for as many as fit in the rest of the struct (only as the last member). `byteStride`, bytes
+   *   from the start of one item to the start of the next, defaults to the item's size.
    */
-  array<const Of extends ArrayItemType, const L extends LengthSource = undefined>(
+  array<const Of extends ArrayItemType>(
     of: Of,
-    options?: { readonly length?: L; readonly byteStride?: number },
-  ): Member<ArrayOf<Of>, "readonly", RefName<NoInfer<L>>, never>
+    options?: {
+      readonly length?: number
+      readonly byteLength?: number
+      readonly byteStride?: number
+    },
+  ): Member<ArrayOf<Of>, "readonly", "plain", never>
 
   /**
    * A fence: a region that the struct sizes, such as `bytes({ length: 16 })`, read by `contents`, a
-   * codec (`binary.cstring`) or a struct class of any layout. Contents shorter than the region
-   * leave the rest of it alone when read, and zeroed when written by a codec.
+   * codec (`binary.cstring`) or a struct class of any layout. A codec's text shorter than the
+   * region leaves the rest zeroed when written. A struct must fill the region, unless `prefix`.
    */
-  as<R extends AnyMember, T>(
-    region: R,
-    contents: Codec<T>,
-  ): Member<T, "writable", RefsOfMember<R>, T>
-  as<R extends AnyMember, C extends AnyStructClass>(
-    region: R,
+  as<T>(region: AnyMember, contents: Codec<T>): Member<T, "writable", "plain", T>
+  as<C extends AnyStructClass>(
+    region: AnyMember,
     contents: C,
-  ): Member<InstanceType<C>, "readonly", RefsOfMember<R>, AllocOf<C>>
+    options?: { readonly prefix?: boolean },
+  ): Member<InstanceType<C>, "readonly", "plain", AllocOf<C>>
 
   /**
    * A member that is there only if the space the struct is given covers it, as a field that a later
@@ -159,13 +151,7 @@ export interface Binary {
    */
   optional<X extends AnyMember>(
     member: X,
-  ): Member<ValueOf<X> | undefined, AccessOf<X>, RefsOfMember<X>, AllocOf<X>>
-
-  /**
-   * A scalar whose value the format fixes, such as a magic number: read-only on views, written by
-   * `alloc`, compared by `check(view, name)` and written by `update(view, name)`
-   */
-  constant<T>(type: ScalarType<T>, value: NoInfer<T>): Member<T, "readonly", never, never>
+  ): Member<ValueOf<X> | undefined, AccessOf<X>, "plain", AllocOf<X>>
 
   /** A codec for a fence: UTF-8 text, the fence's zero bytes at the end left out */
   readonly utf8: Codec<string>
@@ -191,8 +177,7 @@ export interface BinaryFactory {
 
 function namespace(endian: Endian): Binary {
   const little = endian === "little"
-  return Object.freeze({
-    endian,
+  const scalars: Record<string, Scalar<unknown>> = {
     u8: scalar("u8", undefined, u8),
     i8: scalar("i8", undefined, i8),
     u16: scalar("u16", endian, little ? u16 : u16be),
@@ -205,13 +190,18 @@ function namespace(endian: Endian): Binary {
     f32: scalar("f32", endian, little ? f32 : f32be),
     f64: scalar("f64", endian, little ? f64 : f64be),
     bool: scalar("bool", undefined, boolField),
-    struct: (members: Members) => structClass(members, "struct"),
-    union: (members: Members) => structClass(members, "union"),
+  }
+  for (const name of scalarNames) if (!(name in scalars)) throw new Error(`No scalar ${name}`)
+  const set: ScalarSet = scalars
+  return Object.freeze({
+    endian,
+    ...scalars,
+    struct: (members: unknown) => structClass(members, false, set),
+    union: (members: unknown) => structClass(members, true, set),
     bytes,
     array,
     as,
-    optional,
-    constant,
+    optional: (member: unknown) => optional(member),
     utf8,
     cstring,
   }) as unknown as Binary
