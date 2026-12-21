@@ -44,9 +44,6 @@ export const utf8: Codec<string> = Object.freeze({
     return textDecoder.decode(bytes.subarray(0, end))
   },
   encode: writeText,
-  byteLengthOf(value: string): number {
-    return textEncoder.encode(value).length
-  },
 })
 
 export const cstring: Codec<string> = Object.freeze({
@@ -56,10 +53,6 @@ export const cstring: Codec<string> = Object.freeze({
     return textDecoder.decode(end < 0 ? bytes : bytes.subarray(0, end))
   },
   encode: writeText,
-  byteLengthOf(value: string): number {
-    // With room for the zero byte that ends it
-    return textEncoder.encode(value).length + 1
-  },
 })
 
 /** A scalar type of a namespace, from a built-in scalar type */

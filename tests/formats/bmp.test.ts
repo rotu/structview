@@ -12,7 +12,7 @@ const le = binary({ endian: "little" })
 
 const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
 
-class Bitmap extends le.struct((d) => {
+class Bitmap extends le.obj((d) => {
   const pixel_offset = d.static(d.u32) // where the pixels start, from the start of the file
   const width = d.static(d.i32)
   const height = d.static(d.i32) // positive: the rows run from the bottom up
@@ -42,19 +42,22 @@ class Bitmap extends le.struct((d) => {
   const row = d.struct({ pixels: d.array(Bgr, { length: width }) })
 
   return {
-    file,
-    info,
-    rows: d.abs(
-      pixel_offset, // after the rest of a header longer than BITMAPINFOHEADER, if any
-      d.array(row, {
-        length: height,
-        // each row is padded to a multiple of 4 bytes
-        byteStride: d.calc(
-          [width, bits_per_pixel],
-          (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4,
-        ),
-      }),
-    ),
+    params: { pixel_offset, width, height, bits_per_pixel },
+    fields: {
+      file,
+      info,
+      rows: d.abs(
+        pixel_offset, // after the rest of a header longer than BITMAPINFOHEADER, if any
+        d.array(row, {
+          length: height,
+          // each row is padded to a multiple of 4 bytes
+          byteStride: d.calc(
+            [width, bits_per_pixel],
+            (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4,
+          ),
+        }),
+      ),
+    },
   }
 }) {}
 
@@ -146,21 +149,19 @@ describe("BMP", () => {
   })
 
   test("alloc makes an image of the size given, and writes the constants", () => {
-    const bmp = Bitmap.alloc({
-      file: { pixel_offset: 54 },
-      info: { width: 2, height: 2, bits_per_pixel: 24 },
-    })
+    // the params are named in the outermost struct, wherever their fields are placed
+    const bmp = Bitmap.alloc({ pixel_offset: 54, width: 2, height: 2, bits_per_pixel: 24 })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
+    expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)
     expect(bmp.info.planes).toBe(1)
     expect(bmp.rows.item(1).pixels.length).toBe(2)
-    // info.height is needed: the number of rows reads it, and no rows are given
-    expect(() =>
-      Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, bits_per_pixel: 24 } }),
-    ).toThrow(/alloc needs a value for info.height/)
-    // pixel_offset is where the rows would go: after the headers
-    const small = Bitmap.alloc({ info: { width: 1, height: 1, bits_per_pixel: 24 } })
-    expect(small.file.pixel_offset).toBe(54)
+    expect(Bitmap[layout].params).toEqual({
+      pixel_offset: "file.pixel_offset",
+      width: "info.width",
+      height: "info.height",
+      bits_per_pixel: "info.bits_per_pixel",
+    })
   })
 
   test("layout information gives where the pixels start", () => {

@@ -10,23 +10,26 @@ import { describe, expect, test } from "vitest"
 
 const be = binary({ endian: "big" })
 
-class Ipv4 extends be.struct((d) => {
+class Ipv4 extends be.obj((d) => {
   const version_ihl = d.static(d.u8) // the version (4) in the high nibble, the header's length in words in the low
   const total_length = d.static(d.u16) // header and payload, in bytes
-  d.byteLength(total_length)
   return {
-    version_ihl,
-    dscp_ecn: d.u8(),
-    total_length,
-    identification: d.u16(),
-    flags_fragment_offset: d.u16(),
-    ttl: d.u8(),
-    protocol: d.u8(),
-    header_checksum: d.u16(),
-    source: d.u32(),
-    destination: d.u32(),
-    options: d.bytes({ length: d.calc([version_ihl], (v) => (v & 0xf) * 4 - 20) }),
-    payload: d.bytes(),
+    params: { version_ihl, total_length },
+    byteLength: total_length,
+    fields: {
+      version_ihl,
+      dscp_ecn: d.u8(),
+      total_length,
+      identification: d.u16(),
+      flags_fragment_offset: d.u16(),
+      ttl: d.u8(),
+      protocol: d.u8(),
+      header_checksum: d.u16(),
+      source: d.u32(),
+      destination: d.u32(),
+      options: d.bytes({ length: d.calc([version_ihl], (v) => (v & 0xf) * 4 - 20) }),
+      payload: d.bytes(),
+    },
   }
 }) {}
 
@@ -112,22 +115,44 @@ describe("IPv4", () => {
     expect(() => new Ipv4(bytes)).toThrow(/needs 40 bytes, but only 28/)
   })
 
-  test("alloc needs the header's length, and works out the total length", () => {
-    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28, ttl: 64, protocol: 17 })
+  test("alloc takes the header's length and the total length", () => {
+    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28 })
     expect(structByteLength(ip)).toBe(28)
+    expect([ip.version_ihl, ip.total_length]).toEqual([0x45, 28])
     expect(ip.options.length).toBe(0)
     expect(ip.payload.length).toBe(8)
+    ip.ttl = 64
+    ip.protocol = 17
     ip.payload.set(udpHeader)
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    // The total length is the packet's size, from the payload given
-    const packet = Ipv4.alloc({ version_ihl: 0x45, payload: new Uint8Array(udpHeader) })
-    expect([packet.total_length, ...packet.payload]).toEqual([28, ...udpHeader])
-    // A calc reads version_ihl, so it is needed
-    expect(() => Ipv4.alloc({ options: new Uint8Array(4) })).toThrow(/version_ihl.*through a calc/)
+    const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
+    expect(withOptions.options.length).toBe(4)
+    // @ts-expect-error both are params
+    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs the param total_length/)
+  })
+
+  test("in an Ethernet frame: alloc takes the packet's params under its name", () => {
+    const Frame = be.obj((d) => ({
+      params: { size: d.space },
+      fields: {
+        destination: d.bytes({ length: 6 }),
+        source: d.bytes({ length: 6 }),
+        ethertype: d.const(d.u16, 0x0800),
+        packet: d.as(d.bytes(), Ipv4, { prefix: true }), // padding may follow it
+      },
+    }))
+    const frame = Frame.alloc({ size: 60, packet: { version_ihl: 0x45, total_length: 28 } })
+    expect(frame.ethertype).toBe(0x0800)
+    expect(frame.packet.total_length).toBe(28)
+    expect(frame.packet.payload.length).toBe(8)
   })
 
   test("layout information: offsets are fixed up to the options; the payload is the rest", () => {
     const members = Ipv4[layout].members
+    expect(Ipv4[layout].params).toEqual({
+      version_ihl: "version_ihl",
+      total_length: "total_length",
+    })
     expect(members.map((m) => [m.name, m.byteOffset, m.setsLayout])).toEqual([
       ["version_ihl", 0, true],
       ["dscp_ecn", 1, false],
