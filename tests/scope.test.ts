@@ -1,10 +1,11 @@
 /**
  * @file The rules for a struct's scope: `le.struct((d) => members)`. The scope makes members whose
  *   identity the rest of the definition can use: static fields that sizes and positions read,
- *   calcs, constraints, and spans; members say where they go with `rel` and `abs`, and `byteLength`
- *   sets the struct's size. A struct made inside the callback reads the fields of the scope around
- *   it. `le.struct(members)` is the same as `le.struct(() => members)`. The example is a sprite
- *   sheet: its header gives the tiles' size, and every tile is a struct whose size comes from it.
+ *   linear values, constraints, and spans; members say where they go with `rel` and `abs`, and
+ *   `byteLength` sets the struct's size. A struct made inside the callback reads the fields of the
+ *   scope around it. `le.struct(members)` is the same as `le.struct(() => members)`. The example is
+ *   a sprite sheet: its header gives the tiles' size, and every tile is a struct whose size comes
+ *   from it.
  */
 import {
   binary,
@@ -25,7 +26,7 @@ class SpriteSheet extends le.struct((d) => {
   const tile_height = d.static(d.u8)
   const count = d.static(d.u16)
   const tile = d.struct({
-    pixels: d.bytes({ length: d.calc([tile_width, tile_height], (w, h) => w * h) }), // 8-bit palette indices
+    pixels: d.bytes({ length: d.linear(undefined, [tile_width], [tile_height]) }), // 8-bit palette indices
   })
   return { tile_width, tile_height, count, tiles: d.array(tile, { length: count }) }
 }) {
@@ -112,10 +113,7 @@ describe("a struct's scope", () => {
       const size = d.u8()
       return {
         size,
-        total: d.expect(
-          d.u8,
-          d.calc([size], (n) => n + 2),
-        ),
+        total: d.expect(d.u8, d.linear(undefined, [1, 2], [size, 1])),
       }
     })
     const s = S.alloc({ size: 1 })
@@ -127,13 +125,17 @@ describe("a struct's scope", () => {
     const sheet = SpriteSheet.alloc({ tile_width: 8, tile_height: 8, count: 3 })
     expect(sheet).toBeInstanceOf(SpriteSheet)
     expect(structByteLength(sheet)).toBe(4 + 3 * 64)
-    // @ts-expect-error count is needed
-    expect(() => SpriteSheet.alloc({ tile_width: 8, tile_height: 8 })).toThrow(TypeError)
+    // count, from the tiles given
+    const tiles = [{ pixels: new Uint8Array(4) }, { pixels: new Uint8Array(4) }]
+    expect(SpriteSheet.alloc({ tile_width: 2, tile_height: 2, tiles }).count).toBe(2)
+    expect(() => SpriteSheet.alloc({ tile_width: 8, tile_height: 8 })).toThrow(
+      /alloc needs a value for count/,
+    )
   })
 
   test("a function of fields gives members reused with different fields", () => {
     function tile(d: Scope, width: Value, height: Value) {
-      return { pixels: d.bytes({ length: d.calc([width, height], (w, h) => w * h) }) }
+      return { pixels: d.bytes({ length: d.linear(undefined, [width], [height]) }) }
     }
     const Atlas = le.struct((d) => {
       const icon_size = d.static(d.u8)
@@ -252,7 +254,7 @@ describe("positions, and the struct's size", () => {
   test("d.space is the space the struct is given, for a struct that depends on it", () => {
     // the first half of the bytes, then the second
     const Halves = le.struct((d) => {
-      const half = d.calc([d.space], (n) => n / 2)
+      const half = d.linear(undefined, [1 / 2], [d.space])
       return { front: d.bytes({ length: half }), back: d.bytes({ length: half }) }
     })
     const h = new Halves(new Uint8Array([1, 2, 3, 4]))
@@ -307,10 +309,7 @@ describe("positions, and the struct's size", () => {
       const n = d.static(d.u8)
       return {
         n,
-        a: d.rel(
-          d.calc([n], (x) => x - 4),
-          d.u8,
-        ),
+        a: d.rel(d.linear(undefined, [1, -4], [n, 1]), d.u8),
       }
     })
     expect(() => new S(new Uint8Array(8))).toThrow(RangeError)
@@ -337,8 +336,8 @@ describe("positions, and the struct's size", () => {
         name,
         body,
         body_at: d.expect(d.u8, d.offset(body)),
-        // to the next multiple of 4 bytes
-        padding: d.bytes({ length: d.calc([d.end(body)], (end) => (4 - ((end + 1) % 4)) % 4) }),
+        // to the next multiple of 4 bytes, after body_at
+        padding: d.bytes({ length: d.linear(4, [-1, -1], [d.end(body), 1]) }),
       }
     })
     const c = new Chunk(new Uint8Array([2, 0x61, 0x62, 0x63, 7, 8, 4, 0]))
@@ -347,7 +346,12 @@ describe("positions, and the struct's size", () => {
     expect(check(c, "body_at")).toEqual({ actual: 4, expected: 4, ok: true })
     const [, , , body_at, padding] = Chunk[layout].members
     expect(layoutOf(padding!.type)).toMatchObject({
-      length: { kind: "calc", reads: [{ kind: "end", of: "body" }] },
+      length: {
+        kind: "linear",
+        modulus: 4,
+        coefficients: [-1, -1],
+        values: [{ kind: "end", of: "body" }, 1],
+      },
     })
     expect(body_at!.byteOffset).toBeUndefined()
   })
@@ -366,21 +370,18 @@ describe("positions, and the struct's size", () => {
     const Frame = le.struct((d) => {
       const kind = d.u8()
       // the last byte, over the bytes before it
-      const before = d.span(
-        0,
-        d.calc([d.space], (s) => s - 1),
-      )
+      const before = d.span(0, d.linear(undefined, [1, -1], [d.space, 1]))
       const sum = d.abs({ end: d.space }, d.checksum(d.u8, sum8, before))
       const body = d.abs(
         d.end(kind),
-        d.bytes({ length: d.calc([d.offset(sum), d.end(kind)], (s, k) => s - k) }),
+        d.bytes({ length: d.linear(undefined, [1, -1], [d.offset(sum), d.end(kind)]) }),
       )
       return { kind, sum, body }
     })
     const f = new Frame(new Uint8Array([1, 2, 3, 4, 10]))
     expect([f.kind, ...f.body, f.sum]).toEqual([1, 2, 3, 4, 10])
     expect(check(f)).toEqual([])
-    expect(Frame[layout].members[1]).toMatchObject({ end: { kind: "calc", readsSpace: true } })
+    expect(Frame[layout].members[1]).toMatchObject({ end: { kind: "space", of: "" } })
     const Register = le.struct((d) => ({ id: d.u8(), last: d.abs({ end: 16 }, d.u32) }))
     expect(Register[layout].members[1]!.byteOffset).toBe(12)
     expect(Register[layout].byteLength).toBe(16)
@@ -496,18 +497,18 @@ describe("constraints", () => {
         by_positions: d.checksum(d.u8, length, d.span(d.offset(a), d.end(b))),
         by_offsets: d.checksum(d.u8, length, d.span(1, 4)),
         by_a_field: d.checksum(d.u8, length, d.span(n, d.end(b))), // from n's value, 3
-        by_calcs: d.checksum(
+        by_linear: d.checksum(
           d.u8,
           length,
           d.span(
-            d.calc([n], (x) => x - 1),
-            d.calc([d.space], (s) => s - 4), // 9 bytes in all
+            d.linear(undefined, [1, -1], [n, 1]),
+            d.linear(undefined, [1, -4], [d.space, 1]), // 9 bytes in all
           ),
         ),
       }
     })
     const s = update(S.alloc({ n: 3 }))
-    expect([s.by_positions, s.by_offsets, s.by_a_field, s.by_calcs]).toEqual([4, 3, 2, 3])
+    expect([s.by_positions, s.by_offsets, s.by_a_field, s.by_linear]).toEqual([4, 3, 2, 3])
   })
 
   test("a span's ends are values, not members: d.offset and d.end say where a member is", () => {
@@ -524,7 +525,7 @@ describe("constraints", () => {
     expect(() =>
       le.struct((d) => {
         const at = d.u8()
-        const where = d.calc([at], (x) => x)
+        const where = d.linear(undefined, [1], [at])
         // @ts-expect-error a span's end reads only what the layout reads
         return { at, sum: d.checksum(d.u8, sum8, d.span(where, 1)) }
       }),
@@ -539,10 +540,7 @@ describe("constraints", () => {
     const S = le.struct((d) => {
       const size = d.static(d.u8)
       return {
-        total: d.expect(
-          d.u8,
-          d.calc([size], (n) => n + 2),
-        ),
+        total: d.expect(d.u8, d.linear(undefined, [1, 2], [size, 1])),
         size,
         body: d.bytes({ length: size }),
       }
@@ -550,18 +548,6 @@ describe("constraints", () => {
     const s = update(S.alloc({ body: new Uint8Array(3) }))
     expect(s.total).toBe(5)
     expect(check(s, "total").ok).toBe(true)
-  })
-
-  test("a checksum is a spelling of expect, with a span read as bytes", () => {
-    const A = le.struct((d) => {
-      const a = d.u8()
-      return { a, sum: d.checksum(d.u8, sum8, d.span(d.offset(a), d.end(a))) }
-    })
-    const B = le.struct((d) => {
-      const a = d.u8()
-      return { a, sum: d.expect(d.u8, d.calc([d.span(d.offset(a), d.end(a))], sum8)) }
-    })
-    expect(update(A.alloc({ a: 9 })).sum).toBe(update(B.alloc({ a: 9 })).sum)
   })
 
   test("a span is bytes: it may cover the checksum's own, which the function gets as they are", () => {

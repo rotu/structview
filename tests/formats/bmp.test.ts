@@ -40,6 +40,8 @@ class Bitmap extends le.struct((d) => {
   })
 
   const row = d.struct({ pixels: d.array(Bgr, { length: width }) })
+  // the bits of a row's pixels, which a row pads to a multiple of 32
+  const bits = d.linear(undefined, [width], [bits_per_pixel])
 
   return {
     file,
@@ -49,10 +51,7 @@ class Bitmap extends le.struct((d) => {
       d.array(row, {
         length: height,
         // each row is padded to a multiple of 4 bytes
-        byteStride: d.calc(
-          [width, bits_per_pixel],
-          (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4,
-        ),
+        byteStride: d.linear(undefined, [1 / 8, 1 / 8], [bits, d.linear(32, [-1], [bits])]),
       }),
     ),
   }
@@ -154,10 +153,13 @@ describe("BMP", () => {
     expect(bmp.file.magic).toBe(0x4d42)
     expect(bmp.info.planes).toBe(1)
     expect(bmp.rows.item(1).pixels.length).toBe(2)
+    // info.height is needed: the number of rows reads it, and no rows are given
     expect(() =>
-      // @ts-expect-error info.height is needed: the number of rows reads it
       Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, bits_per_pixel: 24 } }),
-    ).toThrow(TypeError)
+    ).toThrow(/alloc needs a value for info.height/)
+    // pixel_offset is where the rows would go: after the headers
+    const small = Bitmap.alloc({ info: { width: 1, height: 1, bits_per_pixel: 24 } })
+    expect(small.file.pixel_offset).toBe(54)
   })
 
   test("layout information gives where the pixels start", () => {

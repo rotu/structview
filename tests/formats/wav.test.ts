@@ -48,10 +48,7 @@ class Wave extends le.struct((d) => {
 
   return {
     riff: d.const(d.u32, 0x46464952), // "RIFF"
-    riff_size: d.expect(
-      d.u32,
-      d.calc([data_size], (n) => n + 36),
-    ), // the size of the rest of the file
+    riff_size: d.expect(d.u32, d.linear(undefined, [1, 36], [data_size, 1])), // the size of the rest of the file
     wave: d.const(d.u32, 0x45564157), // "WAVE"
     format,
     data_id: d.const(d.u32, 0x61746164), // "data"
@@ -111,6 +108,16 @@ describe("WAV", () => {
     const bytes = waveBytes(stereo)
     new Wave(bytes).frames.item(2).samples.setItem(1, 1000)
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
+  })
+
+  test("alloc works out the data's size and the bytes per frame from the frames given", () => {
+    const wav = Wave.alloc({
+      format: { channels: 2, sample_rate: 8000, byte_rate: 32000, bits_per_sample: 16 },
+      frames: [{ samples: [1, 2] }, { samples: [3, 4] }, { samples: [5, 6] }],
+    })
+    expect([wav.data_size, wav.format.block_align]).toEqual([12, 4])
+    expect([...wav.frames.item(2).samples]).toEqual([5, 6])
+    expect(update(wav).riff_size).toBe(48)
   })
 
   test("alloc makes a file from the format and the data's size; update writes the RIFF size", () => {

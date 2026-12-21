@@ -188,7 +188,7 @@ describe("alloc", () => {
     expect(q.packet_id).toBe(1300)
     expect(check(q, "start").ok).toBe(true)
     expect(q.checksum).toBe(0) // a derived field: update writes it
-    // @ts-expect-error payload_length is required
+    // payload_length is needed, or the payload, which gives it
     expect(() => Packet.alloc({})).toThrow(TypeError)
     // @ts-expect-error not a member
     expect(() => Packet.alloc({ payload_length: 1, nope: 1 })).toThrow(TypeError)
