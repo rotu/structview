@@ -40,8 +40,6 @@ class Bitmap extends le.struct((d) => {
   })
 
   const row = d.struct({ pixels: d.array(Bgr, { length: width }) })
-  // the bits of a row's pixels, which a row pads to a multiple of 32
-  const bits = d.linear(undefined, [width], [bits_per_pixel])
 
   return {
     file,
@@ -51,7 +49,10 @@ class Bitmap extends le.struct((d) => {
       d.array(row, {
         length: height,
         // each row is padded to a multiple of 4 bytes
-        byteStride: d.linear(undefined, [1 / 8, 1 / 8], [bits, d.linear(32, [-1], [bits])]),
+        byteStride: d.calc(
+          [width, bits_per_pixel],
+          (w, bpp) => Math.floor((w * bpp + 31) / 32) * 4,
+        ),
       }),
     ),
   }

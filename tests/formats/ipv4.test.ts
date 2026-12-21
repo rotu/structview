@@ -1,9 +1,9 @@
 /**
  * @file An IPv4 packet (RFC 791): the header's length, in 32-bit words, is the low nibble of its
- *   first byte, and the options' length is linear in its remainder by 16. (With bitfields, the
- *   header's length would be a field of its own.) The total length is the packet's size, so the
- *   payload is the rest of the packet. In a minimum-size Ethernet frame, padding follows it: the
- *   frame reads the packet by prefix.
+ *   first byte, and the options' length is a calc over it. (With bitfields, the header's length
+ *   would be a field of its own.) The total length is the packet's size, so the payload is the rest
+ *   of the packet. In a minimum-size Ethernet frame, padding follows it: the frame reads the packet
+ *   by prefix.
  */
 import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
@@ -25,10 +25,7 @@ class Ipv4 extends be.struct((d) => {
     header_checksum: d.u16(),
     source: d.u32(),
     destination: d.u32(),
-    // 4·ihl − 20, where ihl is the low nibble of version_ihl
-    options: d.bytes({
-      length: d.linear(undefined, [4, -20], [d.linear(16, [1], [version_ihl]), 1]),
-    }),
+    options: d.bytes({ length: d.calc([version_ihl], (v) => (v & 0xf) * 4 - 20) }),
     payload: d.bytes(),
   }
 }) {}
@@ -125,8 +122,8 @@ describe("IPv4", () => {
     // The total length is the packet's size, from the payload given
     const packet = Ipv4.alloc({ version_ihl: 0x45, payload: new Uint8Array(udpHeader) })
     expect([packet.total_length, ...packet.payload]).toEqual([28, ...udpHeader])
-    // The options' length gives the header's length only modulo 16: the version is the rest
-    expect(() => Ipv4.alloc({ options: new Uint8Array(4) })).toThrow(/only modulo 16/)
+    // A calc reads version_ihl, so it is needed
+    expect(() => Ipv4.alloc({ options: new Uint8Array(4) })).toThrow(/version_ihl.*through a calc/)
   })
 
   test("layout information: offsets are fixed up to the options; the payload is the rest", () => {
@@ -147,11 +144,7 @@ describe("IPv4", () => {
     ])
     expect(layoutOf(members[10]!.type)).toMatchObject({
       kind: "bytes",
-      length: {
-        kind: "linear",
-        coefficients: [4, -20],
-        values: [{ kind: "linear", modulus: 16, coefficients: [1], values: ["version_ihl"] }, 1],
-      },
+      length: { kind: "calc", reads: ["version_ihl"] },
     })
     expect(layoutOf(members[11]!.type)).toMatchObject({
       kind: "bytes",

@@ -3,7 +3,7 @@
  *   members a scope makes, how a definition is checked and planned when its outermost struct is
  *   made, how a view resolves its layout from its bytes, `alloc`, `check` and `update`, and
  *   `layoutOf`. See docs/design/combinators.md. A definition is a tree of nodes: members, values
- *   (`d.linear` and positions), spans. The members a scope makes (`d.u8()`, `d.bytes(...)`,
+ *   (calcs and positions), spans. The members a scope makes (`d.u8()`, `d.bytes(...)`,
  *   `d.struct(...)`) have identity: each is placed once, where a struct's members name it, and the
  *   rest of the definition can read it. The members a namespace makes (`le.u8`, `le.bytes(...)`)
  *   are templates, placed as often as they are named. When the outermost struct is made, its tree
@@ -13,8 +13,8 @@
  *   works out each member's offset and size, and keeps them in the view's frame (`STATE`), one for
  *   each struct in it. An array's items share one frame: their layout depends only on fields
  *   outside them. `alloc` is the same walk over the values given, in an open space: a member that
- *   takes the rest is as large as its value, and a size or a position that reads a static field not
- *   given is solved for that field (`solveFor`).
+ *   takes the rest is as large as its value, and a static field not given is worked out where a
+ *   size or a position is that field (`solveFor`).
  */
 
 import { Struct } from "./core.ts"
@@ -42,6 +42,8 @@ import {
   type Members,
   type OptionalInfo,
   type ScalarInfo,
+  type CalcInfo,
+  type PositionInfo,
   type SizeInfo,
   type StructInfo,
   type StructOf,
@@ -65,7 +67,7 @@ type Root = object
 
 /**
  * What a size, an offset, or a constraint reads: a number, or a node (a field, a position,
- * `d.space`, or d.linear of them)
+ * `d.space`, a calc, or for a constraint, a span)
  */
 type Input = unknown
 
@@ -134,24 +136,12 @@ interface StructNode {
   /** The struct's `d.space` */
   space: object
 }
-/**
- * `d.linear(modulus, coefficients, values)`: the sum of each coefficient times its value, and with
- * a modulus, its remainder from 0 up to the modulus. Coefficients are known when it is worked out,
- * so it is linear in its values, and `alloc` can solve it for a field it was not given.
- */
-interface LinearNode {
-  readonly kind: "linear"
+/** A calc, `d.calc(inputs, fn)`: `fn` of the values of `inputs`, worked out when it is needed */
+interface CalcNode {
+  readonly kind: "calc"
   readonly root: Root
-  readonly modulus: number | undefined
-  readonly coefficients: readonly Input[]
-  readonly values: readonly Input[]
-}
-/** A checksum's value: `algorithm` of the bytes of `span` */
-interface ChecksumNode {
-  readonly kind: "checksum"
-  readonly root: Root
-  readonly span: object
-  readonly algorithm: (bytes: Uint8Array) => unknown
+  readonly inputs: readonly Input[]
+  readonly fn: (...values: unknown[]) => unknown
 }
 interface SpanNode {
   readonly kind: "span"
@@ -176,8 +166,7 @@ type Node =
   | PositionNode
   | WhereNode
   | StructNode
-  | LinearNode
-  | ChecksumNode
+  | CalcNode
   | SpanNode
   | SpaceNode
 
@@ -253,7 +242,7 @@ function optionalNumber(value: unknown, name: string, min: 0 | 1): number | unde
   if (value === undefined) return undefined
   if (typeof value === "object" && value !== null) {
     throw new TypeError(
-      `${name} must be a number here; a size from a field or d.linear is for a scope's members, such as d.bytes(...)`,
+      `${name} must be a number here; a size from a field or a calc is for a scope's members, such as d.bytes(...)`,
     )
   }
   return checkInteger(value, name, min)
@@ -503,30 +492,18 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
         if (nodeOf(span)?.kind !== "span") {
           throw new TypeError("A checksum takes the bytes it covers: d.span(from, to)")
         }
-        const expected = newNode({
-          kind: "checksum",
-          root,
-          span: span as object,
-          algorithm: algorithm as (bytes: Uint8Array) => unknown,
-        })
+        const fn = algorithm as (...values: unknown[]) => unknown
+        const expected = newNode({ kind: "calc", root, inputs: [span], fn })
         return field("expect", type, { expected })
       },
-      linear(modulus: unknown, coefficients: unknown, values: unknown) {
-        if (modulus !== undefined) checkInteger(modulus, "The modulus of d.linear", 1)
-        if (!Array.isArray(coefficients) || !Array.isArray(values)) {
-          throw new TypeError("d.linear takes an array of coefficients and an array of values")
-        }
-        if (coefficients.length !== values.length) {
-          throw new TypeError(
-            `d.linear takes a coefficient for each value: ${coefficients.length} coefficients, ${values.length} values`,
-          )
-        }
+      calc(inputs: unknown, fn: unknown) {
+        if (!Array.isArray(inputs)) throw new TypeError("A calc's inputs must be an array")
+        if (typeof fn !== "function") throw new TypeError("A calc's function must be a function")
         return newNode({
-          kind: "linear",
+          kind: "calc",
           root,
-          modulus: modulus as number | undefined,
-          coefficients: [...(coefficients as unknown[])],
-          values: [...(values as unknown[])],
+          inputs: [...(inputs as unknown[])],
+          fn: fn as (...values: unknown[]) => unknown,
         })
       },
       span: (from: unknown, to: unknown) => newNode({ kind: "span", root, from, to }),
@@ -604,28 +581,33 @@ interface LayoutUse {
   readonly reads: Entry[]
 }
 
-interface ViewUse {
-  readonly kind: "position" | "constraint"
-  readonly what: string
-  readonly sp: StructPlan
-}
+type ViewUse =
+  | { readonly kind: "position"; readonly what: string; readonly sp: StructPlan }
+  | {
+      readonly kind: "constraint"
+      readonly what: string
+      readonly sp: StructPlan
+      /** The spans it reads, as they are found */
+      readonly spans: ((view: View) => readonly [number, number])[]
+    }
 
 function notAValue(use: Use): TypeError {
   return new TypeError(
     `${use.what} must be ${
       use.kind === "layout"
-        ? "a number, a static field, a position, d.space, or d.linear of them"
+        ? "a number, a static field, a position, d.space, or a calc"
         : use.kind === "position"
-          ? "a position: a number, a read-only field, d.offset(member) or d.end(member), d.space, or d.linear of them"
-          : "a value, a field, a position, d.space, or d.linear of them"
+          ? "a position: a number, a read-only field, d.offset(member) or d.end(member), d.space, or a calc"
+          : "a value, a field, a position, d.space, a calc, or a span"
     }`,
   )
 }
 
 /**
- * A value, checked for its use: a constant, a field, a position, `d.space`, or `d.linear` of them.
- * Views work it out (`evaluator`, `live`); a definition folds it where it is fixed (`constOf`) and
- * describes it (`valueInfo`); and `alloc` solves it for a field it was not given (`solveFor`).
+ * A value, checked for its use: a constant, a field, a position, `d.space`, a calc, or for a
+ * constraint, a span. Views work it out (`evaluator`, `live`); a definition folds it where it is
+ * fixed (`constOf`) and describes it (`valueInfo`); and `alloc` works out a field it was not given
+ * where the value is that field (`solveFor`).
  */
 type Expr =
   | { readonly kind: "number"; readonly value: unknown }
@@ -639,12 +621,11 @@ type Expr =
   | { readonly kind: "where"; readonly entry: Entry; readonly side: "offset" | "end" }
   | { readonly kind: "space"; readonly sp: StructPlan }
   | {
-      readonly kind: "linear"
-      readonly modulus: number | undefined
-      readonly coefficients: readonly Expr[]
-      readonly values: readonly Expr[]
-      readonly what: string
+      readonly kind: "calc"
+      readonly inputs: readonly Expr[]
+      readonly fn: (...values: unknown[]) => unknown
     }
+  | { readonly kind: "span"; readonly range: (view: View) => readonly [number, number] }
 
 /** What a struct in a definition is: its members, where they go, and its class */
 interface StructPlan {
@@ -1098,24 +1079,20 @@ class Definition {
 
   /**
    * Check what a value reads. Every value is checked here, whatever its use: a number, a field, a
-   * position (`d.offset`, `d.end`), `d.space`, or d.linear of them (`d.linear`). The use says which
-   * of those it may read, and when it is worked out:
+   * position (`d.offset`, `d.end`), `d.space`, a calc of values, or for a constraint, a span. The
+   * use says which of those it may read, and when it is worked out:
    *
    * - `layout`: a size or a position, while a view's layout is resolved, from read-only fields and
    *   the positions of members placed before it
-   * - `position`: a span's end, from a view: what the layout gives, so no writable field
-   * - `constraint`: from a view: its fields, the read-only fields around it, and positions
+   * - `position`: a span's end, from a view: what the layout gives, so no writable field or span
+   * - `constraint`: from a view: its fields, the read-only fields around it, positions, and spans
    *
-   * @param inLinear Whether the value is part of `d.linear`, which takes numbers and bigints
+   * @param inCalc Whether the value is a calc's input, which may be any value
    */
-  value(input: Input, use: Use, inLinear = false): Expr {
+  value(input: Input, use: Use, inCalc = false): Expr {
     const { what, sp } = use
     if (typeof input !== "object" || input === null) {
-      if (inLinear) {
-        if (typeof input !== "bigint" && !(typeof input === "number" && Number.isFinite(input))) {
-          throw new TypeError(`${what} must be a number, not ${String(input)}`)
-        }
-      } else if (use.kind !== "constraint") checkInteger(input, what, 0)
+      if (!inCalc && use.kind !== "constraint") checkInteger(input, what, 0)
       return { kind: "number", value: input }
     }
     const node = nodeOf(input)
@@ -1126,16 +1103,11 @@ class Definition {
     switch (node.kind) {
       case "scalar":
         return this.fieldValue(input as object, node, use)
-      case "linear": {
-        const part = (x: Input, i: number, which: string) =>
-          this.value(x, { ...use, what: `${what} (${which} ${i} of d.linear)` }, true)
-        return {
-          kind: "linear",
-          modulus: node.modulus,
-          coefficients: node.coefficients.map((x, i) => part(x, i, "coefficient")),
-          values: node.values.map((x, i) => part(x, i, "value")),
-          what,
-        }
+      case "calc": {
+        const inputs = node.inputs.map((x, i) =>
+          this.value(x, { ...use, what: `${what} (input ${i} of a calc)` }, true),
+        )
+        return { kind: "calc", inputs, fn: node.fn }
       }
       case "where": {
         const e = this.positionEntry(node, sp, what)
@@ -1149,8 +1121,16 @@ class Definition {
       }
       case "space":
         return { kind: "space", sp: this.spaceOf(node, use) }
-      case "span":
-        throw new TypeError(`${what} reads a span: a span is the bytes a checksum covers`)
+      case "span": {
+        if (use.kind !== "constraint") {
+          throw new TypeError(
+            `${what} reads a span: ${use.kind === "layout" ? "sizes and offsets cannot read bytes" : "a span's ends are positions"}`,
+          )
+        }
+        const range = this.spanRange(node, sp, what)
+        use.spans.push(range)
+        return { kind: "span", range }
+      }
       default:
         throw notAValue(use)
     }
@@ -1324,22 +1304,11 @@ class Definition {
         sp.constraints.push(e)
       } else if (node.role === "expect") {
         const what = `The value of ${e.path}`
-        const checksum = nodeOf(node.expected)
-        if (checksum?.kind === "checksum") {
-          const range = this.spanRange(nodes.get(checksum.span) as SpanNode, sp, what)
-          const { algorithm } = checksum
-          e.expected = (view) => {
-            const [start, end] = range(view)
-            return algorithm(
-              new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start),
-            )
-          }
-          e.spans = [range]
-          e.hasSpan = true
-        } else {
-          const value = this.value(node.expected, { kind: "constraint", what, sp })
-          e.expected = live(value, typeof zeroOf(e.scalar!) === "bigint")
-        }
+        const spans: ((view: View) => readonly [number, number])[] = []
+        const value = this.value(node.expected, { kind: "constraint", what, sp, spans })
+        e.expected = live(value)
+        e.spans = spans
+        e.hasSpan = spans.length > 0
         sp.constraints.push(e)
       }
     }
@@ -1353,10 +1322,7 @@ class Definition {
   ): (view: View) => readonly [number, number] {
     // Each end is a position the layout gives: a value, not a member
     const end = (value: unknown, side: string) =>
-      live(
-        this.value(value, { kind: "position", what: `The ${side} of the span of ${what}`, sp }),
-        false,
-      )
+      live(this.value(value, { kind: "position", what: `The ${side} of the span of ${what}`, sp }))
     const from = end(node.from, "start")
     const to = end(node.to, "end")
     return (view) => {
@@ -1789,28 +1755,18 @@ function evaluator(x: Expr): Evaluator {
       const of = x.sp
       return (ctx) => ctx.spaces.get(of)
     }
-    case "linear": {
-      const { modulus, what } = x
-      const coefficients = x.coefficients.map(evaluator)
-      const values = x.values.map(evaluator)
-      return (ctx, frame) =>
-        linear(
-          modulus,
-          coefficients.map((c) => c(ctx, frame)),
-          values.map((v) => v(ctx, frame)),
-          false,
-          what,
-        )
+    case "calc": {
+      const inputs = x.inputs.map(evaluator)
+      const { fn } = x
+      return (ctx, frame) => fn(...inputs.map((input) => input(ctx, frame)))
     }
+    case "span":
+      throw new TypeError("A layout value reads no span")
   }
 }
 
-/**
- * What works out a value from a view of its struct, for a constraint or a span's end
- *
- * @param big Whether `d.linear` works in bigints, for a field of a bigint type
- */
-function live(x: Expr, big: boolean): Live {
+/** What works out a value from a view of its struct, for a constraint or a span's end */
+function live(x: Expr): Live {
   switch (x.kind) {
     case "number": {
       const { value } = x
@@ -1829,81 +1785,29 @@ function live(x: Expr, big: boolean): Live {
       return x.side === "offset" ? liveStart(x.entry) : liveEnd(x.entry)
     case "space":
       return (view) => view[STATE]!.space
-    case "linear": {
-      const { modulus, what } = x
-      const coefficients = x.coefficients.map((c) => live(c, big))
-      const values = x.values.map((v) => live(v, big))
-      return (view) =>
-        linear(
-          modulus,
-          coefficients.map((c) => c(view)),
-          values.map((v) => v(view)),
-          big,
-          what,
-        )
+    case "calc": {
+      const inputs = x.inputs.map(live)
+      const { fn } = x
+      return (view) => fn(...inputs.map((input) => input(view)))
+    }
+    case "span": {
+      const { range } = x
+      return (view) => {
+        const [start, end] = range(view)
+        return new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start)
+      }
     }
   }
 }
 
-/** `d.linear`: the sum of each coefficient times its value, and its remainder by the modulus */
-function linear(
-  modulus: number | undefined,
-  coefficients: readonly unknown[],
-  values: readonly unknown[],
-  big: boolean,
-  what: string,
-): number | bigint {
-  if (big) {
-    let sum = 0n
-    for (let i = 0; i < values.length; i++) {
-      sum += bigOperand(coefficients[i], what) * bigOperand(values[i], what)
-    }
-    if (modulus === undefined) return sum
-    const m = BigInt(modulus)
-    return ((sum % m) + m) % m
-  }
-  let sum = 0
-  for (let i = 0; i < values.length; i++) {
-    sum += operand(coefficients[i], what) * operand(values[i], what)
-  }
-  return modulus === undefined ? sum : ((sum % modulus) + modulus) % modulus
-}
-
-function operand(value: unknown, what: string): number {
-  if (typeof value === "number") return value
-  if (
-    typeof value === "bigint" &&
-    value <= Number.MAX_SAFE_INTEGER &&
-    value >= -Number.MAX_SAFE_INTEGER
-  ) {
-    return Number(value)
-  }
-  throw new RangeError(`${what} reads ${String(value)}, which is not a number it can work with`)
-}
-
-function bigOperand(value: unknown, what: string): bigint {
-  if (typeof value === "bigint") return value
-  if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value)
-  throw new RangeError(`${what} reads ${String(value)}, which is not an integer`)
-}
-
-/** A layout value's value in every view, if it is the same: it reads no field and no space */
+/**
+ * A layout value's value in every view, if it is the same: a number, or a position that is fixed. A
+ * calc's function is opaque, so it is worked out in each view.
+ */
 function constOf(x: Expr | undefined): number | undefined {
-  if (x === undefined) return undefined
-  switch (x.kind) {
-    case "number":
-      return x.value as number
-    case "where":
-      return x.side === "offset" ? x.entry.constOffset : x.entry.constEnd
-    case "linear": {
-      const coefficients = x.coefficients.map(constOf)
-      const values = x.values.map(constOf)
-      if (coefficients.includes(undefined) || values.includes(undefined)) return undefined
-      return linear(x.modulus, coefficients, values, false, x.what) as number
-    }
-    default:
-      return undefined
-  }
+  if (x?.kind === "number") return x.value as number
+  if (x?.kind === "where") return x.side === "offset" ? x.entry.constOffset : x.entry.constEnd
+  return undefined
 }
 
 /** Where a size or an offset comes from, for layout information */
@@ -1914,129 +1818,87 @@ function valueInfo(x: Expr): SizeInfo {
     case "field":
       return x.entry.path
     case "where":
-      return Object.freeze({ kind: x.side, of: x.entry.path })
+      return positionInfo(x.entry, x.side)
     case "space":
       return Object.freeze({ kind: "space", of: x.sp.path.slice(0, -1) })
-    case "linear":
-      return Object.freeze({
-        kind: "linear",
-        modulus: x.modulus,
-        coefficients: Object.freeze(x.coefficients.map(valueInfo)),
-        values: Object.freeze(x.values.map(valueInfo)),
-      })
+    default: {
+      const reads: (string | PositionInfo)[] = []
+      const flags = { space: false }
+      collectReads(x, reads, flags)
+      const info: CalcInfo = { kind: "calc", reads: Object.freeze(reads), readsSpace: flags.space }
+      return Object.freeze(info)
+    }
+  }
+}
+
+function positionInfo(e: Entry, side: "offset" | "end"): PositionInfo {
+  return Object.freeze({ kind: side, of: e.path })
+}
+
+/** The fields and positions a calc reads in the end, through other calcs too */
+function collectReads(x: Expr, reads: (string | PositionInfo)[], flags: { space: boolean }): void {
+  switch (x.kind) {
+    case "field":
+      if (!reads.includes(x.entry.path)) reads.push(x.entry.path)
+      break
+    case "where": {
+      const seen = reads.some(
+        (r) => typeof r === "object" && r.kind === x.side && r.of === x.entry.path,
+      )
+      if (!seen) reads.push(positionInfo(x.entry, x.side))
+      break
+    }
+    case "space":
+      flags.space = true
+      break
+    case "calc":
+      for (const input of x.inputs) collectReads(input, reads, flags)
+      break
+    default:
+      break
   }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Solving a layout value, for alloc
+// Working out a static field, for alloc
 
 /**
- * For `alloc`: make a layout value `natural`, what the values given make it (the size of a member's
- * value, the number of an array's items, the space its members take), by solving it for the field
- * it reads that was not given. Without a natural value, every field it reads is needed.
+ * For `alloc`: where a layout value is a static field that was not given, give that field
+ * `natural`, what the values given make the value (the size of a member's value, the number of an
+ * array's items, the space the struct's members take, where a member would go next, the items'
+ * size). A field read through a calc, or with no natural value, is needed.
  */
-function solveFor(
-  x: Expr,
-  ctx: Ctx,
-  frame: Frame,
-  natural: number | undefined,
-  what: string,
-): void {
+function solveFor(x: Expr, ctx: Ctx, natural: number | undefined, what: string): void {
+  if (x.kind === "field" && ctx.values.get(x.handle) === undefined && natural !== undefined) {
+    ctx.values.set(x.handle, fieldSolution(x.entry, natural, what))
+    return
+  }
   const unknown: Entry[] = []
   unknownsIn(x, ctx, unknown)
   if (unknown.length === 0) return
   const names = unknown.map((e) => e.path).join(", ")
-  if (natural === undefined || unknown.length > 1) {
-    throw new TypeError(
-      unknown.length > 1 && natural !== undefined
-        ? `alloc needs values for all but one of ${names}: ${what} reads them`
-        : `alloc needs a value for ${names}: ${what} reads ${unknown.length > 1 ? "them" : "it"}`,
-    )
-  }
-  solve(x, natural, 0, ctx, frame, what)
+  throw new TypeError(
+    `alloc needs a value for ${names}: ${what} reads ${unknown.length > 1 ? "them" : "it"}${x.kind === "calc" ? " through a calc" : ""}`,
+  )
 }
 
 /** The fields a value reads that `alloc` has no value for yet */
 function unknownsIn(x: Expr, ctx: Ctx, found: Entry[]): void {
   if (x.kind === "field") {
     if (ctx.values.get(x.handle) === undefined && !found.includes(x.entry)) found.push(x.entry)
-  } else if (x.kind === "linear") {
-    for (const c of x.coefficients) unknownsIn(c, ctx, found)
-    for (const v of x.values) unknownsIn(v, ctx, found)
+  } else if (x.kind === "calc") {
+    for (const input of x.inputs) unknownsIn(input, ctx, found)
   }
 }
 
-/**
- * Give the one field `x` reads that has no value yet the value that makes `x` equal `target`, or
- * with a modulus `m`, equal it modulo `m`
- */
-function solve(x: Expr, target: number, m: number, ctx: Ctx, frame: Frame, what: string): void {
-  if (x.kind === "field") {
-    ctx.values.set(x.handle, fieldSolution(x.entry, target, m, what))
-    return
-  }
-  if (x.kind !== "linear") throw new TypeError(`alloc cannot solve ${what}`)
-  const reads = (y: Expr) => {
-    const found: Entry[] = []
-    unknownsIn(y, ctx, found)
-    return found.length > 0
-  }
-  if (x.coefficients.some(reads)) {
-    throw new TypeError(`alloc needs a value for what a coefficient of ${what} reads`)
-  }
-  if (x.modulus !== undefined) {
-    // Its value is a remainder, from 0 up to the modulus
-    if (m === 0 || x.modulus <= m) {
-      if (!(Number.isInteger(target) && target >= 0 && target < x.modulus)) noSolution(what, target)
-    } else {
-      throw new TypeError(
-        `alloc cannot solve ${what}: it is a remainder by ${x.modulus}, known only modulo ${m}`,
-      )
-    }
-    m = x.modulus
-  }
-  const at = x.values.findIndex(reads)
-  if (x.values.findIndex((v, i) => i > at && reads(v)) >= 0) {
-    throw new TypeError(
-      `alloc cannot solve ${what}: it reads the field it solves for more than once`,
-    )
-  }
-  const known = (y: Expr) => evaluator(y)(ctx, frame)
-  let rest = target
-  for (let i = 0; i < x.values.length; i++) {
-    if (i !== at)
-      rest -= operand(known(x.coefficients[i]!), what) * operand(known(x.values[i]!), what)
-  }
-  const c = operand(known(x.coefficients[at]!), what)
-  if (m === 0) {
-    if (c === 0) throw new TypeError(`alloc cannot solve ${what}: its value has coefficient 0`)
-    const v = rest / c
-    if (!Number.isInteger(v)) noSolution(what, target)
-    solve(x.values[at]!, v, 0, ctx, frame, what)
-    return
-  }
-  // c·v ≡ rest (mod m)
-  if (!Number.isInteger(c) || !Number.isInteger(rest)) noSolution(what, target)
-  const r = mod(rest, m)
-  const g = gcd(mod(c, m), m)
-  if (r % g !== 0) noSolution(what, target)
-  const n = m / g
-  solve(x.values[at]!, mod((r / g) * inverse(mod(c / g, n), n), n), n, ctx, frame, what)
-}
-
-/** The value of a field that `alloc` solves for, which must be `target`, or modulo `m` */
-function fieldSolution(e: Entry, target: number, m: number, what: string): unknown {
+/** A static field's value that `alloc` works out: `n`, which the field must hold */
+function fieldSolution(e: Entry, n: number, what: string): unknown {
   const type = e.scalar!
-  const candidates = m === 0 ? [target] : [target, target - m]
-  if (m !== 0 && 2 ** (8 * type.BYTE_LENGTH) > m) {
-    throw new TypeError(`alloc needs a value for ${e.path}: ${what} gives it only modulo ${m}`)
+  const value = typeof zeroOf(type) === "bigint" ? BigInt(n) : n
+  if (!fits(type, value)) {
+    throw new RangeError(`alloc works out ${e.path} as ${n} for ${what}, which it cannot hold`)
   }
-  for (const n of candidates) {
-    if (!Number.isSafeInteger(n)) continue
-    const value = typeof zeroOf(type) === "bigint" ? BigInt(n) : n
-    if (fits(type, value)) return value
-  }
-  throw new RangeError(`alloc works out ${e.path} as ${target} for ${what}, which it cannot hold`)
+  return value
 }
 
 /** Whether a scalar type holds a value as it is */
@@ -2044,30 +1906,6 @@ function fits(type: ScalarType<unknown>, value: unknown): boolean {
   const dv = new DataView(new ArrayBuffer(type.BYTE_LENGTH))
   type.encode(dv, 0, value)
   return Object.is(type.decode(dv, 0), value)
-}
-
-function noSolution(what: string, target: number): never {
-  throw new RangeError(`alloc finds no values that make ${what} ${target}`)
-}
-
-function mod(a: number, m: number): number {
-  return ((a % m) + m) % m
-}
-
-function gcd(a: number, b: number): number {
-  while (b !== 0) [a, b] = [b, a % b]
-  return a
-}
-
-/** The inverse of `a` modulo `m`, for `a` and `m` with no common factor */
-function inverse(a: number, m: number): number {
-  let [r0, r1, s0, s1] = [m, a, 0, 1]
-  while (r1 !== 0) {
-    const q = Math.floor(r0 / r1)
-    ;[r0, r1] = [r1, r0 - q * r1]
-    ;[s0, s1] = [s1, s0 - q * s1]
-  }
-  return mod(s0, m)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2166,7 +2004,7 @@ function resolve(
     let offset = e.constOffset
     if (offset === undefined) {
       if (ctx.dv === undefined && e.offsetExpr !== undefined) {
-        solveFor(e.offsetExpr, ctx, frame, naturalOffset(e, frame, ctx, values), e.path)
+        solveFor(e.offsetExpr, ctx, naturalOffset(e, frame, ctx, values), e.path)
       }
       const at = e.offset!(ctx, frame) as number
       offset = e.placement === "end" ? startFromEnd(e, frame, ctx, values, at) : at
@@ -2223,7 +2061,7 @@ function structSize(
       unknownsIn(x, ctx, unknown)
       if (unknown.length > 0) return -1
     }
-    solveFor(x, ctx, frame, extent, what)
+    solveFor(x, ctx, extent, what)
   }
   const size = sizeValue(sp.byteLength!(ctx, frame), what)
   if (size > space) throwTooShort("The struct", size, space)
@@ -2330,7 +2168,7 @@ function layoutValue(
   natural: number | undefined,
   what: string,
 ): number {
-  if (ctx.dv === undefined) solveFor(x, ctx, frame, natural, what)
+  if (ctx.dv === undefined) solveFor(x, ctx, natural, what)
   return sizeValue(run(ctx, frame), what)
 }
 

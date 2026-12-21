@@ -76,14 +76,18 @@ export interface MemberInfo {
 }
 
 /**
- * `d.linear(modulus, coefficients, values)`: the sum of each coefficient times its value, and with
- * a modulus, its remainder
+ * A calc, `d.calc(inputs, fn)`, by what it reads: its function is opaque. `reads` lists the fields
+ * it reads, in the end, through other calcs too.
  */
-export interface LinearInfo {
-  readonly kind: "linear"
-  readonly modulus: number | undefined
-  readonly coefficients: readonly SizeInfo[]
-  readonly values: readonly SizeInfo[]
+export interface CalcInfo {
+  readonly kind: "calc"
+  /**
+   * The fields it reads, by their paths from the start of the outermost struct, and the positions
+   * of members it reads
+   */
+  readonly reads: readonly (string | PositionInfo)[]
+  /** Whether it reads the size of the space a struct is given, `d.space` */
+  readonly readsSpace: boolean
 }
 
 /** The size of the space a struct is given, `d.space` */
@@ -102,10 +106,9 @@ export interface PositionInfo {
 
 /**
  * Where a size or an offset comes from: a number; a field, by its path from the start of the
- * outermost struct (such as `"format.block_align"`); where a member is; `d.space`; or `d.linear` of
- * them
+ * outermost struct (such as `"format.block_align"`); where a member is; `d.space`; or a calc
  */
-export type SizeInfo = number | string | PositionInfo | SpaceInfo | LinearInfo
+export type SizeInfo = number | string | PositionInfo | SpaceInfo | CalcInfo
 
 /** Bytes, read as a `Uint8Array` over them */
 export interface BytesInfo extends TypeInfoBase {
@@ -167,7 +170,7 @@ declare const memberTypes: unique symbol
 
 /**
  * What a member is to its struct: `"plain"`; `"static"`, a field read once, when a view is made,
- * which sizes and positions can read (`d.static`), and which `alloc` can solve for; or `"fixed"`, a
+ * which sizes and positions can read (`d.static`), and which `alloc` can work out; or `"fixed"`, a
  * field whose value follows from the format or from other fields (`d.const`, `d.expect`,
  * `d.checksum`), which `alloc` takes no value for
  */
@@ -201,46 +204,50 @@ export interface Member<
   readonly [memberTypes]?: MemberTypes<Value, Access, Role, Alloc>
 }
 
-/** Only for TypeScript: what a value is */
+/** Only for TypeScript: what a calc that reads a value gets */
 declare const inputTypes: unique symbol
 
 /**
- * A value made by the scope: a field, a position, `d.space`, or `d.linear`. `Layout` says whether a
- * size or a position can read it: only read-only fields, positions, `d.space`, and `d.linear` of
- * them can.
+ * Something a calc can read: a field, another calc, a span, or `d.space`. `Layout` says whether a
+ * size or a position can read it: only read-only fields, and calcs of them, can.
  */
 export interface Input<T, Layout extends boolean> {
   /** Only for TypeScript; never there */
   readonly [inputTypes]: { readonly value: T; readonly layout: Layout }
 }
 
+/** A calc, `d.calc(inputs, fn)`: a value worked out from others when it is needed */
+export type Calc<T, Layout extends boolean = boolean> = Input<T, Layout>
+
 /**
- * What a size or an offset can be: a number, a field that sizes can read (`d.static(d.u8)`), a
- * position, `d.space`, or `d.linear` of them
+ * What a size or an offset can be: a number, a field that sizes can read (`d.static(d.u8)`), or a
+ * calc of such fields
  */
 export type Value = number | Input<number, true>
 
-/** What `d.linear` reads: a number, or a value that is a number or a bigint */
-export type Operand = number | Input<number | bigint, boolean>
+/** What a calc can read: a number, a field, another calc, a span, or `d.space` */
+export type CalcInput = number | Input<unknown, boolean>
 
-/** Whether a size or a position can read `d.linear` of these operands */
+/** The values a calc's function gets for its inputs */
+export type InputValues<I extends readonly unknown[]> = {
+  -readonly [K in keyof I]: I[K] extends number
+    ? number
+    : I[K] extends Input<infer T, any>
+      ? T
+      : never
+}
+
+/** Whether a size or a position can read a calc of these inputs */
 export type LayoutReadable<I extends readonly unknown[]> = I[number] extends
   | number
   | Input<unknown, true>
   ? true
   : false
 
-/** The value of `d.linear` of these operands: a bigint if one of them is */
-export type LinearValue<I extends readonly unknown[]> = [
-  Extract<I[number], Input<bigint, boolean>>,
-] extends [never]
-  ? number
-  : bigint
-
 /** Only for TypeScript: tells a span from other inputs */
 declare const spanBrand: unique symbol
 
-/** Bytes of a struct, `d.span(d.offset(from), d.end(to))`, for a checksum to read */
+/** Bytes of a struct, `d.span(d.offset(from), d.end(to))`, for a checksum or a calc to read */
 export interface Span extends Input<Uint8Array, false> {
   /** Only for TypeScript; never there */
   readonly [spanBrand]: true
@@ -430,8 +437,8 @@ type OtherValues<M> = {
 }
 
 /**
- * The static fields, each optional: `alloc` solves for one that a size or a position reads from the
- * values given, and says which it needs when it cannot
+ * The static fields, each optional: `alloc` works out one that a size, a position, or the struct's
+ * size reads directly from the values given, and says which it needs when it cannot
  */
 type StaticValues<M> = { readonly [K in KeysWithRole<M, "static">]?: ValueOf<M[K]> }
 
@@ -489,9 +496,8 @@ export type BytesMember = Member<Uint8Array, "readonly", "plain", Uint8Array>
 
 /**
  * A struct's scope, the argument of the callback of `le.struct((d) => members)`. It makes members
- * whose identity the rest of the definition can use: fields that sizes and positions read,
- * `d.linear`, constraints, and spans. A struct made with `d.struct` reads the fields of the scope
- * around it.
+ * whose identity the rest of the definition can use: fields that sizes and positions read, calcs,
+ * constraints, and spans. A struct made with `d.struct` reads the fields of the scope around it.
  *
  * @example
  *   const le = binary({ endian: "little" })
@@ -523,7 +529,8 @@ export interface Scope {
 
   /**
    * A static field: read once, when a view is made, and read-only. Sizes and positions read static
-   * fields; `alloc` needs their values, unless it gets them from a member they give the size of.
+   * fields; `alloc` needs their values, unless it works one out: where a size, a position, a
+   * stride, or the struct's size is the field itself, from the values given.
    */
   static<T>(type: ScalarArg<T>): StaticField<T>
   /**
@@ -535,13 +542,11 @@ export interface Scope {
    * A field whose value follows from others: read-only, compared by `check` and written by `update`
    * once the rest is filled in
    *
-   * @param value A number, a field, a position, or `d.linear` of them, which may read any field of
-   *   the struct
+   * @param value A number, a field, or a calc, which may read any field of the struct
    */
   expect<T>(type: ScalarArg<T>, value: NoInfer<T> | Input<NoInfer<T>, boolean>): FixedField<T>
   /**
-   * A checksum: a field whose value is `algorithm` of the bytes of `span`, compared by `check` and
-   * written by `update` once the rest is filled in
+   * A checksum: `d.expect(type, d.calc([span], algorithm))`
    *
    * @param span The bytes it covers, `d.span(d.offset(from), d.end(to))`
    */
@@ -551,37 +556,28 @@ export interface Scope {
     span: Span,
   ): FixedField<T>
   /**
-   * A linear combination: the sum of each coefficient times its value, and with a modulus, its
-   * remainder from 0 up to the modulus. A coefficient must be known when it is worked out (a
-   * number, or a field read before); a value may be anything a size reads, `d.linear` included. A
-   * size or a position can read it if it reads only read-only fields. `alloc` solves it for a field
-   * it was not given among its values: a length field from the bytes it measures, or a field read
-   * modulo a number from a remainder, if the field holds no more values than the modulus.
-   *
-   * @example
-   *   d.bytes({ length: d.linear(undefined, [4, -20], [header_words, 1]) }) // 4·header_words − 20
-   *   d.bytes({ length: d.linear(4, [-1], [d.end(body)]) }) // padding to a multiple of 4
+   * A value worked out by `fn` from the values of `inputs`: numbers, fields, other calcs, spans,
+   * and `d.space`. A size or a position can read it if it reads only read-only fields.
    */
-  linear<const C extends readonly Operand[], const V extends readonly Operand[]>(
-    modulus: number | undefined,
-    coefficients: C,
-    values: V,
-  ): Input<LinearValue<[...C, ...V]>, LayoutReadable<[...C, ...V]>>
+  calc<const I extends readonly CalcInput[], R>(
+    inputs: I,
+    fn: (...values: InputValues<I>) => R,
+  ): Calc<R, LayoutReadable<I>>
   /**
    * Bytes of the struct, from `from` to `to`: positions from the struct's start that the layout
-   * gives (a number, a read-only field, `d.offset(member)` or `d.end(member)`, `d.space`, or
-   * `d.linear` of them), worked out when the span is read
+   * gives (a number, a read-only field, `d.offset(member)` or `d.end(member)`, `d.space`, or a calc
+   * of them), worked out when the span is read
    */
   span(from: Value, to: Value): Span
   /**
-   * Where a member of this struct starts, from the struct's start: for sizes and offsets of members
-   * placed after it, and for constraints
+   * Where a member of this struct starts, from the struct's start: for sizes, offsets, and calcs of
+   * members placed after it, and for constraints
    */
-  offset(member: AnyMember): Input<number, true>
+  offset(member: AnyMember): Calc<number, true>
   /** Where a member of this struct ends, from the struct's start (see `offset`) */
-  end(member: AnyMember): Input<number, true>
-  /** The size of the space the struct is given. A struct that reads it is that long. */
-  readonly space: Input<number, true>
+  end(member: AnyMember): Calc<number, true>
+  /** The size of the space the struct is given, for calcs. A struct that reads it is that long. */
+  readonly space: Calc<number, true>
   /**
    * Set the struct's size: its members must fit, bytes past them are not read, a member that takes
    * the rest takes the rest of the struct, and an optional member is there if the size covers it

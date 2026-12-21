@@ -74,7 +74,7 @@ export interface Binary {
    * A struct class: each member starts right after the one before it, unless it says where it goes
    * (`d.abs`, `d.rel`). Members are types of any namespace, struct classes, and the members a
    * namespace or a scope makes. Given a callback, the struct has a scope, `d`, which makes members
-   * the rest of the definition can read: static fields that sizes and positions read, `d.linear`,
+   * the rest of the definition can read: static fields that sizes and positions read, calcs,
    * constraints, and spans (see `Scope`).
    *
    * `new Type(buffer)` makes a view over a buffer or a region of one, which the struct must fill;

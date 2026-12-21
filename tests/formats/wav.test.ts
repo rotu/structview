@@ -48,7 +48,10 @@ class Wave extends le.struct((d) => {
 
   return {
     riff: d.const(d.u32, 0x46464952), // "RIFF"
-    riff_size: d.expect(d.u32, d.linear(undefined, [1, 36], [data_size, 1])), // the size of the rest of the file
+    riff_size: d.expect(
+      d.u32,
+      d.calc([data_size], (n) => n + 36),
+    ), // the size of the rest of the file
     wave: d.const(d.u32, 0x45564157), // "WAVE"
     format,
     data_id: d.const(d.u32, 0x61746164), // "data"
