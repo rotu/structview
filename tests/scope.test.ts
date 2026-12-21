@@ -420,7 +420,12 @@ describe("constraints", () => {
     const start = d.const(d.u8, 0x7e)
     const length = d.static(d.u8)
     const body = d.bytes({ length })
-    return { start, length, body, sum: d.checksum(d.u8, sum8, d.span(start, body)) }
+    return {
+      start,
+      length,
+      body,
+      sum: d.checksum(d.u8, sum8, d.span(d.offset(start), d.end(body))),
+    }
   })
 
   test("alloc writes the layout and the constants; update writes the derived fields", () => {
@@ -450,10 +455,14 @@ describe("constraints", () => {
     const Frame = le.struct((d) => {
       const header = d.struct((h) => {
         const kind = h.u8()
-        return { kind, header_sum: h.checksum(h.u8, sum8, h.span(kind, kind)) }
+        return { kind, header_sum: h.checksum(h.u8, sum8, h.span(h.offset(kind), h.end(kind))) }
       })
       const body = d.bytes({ length: 2 })
-      return { header, body, frame_sum: d.checksum(d.u8, sum8, d.span(header, body)) }
+      return {
+        header,
+        body,
+        frame_sum: d.checksum(d.u8, sum8, d.span(d.offset(header), d.end(body))),
+      }
     })
     const f = update(Frame.alloc({ header: { kind: 3 }, body: new Uint8Array([1, 2]) }))
     expect(f.header.header_sum).toBe(3)
@@ -467,14 +476,14 @@ describe("constraints", () => {
     const S = le.struct((d) => {
       const a = d.u8()
       const b = d.u8()
-      return { a, b, sum: d.checksum(d.u8, (x) => x[0]! + x[1]!, d.span(a, b)) }
+      return { a, b, sum: d.checksum(d.u8, (x) => x[0]! + x[1]!, d.span(d.offset(a), d.end(b))) }
     })
     const s = S.alloc({ a: 1, b: 2 })
     s.a = 3
     expect(update(s, "sum")).toBe(5)
   })
 
-  test("a span's ends are positions: values the layout gives, with members as shorthand", () => {
+  test("a span's ends are positions: values the layout gives", () => {
     const S = le.struct((d) => {
       const n = d.static(d.u8)
       const a = d.u8()
@@ -484,24 +493,31 @@ describe("constraints", () => {
         n,
         a,
         b,
-        by_members: d.checksum(d.u8, length, d.span(a, b)), // from where a starts to where b ends
         by_positions: d.checksum(d.u8, length, d.span(d.offset(a), d.end(b))),
         by_offsets: d.checksum(d.u8, length, d.span(1, 4)),
+        by_a_field: d.checksum(d.u8, length, d.span(n, d.end(b))), // from n's value, 3
         by_calcs: d.checksum(
           d.u8,
           length,
           d.span(
-            d.calc([n], (x) => x),
-            d.calc([d.space], (s) => s - 5), // 10 bytes in all
+            d.calc([n], (x) => x - 1),
+            d.calc([d.space], (s) => s - 4), // 9 bytes in all
           ),
         ),
-        mixed: d.checksum(d.u8, length, d.span(2, b)),
       }
     })
     const s = update(S.alloc({ n: 3 }))
-    expect([s.by_members, s.by_positions, s.by_offsets, s.by_calcs, s.mixed]).toEqual([
-      4, 4, 3, 2, 3,
-    ])
+    expect([s.by_positions, s.by_offsets, s.by_a_field, s.by_calcs]).toEqual([4, 3, 2, 3])
+  })
+
+  test("a span's ends are values, not members: d.offset and d.end say where a member is", () => {
+    expect(() =>
+      le.struct((d) => {
+        const body = d.bytes({ length: 2 })
+        // @ts-expect-error a member is not a position
+        return { body, sum: d.checksum(d.u8, sum8, d.span(0, body)) }
+      }),
+    ).toThrow(TypeError)
   })
 
   test("a span's ends read no writable field, and the span lies in the struct", () => {
@@ -539,11 +555,11 @@ describe("constraints", () => {
   test("a checksum is a spelling of expect, with a span read as bytes", () => {
     const A = le.struct((d) => {
       const a = d.u8()
-      return { a, sum: d.checksum(d.u8, sum8, d.span(a, a)) }
+      return { a, sum: d.checksum(d.u8, sum8, d.span(d.offset(a), d.end(a))) }
     })
     const B = le.struct((d) => {
       const a = d.u8()
-      return { a, sum: d.expect(d.u8, d.calc([d.span(a, a)], sum8)) }
+      return { a, sum: d.expect(d.u8, d.calc([d.span(d.offset(a), d.end(a))], sum8)) }
     })
     expect(update(A.alloc({ a: 9 })).sum).toBe(update(B.alloc({ a: 9 })).sum)
   })
@@ -572,13 +588,17 @@ describe("array items", () => {
   const Record = le.struct((d) => {
     const tag = d.const(d.u8, 0xaa)
     const value = d.u8()
-    return { tag, value, sum: d.checksum(d.u8, sum8, d.span(tag, value)) }
+    return { tag, value, sum: d.checksum(d.u8, sum8, d.span(d.offset(tag), d.end(value))) }
   })
 
   const Log = le.struct((d) => {
     const count = d.static(d.u8)
     const records = d.array(Record, { length: count })
-    return { count, records, total: d.checksum(d.u8, sum8, d.span(records, records)) }
+    return {
+      count,
+      records,
+      total: d.checksum(d.u8, sum8, d.span(d.offset(records), d.end(records))),
+    }
   })
 
   test("alloc writes the constants of every item", () => {
@@ -618,7 +638,7 @@ describe("array items", () => {
       const tile = d.struct((t) => {
         const id = t.const(t.u8, 7)
         const pixels = t.bytes({ length: size })
-        return { id, pixels, sum: t.checksum(t.u8, sum8, t.span(id, pixels)) }
+        return { id, pixels, sum: t.checksum(t.u8, sum8, t.span(t.offset(id), t.end(pixels))) }
       })
       return { size, tiles: d.array(tile, { length: 2 }) }
     })

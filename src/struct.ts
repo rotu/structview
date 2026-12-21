@@ -1266,20 +1266,22 @@ class Definition {
     sp: StructPlan,
     what: string,
   ): (view: View) => readonly [number, number] {
-    // A member stands for where it starts or ends; anything else is a position the layout gives
+    // Each end is a position the layout gives: a value, not a member
     const end = (value: unknown, side: "start" | "end"): ((view: View) => unknown) => {
+      const where = `The ${side} of the span of ${what}`
       if (typeof value === "number") {
-        checkInteger(value, `An end of the span of ${what}`, 0)
+        checkInteger(value, where, 0)
         return () => value
       }
-      const e = this.handles.get(value as object)
-      if (e === undefined) {
-        return this.liveInput(value, sp, `An end of the span of ${what}`, [], true)
+      const node = nodeOf(value)
+      if (
+        node?.kind === "scalar" ? this.fields.get(value as object) === undefined : !isValue(node)
+      ) {
+        throw new TypeError(
+          `${where} must be a position: a number, a read-only field, d.offset(member) or d.end(member), d.space, or a calc`,
+        )
       }
-      if (e.sp !== sp) {
-        throw new TypeError(`${what}: a span's ends are members of its struct, or positions`)
-      }
-      return side === "start" ? liveStart(e) : liveEnd(e)
+      return this.liveInput(value, sp, where, [], true)
     }
     const from = end(node.from, "start")
     const to = end(node.to, "end")
@@ -2104,6 +2106,11 @@ function isArrayLike(value: unknown): value is ArrayLike<unknown> {
     value !== null &&
     typeof (value as ArrayLike<unknown>).length === "number"
   )
+}
+
+/** Whether a node is a value a calc can read, other than a field or a span */
+function isValue(node: Node | undefined): boolean {
+  return node?.kind === "calc" || node?.kind === "where" || node?.kind === "space"
 }
 
 /** What a scalar type reads from zero bytes */

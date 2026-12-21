@@ -67,7 +67,6 @@ export {
   type ScopeStruct,
   type SizeInfo,
   type Span,
-  type SpanEnd,
   type StaticField,
   type StructFields,
   type StructInfo,

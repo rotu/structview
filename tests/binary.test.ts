@@ -46,7 +46,7 @@ class Packet extends le.struct((d) => {
     src_device_id: d.u8(),
     dst_device_id: d.u8(),
     payload,
-    checksum: d.checksum(d.u16, sum16, d.span(start, payload)),
+    checksum: d.checksum(d.u16, sum16, d.span(d.offset(start), d.end(payload))),
   }
 }) {}
 

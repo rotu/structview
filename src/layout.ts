@@ -241,19 +241,11 @@ export type LayoutReadable<I extends readonly unknown[]> = I[number] extends
 /** Only for TypeScript: tells a span from other inputs */
 declare const spanBrand: unique symbol
 
-/** Bytes of a struct, `d.span(from, to)`, for a checksum or a calc to read */
+/** Bytes of a struct, `d.span(d.offset(from), d.end(to))`, for a checksum or a calc to read */
 export interface Span extends Input<Uint8Array, false> {
   /** Only for TypeScript; never there */
   readonly [spanBrand]: true
 }
-
-/**
- * An end of a span: a position, from the struct's start, that the layout gives (a number, a
- * read-only field, `d.offset` or `d.end`, `d.space`, or a calc of them); or a member of the struct,
- * short for `d.offset(member)` as the start and `d.end(member)` as the end. A field as an end
- * stands for where it is, not its value: give a field's value as a position with a calc.
- */
-export type SpanEnd = Value | AnyMember
 
 /** A field a scope made with `d.u16()` and the like: read and written in place */
 export type WritableField<T> = Member<T, "writable", "plain", T> & Input<T, false>
@@ -520,7 +512,12 @@ export type BytesMember<L> = Member<
  *   const Packet = le.struct((d) => {
  *     const length = d.static(d.u16)
  *     const payload = d.bytes({ length })
- *     return { length, id: d.u16(), payload, sum: d.checksum(d.u8, sum8, d.span(length, payload)) }
+ *     return {
+ *       length,
+ *       id: d.u16(),
+ *       payload,
+ *       sum: d.checksum(d.u8, sum8, d.span(d.offset(length), d.end(payload))),
+ *     }
  *   })
  */
 export interface Scope {
@@ -558,7 +555,7 @@ export interface Scope {
   /**
    * A checksum: `d.expect(type, d.calc([span], algorithm))`
    *
-   * @param span The bytes it covers, `d.span(from, to)`
+   * @param span The bytes it covers, `d.span(d.offset(from), d.end(to))`
    */
   checksum<T>(
     type: ScalarArg<T>,
@@ -575,10 +572,10 @@ export interface Scope {
   ): Calc<R, LayoutReadable<I>>
   /**
    * Bytes of the struct, from `from` to `to`: positions from the struct's start that the layout
-   * gives, worked out when the span is read. A member stands for where it starts, as `from`, and
-   * where it ends, as `to`.
+   * gives (a number, a read-only field, `d.offset(member)` or `d.end(member)`, `d.space`, or a calc
+   * of them), worked out when the span is read
    */
-  span(from: SpanEnd, to: SpanEnd): Span
+  span(from: Value, to: Value): Span
   /**
    * Where a member of this struct starts, from the struct's start: for sizes, offsets, and calcs of
    * members placed after it, and for constraints
