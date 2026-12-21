@@ -69,6 +69,8 @@ export interface MemberInfo {
   readonly setsLayout: boolean
   /** Its offset from the start of the struct, if it gives one with `d.abs` */
   readonly abs?: SizeInfo
+  /** Where it ends, from the start of the struct, if it gives that with `d.abs({ end })` */
+  readonly end?: SizeInfo
   /** Its offset from where it would otherwise start, if it gives one with `d.rel` */
   readonly rel?: SizeInfo
 }
@@ -79,17 +81,27 @@ export interface MemberInfo {
  */
 export interface CalcInfo {
   readonly kind: "calc"
-  /** The fields it reads, by their paths from the start of the outermost struct */
-  readonly reads: readonly string[]
+  /**
+   * The fields it reads, by their paths from the start of the outermost struct, and the positions
+   * of members it reads
+   */
+  readonly reads: readonly (string | PositionInfo)[]
   /** Whether it reads the size of the space a struct is given, `d.space` */
   readonly readsSpace: boolean
 }
 
+/** Where a member starts (`d.offset`) or ends (`d.end`), from the start of its struct */
+export interface PositionInfo {
+  readonly kind: "offset" | "end"
+  /** The member, by its path from the start of the outermost struct */
+  readonly of: string
+}
+
 /**
  * Where a size or an offset comes from: a number; a field, by its path from the start of the
- * outermost struct (such as `"format.block_align"`); or a calc
+ * outermost struct (such as `"format.block_align"`); where a member is; or a calc
  */
-export type SizeInfo = number | string | CalcInfo
+export type SizeInfo = number | string | PositionInfo | CalcInfo
 
 /** Bytes, read as a `Uint8Array` over them */
 export interface BytesInfo extends TypeInfoBase {
@@ -564,6 +576,13 @@ export interface Scope {
    * end) or an offset in bytes from the struct's start
    */
   span(from: SpanEnd, to: SpanEnd): Span
+  /**
+   * Where a member of this struct starts, from the struct's start: for sizes, offsets, and calcs of
+   * members placed after it, and for constraints
+   */
+  offset(member: AnyMember): Calc<number, true>
+  /** Where a member of this struct ends, from the struct's start (see `offset`) */
+  end(member: AnyMember): Calc<number, true>
   /** The size of the space the struct is given, for calcs. A struct that reads it is that long. */
   readonly space: Calc<number, true>
   /**
@@ -571,10 +590,16 @@ export interface Scope {
    * the rest takes the rest of the struct, and an optional member is there if the size covers it
    */
   byteLength(value: Value): void
-  /** Place `member` at `offset` bytes from the struct's start, outside the sequence of members */
-  abs<T>(offset: Value, member: ScalarMaker<T>): WritableField<T>
-  abs<X extends AnyMember>(offset: Value, member: X): X
-  /** Place `member` `offset` bytes after where it would otherwise start; the next member follows it */
+  /**
+   * Place `member` at `offset` bytes from the struct's start, or with `{ end }`, ending there (its
+   * size must not depend on its own bytes). The next member follows it.
+   */
+  abs<T>(offset: Value | { readonly end: Value }, member: ScalarMaker<T>): WritableField<T>
+  abs<X extends AnyMember>(offset: Value | { readonly end: Value }, member: X): X
+  /**
+   * Place `member` `offset` bytes after where it would otherwise start: where the member before it
+   * ends, or 0 in a union. The next member follows it.
+   */
   rel<T>(offset: Value, member: ScalarMaker<T>): WritableField<T>
   rel<X extends AnyMember>(offset: Value, member: X): X
   /**

@@ -10,6 +10,7 @@ import {
   binary,
   check,
   layout,
+  layoutOf,
   structByteLength,
   update,
   type Scope,
@@ -181,15 +182,15 @@ describe("positions, and the struct's size", () => {
       flags: d.u8(),
     }
   })
-  const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0x2a, 0xff, 1, 0, 2, 0])
+  const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0xff, 0xff, 1, 0, 2, 0, 0x2a])
 
-  test("abs places a member at an offset in the struct, outside the sequence", () => {
+  test("abs places a member at an offset in the struct, and the next member follows it", () => {
     const f = new File(fileBytes)
     expect([...f.name]).toEqual([0x61, 0x62, 0x63, 0x64])
-    expect([...f.table]).toEqual([1, 2])
-    expect(f.flags).toBe(0x2a) // follows name, not table
-    expect(structByteLength(f)).toBe(12) // covers table
-    expect(File.alloc({ table_offset: 7 }).table.length).toBe(2)
+    expect([...f.table]).toEqual([1, 2]) // the two bytes before it are not read
+    expect(f.flags).toBe(0x2a)
+    expect(structByteLength(f)).toBe(13)
+    expect(structByteLength(File.alloc({ table_offset: 7 }))).toBe(12)
   })
 
   test("rel places a member after a gap, and the next member follows it", () => {
@@ -320,7 +321,90 @@ describe("positions, and the struct's size", () => {
       byteOffset: undefined,
       abs: "table_offset",
     })
-    expect(File[layout].members.find((m) => m.name === "flags")).toMatchObject({ byteOffset: 6 })
+    expect(File[layout].members.find((m) => m.name === "name")).toMatchObject({ byteOffset: 2 })
+    expect(File[layout].members.find((m) => m.name === "flags")).toMatchObject({
+      byteOffset: undefined, // follows table, which a field places
+    })
+  })
+
+  test("d.offset and d.end are where a member starts and ends, for sizes, offsets, and constraints", () => {
+    const Chunk = le.struct((d) => {
+      const length = d.static(d.u8)
+      const name = d.bytes({ length: 3 })
+      const body = d.bytes({ length })
+      return {
+        length,
+        name,
+        body,
+        body_at: d.expect(d.u8, d.offset(body)),
+        // to the next multiple of 4 bytes
+        padding: d.bytes({ length: d.calc([d.end(body)], (end) => (4 - ((end + 1) % 4)) % 4) }),
+      }
+    })
+    const c = new Chunk(new Uint8Array([2, 0x61, 0x62, 0x63, 7, 8, 4, 0]))
+    expect([...c.body]).toEqual([7, 8])
+    expect(c.padding.length).toBe(1)
+    expect(check(c, "body_at")).toEqual({ actual: 4, expected: 4, ok: true })
+    const [, , , body_at, padding] = Chunk[layout].members
+    expect(layoutOf(padding!.type)).toMatchObject({
+      length: { kind: "calc", reads: [{ kind: "end", of: "body" }] },
+    })
+    expect(body_at!.byteOffset).toBeUndefined()
+  })
+
+  test("abs can place a member after one that is not the last", () => {
+    const S = le.struct((d) => {
+      const a = d.u8()
+      return { a, b: d.abs(4, d.u8), c: d.abs(d.end(a), d.u8) }
+    })
+    expect(S[layout].members.map((m) => m.byteOffset)).toEqual([0, 4, 1])
+    expect(S[layout].byteLength).toBe(5)
+  })
+
+  test("a member can be placed by where it ends", () => {
+    const sum8 = (bytes: Uint8Array) => bytes.reduce((s, x) => (s + x) & 0xff, 0)
+    const Frame = le.struct((d) => {
+      const kind = d.u8()
+      const sum = d.abs({ end: d.space }, d.checksum(d.u8, sum8)) // the last byte
+      const body = d.abs(
+        d.end(kind),
+        d.bytes({ length: d.calc([d.offset(sum), d.end(kind)], (s, k) => s - k) }),
+      )
+      return { kind, sum, body }
+    })
+    const f = new Frame(new Uint8Array([1, 2, 3, 4, 10]))
+    expect([f.kind, ...f.body, f.sum]).toEqual([1, 2, 3, 4, 10])
+    expect(check(f)).toEqual([])
+    expect(Frame[layout].members[1]).toMatchObject({ end: { kind: "calc", readsSpace: true } })
+    const Register = le.struct((d) => ({ id: d.u8(), last: d.abs({ end: 16 }, d.u32) }))
+    expect(Register[layout].members[1]!.byteOffset).toBe(12)
+    expect(Register[layout].byteLength).toBe(16)
+  })
+
+  test("a member placed by its end has a size that does not depend on its bytes, and fits", () => {
+    expect(() => le.struct((d) => ({ data: d.abs({ end: 8 }, d.bytes()) }))).toThrow(TypeError)
+    expect(() => le.struct((d) => ({ x: d.abs({ end: 1 }, d.u16) }))).toThrow(RangeError)
+    const S = le.struct((d) => {
+      const end = d.static(d.u8)
+      return { end, x: d.abs({ end }, d.u16) }
+    })
+    expect(new S(new Uint8Array([3, 7, 0])).x).toBe(7)
+    expect(() => S.prefix(new Uint8Array([1, 0, 0]))).toThrow(RangeError)
+  })
+
+  test("a position is read in the member's own struct, after the member is placed", () => {
+    expect(() =>
+      le.struct((d) => {
+        const b = d.u8()
+        return { a: d.bytes({ length: d.end(b) }), b }
+      }),
+    ).toThrow(/earlier/)
+    expect(() =>
+      le.struct((d) => {
+        const a = d.u8()
+        return { a, inner: d.struct({ b: d.bytes({ length: d.end(a) }) }) }
+      }),
+    ).toThrow(TypeError)
   })
 })
 

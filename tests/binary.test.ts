@@ -429,16 +429,18 @@ describe("unions", () => {
     expect(w.value).toBe(0x01020000)
   })
 
-  test("is a C union: every member has a fixed size", () => {
+  test("its members may have any size: every one starts at 0", () => {
     // a size from another member, a member that takes the rest, and an optional member
-    expect(() =>
-      le.union((d) => {
-        const n = d.static(d.u8)
-        return { n, data: d.bytes({ length: n }) }
-      }),
-    ).toThrow(TypeError)
-    expect(() => le.union({ tag: le.u8, rest: le.bytes() })).toThrow(TypeError)
-    expect(() => le.union({ short: le.u8, long: le.optional(le.u32) })).toThrow(TypeError)
+    const Counted = le.union((d) => {
+      const n = d.static(d.u8)
+      return { n, data: d.bytes({ length: n }) }
+    })
+    expect([...new Counted(new Uint8Array([2, 5])).data]).toEqual([2, 5])
+    const Rest = le.union({ tag: le.u8, rest: le.bytes() })
+    expect(new Rest(new Uint8Array([1, 2, 3])).rest.length).toBe(3)
+    const Grown = le.union({ short: le.u8, long: le.optional(le.u32) })
+    expect(new Grown(new Uint8Array([1])).long).toBeUndefined()
+    expect(new Grown(new Uint8Array([1, 0, 0, 0])).long).toBe(1)
   })
 
   test("a union can be a member of a struct", () => {

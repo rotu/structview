@@ -57,6 +57,7 @@ export {
   type MemberTypes,
   type Members,
   type OptionalInfo,
+  type PositionInfo,
   type RoleOf,
   type Scalar,
   type ScalarArg,

@@ -40,6 +40,7 @@ import {
   type Members,
   type OptionalInfo,
   type ScalarInfo,
+  type PositionInfo,
   type SizeInfo,
   type StructInfo,
   type StructOf,
@@ -101,11 +102,23 @@ interface OptionalNode {
   readonly root: Root | undefined
   readonly of: unknown
 }
+/**
+ * Where a member goes: `"after"` the member before it (or at 0 in a union), plus `offset`;
+ * `"start"` at `offset`; or `"end"` ending at `offset`
+ */
+type Placement = "after" | "start" | "end"
 interface PositionNode {
   readonly kind: "position"
   readonly root: Root | undefined
-  readonly abs: boolean
+  readonly placement: Placement
   readonly offset: Input
+  readonly of: unknown
+}
+/** Where a member starts (`d.offset`) or ends (`d.end`), from the start of its struct */
+interface WhereNode {
+  readonly kind: "where"
+  readonly root: Root
+  readonly side: "offset" | "end"
   readonly of: unknown
 }
 interface StructNode {
@@ -145,6 +158,7 @@ type Node =
   | FenceNode
   | OptionalNode
   | PositionNode
+  | WhereNode
   | StructNode
   | CalcNode
   | SpanNode
@@ -505,10 +519,17 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
         if (data.byteLength !== undefined) throw new TypeError("A struct's size is set once")
         data.byteLength = value
       },
-      abs: (offset: unknown, of: unknown) =>
-        newNode({ kind: "position", root, abs: true, offset, of: member(of) }),
+      abs(at: unknown, of: unknown) {
+        const byEnd = typeof at === "object" && at !== null && nodeOf(at) === undefined
+        if (byEnd && !("end" in at)) throw new TypeError("abs takes an offset, or { end }")
+        const offset = byEnd ? (at as { readonly end: unknown }).end : at
+        const placement = byEnd ? "end" : "start"
+        return newNode({ kind: "position", root, placement, offset, of: member(of) })
+      },
       rel: (offset: unknown, of: unknown) =>
-        newNode({ kind: "position", root, abs: false, offset, of: member(of) }),
+        newNode({ kind: "position", root, placement: "after", offset, of: member(of) }),
+      offset: (of: unknown) => newNode({ kind: "where", root, side: "offset", of }),
+      end: (of: unknown) => newNode({ kind: "where", root, side: "end", of }),
       bytes: (options: { readonly length?: unknown } = {}) =>
         newNode({ kind: "bytes", root, length: options.length }),
       array(
@@ -544,8 +565,11 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
 // ---------------------------------------------------------------------------------------------
 // Plans
 
-/** Works out a value when a view is made, from what the walk has read so far */
-type Evaluator = (ctx: Ctx) => unknown
+/**
+ * Works out a value when a view is made, from what the walk has read so far, and where the members
+ * of the struct being resolved are (its frame, as far as it goes)
+ */
+type Evaluator = (ctx: Ctx, frame: Frame) => unknown
 /** Works out a value from a view, for a constraint */
 type Live = (view: View) => unknown
 
@@ -608,13 +632,15 @@ interface Entry {
   readonly role: FieldRole | undefined
   readonly scalar: ScalarType<unknown> | undefined
   readonly optional: boolean
-  readonly abs: boolean
+  readonly placement: Placement
+  /** The offset as given: added to where the member before ends, or where it starts or ends */
   readonly offsetInput: Input
-  /** A number given for the offset */
-  offsetConst: number | undefined
+  /** Where it starts, or for `"end"`, ends, in a view: always there, but `constOffset` comes first */
   offset: Evaluator | undefined
   /** Where it starts in every view, if it does */
   constOffset: number | undefined
+  /** Where it ends in every view, if it does */
+  constEnd: number | undefined
   /** For a nested struct, or an array of structs a scope made: its plan */
   child: StructPlan | undefined
   /** For a struct class, as a member or a fence's contents: its plan, if from a combinator */
@@ -710,8 +736,8 @@ class Definition {
   readonly fields = new Map<object, Entry>()
   /** Every handle placed */
   readonly placed = new Set<object>()
-  /** Handles of members, other than fields, and their entries: for spans */
-  readonly members = new Map<object, Entry>()
+  /** Every handle that stands for a member, wrappers included: for positions and spans */
+  readonly handles = new Map<object, Entry>()
   /** Handles that wrap a member, for their layout information */
   readonly wrappers: [object, Entry][] = []
   /** Bytes regions of fences, for their layout information */
@@ -802,6 +828,7 @@ class Definition {
     let optional = false
     let position: PositionNode | undefined
     const wrappers: object[] = []
+    const chain: object[] = []
     for (;;) {
       if (typeof value === "function" && SCALAR_OF in value) {
         value = newNode({
@@ -815,6 +842,7 @@ class Definition {
         if (!optional) type = value as object
       }
       this.claim(value, where)
+      if (typeof value === "object" && value !== null) chain.push(value)
       const node = nodeOf(value)
       if (node?.kind === "position") {
         if (position !== undefined || optional) {
@@ -850,11 +878,11 @@ class Definition {
       role: undefined,
       scalar: undefined,
       optional,
-      abs: sp.union || position?.abs === true,
-      offsetInput: sp.union ? 0 : position?.offset,
-      offsetConst: undefined,
+      placement: position?.placement ?? "after",
+      offsetInput: position?.offset,
       offset: undefined,
       constOffset: undefined,
+      constEnd: undefined,
       child: undefined,
       classPlan: undefined,
       classMaker: undefined,
@@ -957,10 +985,9 @@ class Definition {
           throw new TypeError(`${where} is a ${node.kind}, not a member`)
       }
     }
-    if (node?.root !== undefined && entry.kind !== "scalar")
-      this.members.set(value as object, entry)
     // Wrappers of this member get its layout information
     for (const wrapper of wrappers) this.wrappers.push([wrapper, entry])
+    for (const handle of chain) this.handles.set(handle, entry)
     return entry
   }
 
@@ -1031,7 +1058,15 @@ class Definition {
           this.layoutInput(x, `${what} (input ${i} of a calc)`, order, sp, reads, true),
         )
         const fn = node.fn
-        return (ctx) => fn(...inputs.map((x) => x(ctx)))
+        return (ctx, frame) => fn(...inputs.map((x) => x(ctx, frame)))
+      }
+      case "where": {
+        const e = this.positionEntry(node, sp, what)
+        if (e.order >= order) {
+          throw new TypeError(`${what} reads where ${e.path} is, so it must be placed earlier`)
+        }
+        reads.push(e)
+        return node.side === "offset" ? startIn(e.index) : endIn(e.index)
       }
       case "space": {
         const of = this.structs.get(node.struct)
@@ -1055,6 +1090,20 @@ class Definition {
     }
   }
 
+  /** The member whose position `node` is: one of `sp`'s */
+  positionEntry(node: WhereNode, sp: StructPlan, what: string): Entry {
+    const e = this.handles.get(node.of as object)
+    if (e === undefined) {
+      throw new TypeError(`${what} reads where a member is, but it is not placed in the struct`)
+    }
+    if (e.sp !== sp) {
+      throw new TypeError(
+        `${what} reads where ${e.path} is: a position is read in the member's own struct`,
+      )
+    }
+    return e
+  }
+
   fieldEntry(handle: object, what: string): Entry {
     const e = this.fields.get(handle)
     if (e === undefined) {
@@ -1067,11 +1116,7 @@ class Definition {
   readLayout(sp: StructPlan): void {
     for (const e of sp.entries) {
       const what = `The size of ${e.path}`
-      if (typeof e.offsetInput === "number") {
-        e.offsetConst = checkInteger(e.offsetInput, `The offset of ${e.path}`, 0)
-      } else if (e.offsetInput !== undefined) {
-        e.offset = this.layoutInput(e.offsetInput, `The offset of ${e.path}`, e.order, sp, [])
-      }
+      this.readOffset(e, sp)
       if (e.kind === "bytes" || e.kind === "fence" || e.kind === "array") {
         if (typeof e.sizeInput === "number") {
           checkInteger(e.sizeInput, what, 0)
@@ -1103,6 +1148,33 @@ class Definition {
       const last = Math.max(-1, ...reads.map((e) => e.order))
       const at = sp.entries.findIndex((e) => e.order > last)
       sp.byteLengthAt = at < 0 ? sp.entries.length : at
+    }
+  }
+
+  /**
+   * Make the evaluator of where a member goes: where the member before it ends (or 0, in a union)
+   * plus its offset; or where it starts or ends, as given
+   */
+  readOffset(e: Entry, sp: StructPlan): void {
+    const input = e.offsetInput
+    const where = `The ${e.placement === "end" ? "end" : "offset"} of ${e.path}`
+    let given: Evaluator
+    if (input === undefined) {
+      given = () => 0
+    } else if (typeof input === "number") {
+      const n = checkInteger(input, where, 0)
+      given = () => n
+    } else {
+      const read = this.layoutInput(input, where, e.order, sp, [])
+      const path = e.path
+      given = (ctx, frame) => position(read(ctx, frame), path)
+    }
+    const before = e.placement === "after" && !sp.union ? sp.entries[e.index - 1] : undefined
+    if (before === undefined) {
+      e.offset = given
+    } else {
+      const end = endIn(before.index)
+      e.offset = (ctx, frame) => end(ctx, frame) + (given(ctx, frame) as number)
     }
   }
 
@@ -1179,6 +1251,10 @@ class Definition {
           return new Uint8Array(view[DATAVIEW].buffer, view[OFFSET] + start, end - start)
         }
       }
+      case "where": {
+        const e = this.positionEntry(node, sp, what)
+        return node.side === "offset" ? liveStart(e) : liveEnd(e)
+      }
       case "space": {
         if (this.structs.get(node.struct) !== sp) {
           throw new TypeError(`${what} reads d.space of another struct`)
@@ -1202,13 +1278,11 @@ class Definition {
         checkInteger(value, `An end of the span of ${what}`, 0)
         return () => value
       }
-      const e = this.fields.get(value as object) ?? this.members.get(value as object)
+      const e = this.handles.get(value as object)
       if (e === undefined || e.sp !== sp) {
         throw new TypeError(`${what}: a span's ends are members of its struct, or offsets`)
       }
-      const start = (view: View) => e.constOffset ?? view[STATE]!.offsets[e.index]!
-      if (side === "start") return start
-      return (view) => start(view) + (e.fixedSize ?? view[STATE]!.sizes[e.index]!)
+      return side === "start" ? liveStart(e) : liveEnd(e)
     }
     if (node.before !== undefined) {
       const e = this.fields.get(node.before)
@@ -1217,7 +1291,8 @@ class Definition {
           `${what}: a checksum's default span is the bytes of its struct before it`,
         )
       }
-      return (view) => [0, e.constOffset ?? view[STATE]!.offsets[e.index]!]
+      const start = liveStart(e)
+      return (view) => [0, start(view)]
     }
     const from = end(node.from, "start")
     const to = end(node.to, "end")
@@ -1233,37 +1308,34 @@ class Definition {
   // -------------------------------------------------------------------------------------------
   // Sizes and offsets that do not depend on the bytes
 
-  /** Work out what a struct's sizes and offsets are in every view, and check its sequence */
+  /**
+   * Work out what a struct's sizes and offsets are in every view, and check the order of its
+   * members
+   */
   shape(sp: StructPlan): void {
     const inItem = sp.items.length > 0
-    for (const e of sp.entries) this.shapeEntry(e)
 
-    let running: number | undefined = 0
     let extent: number | undefined = 0
-    let seqMin = 0
-    let absMin = 0
-    let firstOptional: Entry | undefined
-    let restEntry: Entry | undefined
+    let minSize = 0
     let variable = false
+    let hasRest = false
+    // Where the member before ends, at least
+    let lastMinEnd = 0
     for (const e of sp.entries) {
-      if (sp.union) {
-        if (e.fixedSize === undefined || e.optional) {
-          throw new TypeError(`${e.path}: every member of a union has a fixed size, as in C`)
-        }
-      } else if (!e.abs) {
-        if (restEntry !== undefined) {
-          throw new TypeError(
-            `${restEntry.path} takes the rest of the space it is given, so it must be the last member`,
-          )
-        }
-        if (e.rest) restEntry = e
-        if (e.optional) firstOptional ??= e
-        else if (firstOptional !== undefined) {
-          throw new TypeError(
-            `${e.path} follows the optional member ${firstOptional.path}, so it must be optional too`,
-          )
-        }
+      // Members come in order, so the positions a member reads are worked out already
+      this.shapeEntry(e)
+      const before = e.placement === "after" && !sp.union ? sp.entries[e.index - 1] : undefined
+      if (before?.rest) {
+        throw new TypeError(
+          `${before.path} takes the rest of the space it is given, so it must be the last member: place ${e.path} with d.abs`,
+        )
       }
+      if (before?.optional && !e.optional) {
+        throw new TypeError(
+          `${e.path} follows the optional member ${before.path}, so it must be optional too`,
+        )
+      }
+      if (e.rest) hasRest = true
       if ((e.rest || e.optional) && e.index < sp.byteLengthAt) {
         throw new TypeError(
           `${e.path} ${e.rest ? "takes the rest of" : "is optional in"} a struct whose size reads a field placed after it`,
@@ -1279,19 +1351,42 @@ class Definition {
           `${e.path}: the items of an array must have a fixed size, so they have no member that takes the rest, and no optional member`,
         )
       }
-      // Where it starts in every view, if it does
-      if (e.abs) e.constOffset = e.offsetConst
-      else if (running !== undefined && e.offset === undefined) {
-        e.constOffset = running + (e.offsetConst ?? 0)
-      }
+      const given = this.constOf(e.offsetInput) ?? (e.offsetInput === undefined ? 0 : undefined)
       const fixed = e.fixedSize !== undefined && !e.optional ? e.fixedSize : undefined
-      if (!e.abs) {
-        running =
-          e.constOffset !== undefined && fixed !== undefined ? e.constOffset + fixed : undefined
-        if (!e.optional) seqMin += (e.offsetConst ?? 0) + e.minSize
-      } else if (e.constOffset !== undefined && !e.optional) {
-        absMin = Math.max(absMin, e.constOffset + e.minSize)
+      let minStart: number
+      if (e.placement === "end") {
+        const known =
+          e.fixedSize !== undefined ||
+          e.kind === "bytes" ||
+          e.kind === "fence" ||
+          e.kind === "array"
+        if (e.rest || e.optional || !known) {
+          throw new TypeError(
+            `${e.path} is placed by where it ends, so its size must not depend on its own bytes or space, and it must not be optional`,
+          )
+        }
+        if (given !== undefined && fixed !== undefined && given < fixed) {
+          throw new RangeError(`${e.path} ends at ${given}, but it is ${fixed} bytes`)
+        }
+        e.constOffset = given !== undefined && fixed !== undefined ? given - fixed : undefined
+        minStart = Math.max((given ?? 0) - e.minSize, 0)
+      } else if (before === undefined) {
+        e.constOffset = given
+        minStart = given ?? 0
+      } else {
+        e.constOffset =
+          before.constEnd !== undefined && given !== undefined ? before.constEnd + given : undefined
+        minStart = lastMinEnd + (given ?? 0)
       }
+      const minEnd = e.placement === "end" ? (given ?? e.minSize) : minStart + e.minSize
+      if (!e.optional) minSize = Math.max(minSize, minEnd)
+      lastMinEnd = e.optional ? minStart : minEnd
+      e.constEnd =
+        e.placement === "end"
+          ? given
+          : e.constOffset !== undefined && fixed !== undefined
+            ? e.constOffset + fixed
+            : undefined
       if (e.constOffset === undefined || fixed === undefined) variable = true
       if (extent !== undefined) {
         extent =
@@ -1300,10 +1395,8 @@ class Definition {
             : undefined
       }
     }
-    sp.minSize = sp.union
-      ? Math.max(0, ...sp.entries.map((e) => e.minSize))
-      : Math.max(seqMin, absMin)
-    sp.spaceSized = sp.byteLengthInput === undefined && (sp.readsSpace || restEntry !== undefined)
+    sp.minSize = minSize
+    sp.spaceSized = sp.byteLengthInput === undefined && (sp.readsSpace || hasRest)
     if (inItem && sp.spaceSized) {
       throw new TypeError(
         `${sp.path}: the items of an array must have a fixed size, which does not depend on their space`,
@@ -1335,6 +1428,15 @@ class Definition {
       )
   }
 
+  /** A size's or a position's value in every view, if it is the same: a number, or a fixed position */
+  constOf(input: Input): number | undefined {
+    if (typeof input === "number") return input
+    const node = nodeOf(input)
+    if (node?.kind !== "where") return undefined
+    const e = this.handles.get(node.of as object)!
+    return node.side === "offset" ? e.constOffset : e.constEnd
+  }
+
   /** Work out what a member's size is in every view, if it is the same */
   shapeEntry(e: Entry): void {
     switch (e.kind) {
@@ -1342,13 +1444,13 @@ class Definition {
         e.minSize = e.fixedSize!
         return
       case "bytes":
-        if (typeof e.sizeInput === "number") e.fixedSize = e.sizeInput
-        else e.rest = e.sizeInput === undefined
+        e.fixedSize = this.constOf(e.sizeInput)
+        e.rest = e.sizeInput === undefined
         e.minSize = e.fixedSize ?? 0
         return
       case "fence": {
-        if (typeof e.sizeInput === "number") e.fixedSize = e.sizeInput
-        else e.rest = e.sizeInput === undefined
+        e.fixedSize = this.constOf(e.sizeInput)
+        e.rest = e.sizeInput === undefined
         const contents = e.classPlan
         const size = contents?.fixedSize ?? e.legacySize
         if (size !== undefined && e.fixedSize !== undefined) {
@@ -1396,13 +1498,14 @@ class Definition {
         if (stride === 0) {
           throw new TypeError(`The items of ${e.path} take no bytes: give it a byteStride`)
         }
-        if (typeof e.sizeInput === "number" && stride !== undefined) {
-          if (e.inBytes && e.sizeInput % stride !== 0) {
+        const n = this.constOf(e.sizeInput)
+        if (n !== undefined && stride !== undefined) {
+          if (e.inBytes && n % stride !== 0) {
             throw new RangeError(
-              `The size of ${e.path}, ${e.sizeInput} bytes, is not a whole number of strides of ${stride}`,
+              `The size of ${e.path}, ${n} bytes, is not a whole number of strides of ${stride}`,
             )
           }
-          e.fixedSize = e.inBytes ? e.sizeInput : e.sizeInput * stride
+          e.fixedSize = e.inBytes ? n : n * stride
         }
         e.rest = e.sizeInput === undefined
         e.minSize = e.fixedSize ?? 0
@@ -1460,8 +1563,9 @@ class Definition {
       readOnly,
       setsLayout: e.setsLayout,
     }
-    if (e.offsetInput !== undefined && !e.sp.union) {
-      Object.assign(info, { [e.abs ? "abs" : "rel"]: this.sizeInfo(e.offsetInput) })
+    if (e.offsetInput !== undefined) {
+      const key = e.placement === "after" ? "rel" : e.placement === "start" ? "abs" : "end"
+      Object.assign(info, { [key]: this.sizeInfo(e.offsetInput) })
     }
     return Object.freeze(info)
   }
@@ -1471,18 +1575,29 @@ class Definition {
     if (typeof input === "number") return input
     const node = nodeOf(input)
     if (node?.kind === "scalar") return this.fields.get(input as object)!.path
-    const reads: string[] = []
+    if (node?.kind === "where") return this.positionInfo(node)
+    const reads: (string | PositionInfo)[] = []
     const flags = { space: false }
     this.collectReads(input, reads, flags)
     const info: CalcInfo = { kind: "calc", reads: Object.freeze(reads), readsSpace: flags.space }
     return Object.freeze(info)
   }
 
-  collectReads(input: Input, reads: string[], flags: { space: boolean }): void {
+  positionInfo(node: WhereNode): PositionInfo {
+    return Object.freeze({ kind: node.side, of: this.handles.get(node.of as object)!.path })
+  }
+
+  collectReads(input: Input, reads: (string | PositionInfo)[], flags: { space: boolean }): void {
     const node = nodeOf(input)
     if (node?.kind === "scalar") {
       const path = this.fields.get(input as object)?.path
       if (path !== undefined && !reads.includes(path)) reads.push(path)
+    } else if (node?.kind === "where") {
+      const info = this.positionInfo(node)
+      const seen = reads.some(
+        (x) => typeof x === "object" && x.kind === info.kind && x.of === info.of,
+      )
+      if (!seen) reads.push(info)
     } else if (node?.kind === "calc") {
       for (const x of node.inputs) this.collectReads(x, reads, flags)
     } else if (node?.kind === "space") {
@@ -1643,6 +1758,19 @@ function frameMaker(
 // ---------------------------------------------------------------------------------------------
 // Resolving a layout
 
+/** Where member `index` of the struct being resolved starts */
+function startIn(index: number): (ctx: Ctx, frame: Frame) => number {
+  return (_ctx, frame) => frame.offsets[index]!
+}
+
+/**
+ * Where member `index` of the struct being resolved ends: an absent optional member, where it would
+ * start
+ */
+function endIn(index: number): (ctx: Ctx, frame: Frame) => number {
+  return (_ctx, frame) => frame.offsets[index]! + Math.max(frame.sizes[index]!, 0)
+}
+
 /** What a view worked out about each struct in it when it was made */
 interface Frame {
   /** Where each member starts, from the start of the struct */
@@ -1713,16 +1841,17 @@ function resolve(
   if (sp.readsSpace) ctx.spaces.set(sp, space)
   const alloc = ctx.alloc !== undefined
   let size = -1
-  let next = 0
   let extent = 0
   for (let i = 0; i < n; i++) {
     const e = entries[i]!
     if (size < 0 && i === sp.byteLengthAt && sp.byteLength !== undefined) {
-      size = structSize(sp, ctx, space)
+      size = structSize(sp, ctx, frame, space)
     }
-    let offset = e.abs ? 0 : next
-    if (e.offsetConst !== undefined) offset += e.offsetConst
-    else if (e.offset !== undefined) offset += position(e.offset(ctx), e.path)
+    let offset = e.constOffset
+    if (offset === undefined) {
+      const at = e.offset!(ctx, frame) as number
+      offset = e.placement === "end" ? startFromEnd(e, frame, ctx, values, at) : at
+    }
     const room = (size >= 0 ? size : space) - offset
     if (e.optional && !(room >= e.minSize)) {
       frame.offsets[i] = offset
@@ -1738,11 +1867,10 @@ function resolve(
     }
     frame.offsets[i] = offset
     frame.sizes[i] = s
-    if (!e.abs) next = offset + s
     if (offset + s > extent) extent = offset + s
   }
   if (sp.byteLength !== undefined) {
-    if (size < 0) size = structSize(sp, ctx, space)
+    if (size < 0) size = structSize(sp, ctx, frame, space)
     if (extent > size) {
       throw new RangeError(`The struct's members need ${extent} bytes, but its size is ${size}`)
     }
@@ -1757,8 +1885,8 @@ function resolve(
 }
 
 /** The struct's size, from `d.byteLength` */
-function structSize(sp: StructPlan, ctx: Ctx, space: number): number {
-  const size = sizeValue(sp.byteLength!(ctx), "The struct's size")
+function structSize(sp: StructPlan, ctx: Ctx, frame: Frame, space: number): number {
+  const size = sizeValue(sp.byteLength!(ctx, frame), "The struct's size")
   if (size > space) throwTooShort("The struct", size, space)
   return size
 }
@@ -1777,13 +1905,13 @@ function memberSize(
     case "scalar":
       return e.fixedSize!
     case "bytes":
-      return e.fixedSize ?? sizedBy(e, ctx, room, values)
+      return e.fixedSize ?? sizedBy(e, ctx, frame, room, values)
     case "fence": {
       const size =
         e.fixedSize ??
         (e.size === undefined && ctx.alloc !== undefined && room === Infinity
           ? fenceAllocSize(e, ctx, values)
-          : sizedBy(e, ctx, room, values))
+          : sizedBy(e, ctx, frame, room, values))
       const plan = e.classPlan
       if (plan !== undefined) {
         frame.children[i] = resolveClass(plan, ctx, at, size, !e.prefix, values?.[e.name])
@@ -1811,9 +1939,37 @@ function memberSize(
   }
 }
 
+/**
+ * Where a member placed by its end starts: its size comes first, which does not depend on its bytes
+ * (a definition checks)
+ */
+function startFromEnd(
+  e: Entry,
+  frame: Frame,
+  ctx: Ctx,
+  values: Values | undefined,
+  end: number,
+): number {
+  let size = e.fixedSize
+  if (size === undefined) {
+    size =
+      e.kind === "array"
+        ? arraySize(e, frame, ctx, Infinity, values)
+        : sizeValue(e.size!(ctx, frame), `The size of ${e.path}`)
+  }
+  if (size > end) throw new RangeError(`${e.path} ends at ${end}, but it is ${size} bytes`)
+  return end - size
+}
+
 /** The size of a bytes member or a fence from its length, or the rest */
-function sizedBy(e: Entry, ctx: Ctx, room: number, values: Values | undefined): number {
-  if (e.size !== undefined) return sizeValue(e.size(ctx), `The size of ${e.path}`)
+function sizedBy(
+  e: Entry,
+  ctx: Ctx,
+  frame: Frame,
+  room: number,
+  values: Values | undefined,
+): number {
+  if (e.size !== undefined) return sizeValue(e.size(ctx, frame), `The size of ${e.path}`)
   // The rest
   if (ctx.alloc === undefined || room !== Infinity) return room
   const value = values?.[e.name]
@@ -1879,7 +2035,7 @@ function arraySize(
 ): number {
   let stride = e.strideConst
   if (stride === undefined && e.stride !== undefined) {
-    stride = sizeValue(e.stride(ctx), `The byteStride of ${e.path}`)
+    stride = sizeValue(e.stride(ctx, frame), `The byteStride of ${e.path}`)
   }
   let itemSize = e.itemSize
   let itemFrame: Frame | undefined
@@ -1908,7 +2064,7 @@ function arraySize(
     const n =
       typeof e.sizeInput === "number"
         ? e.sizeInput
-        : sizeValue(e.size!(ctx), `The size of ${e.path}`)
+        : sizeValue(e.size!(ctx, frame), `The size of ${e.path}`)
     if (e.inBytes) {
       if (n % stride !== 0) {
         throw new RangeError(
@@ -2572,6 +2728,24 @@ function constraintOf(view: object, name: string): { sp: StructPlan; e: Entry } 
 /** Where a member starts in a view */
 function offsetIn(view: View, e: Entry): number {
   return e.constOffset ?? view[STATE]!.offsets[e.index]!
+}
+
+/**
+ * Where a member starts in a view, from the start of its struct. Reads what `shape` works out when
+ * called, not when made.
+ */
+function liveStart(e: Entry): (view: View) => number {
+  return (view) => offsetIn(view, e)
+}
+
+/** Where a member ends in a view: an absent optional member ends where it would start */
+function liveEnd(e: Entry): (view: View) => number {
+  const { index } = e
+  return (view) =>
+    offsetIn(view, e) +
+    (e.optional || e.fixedSize === undefined
+      ? Math.max(view[STATE]!.sizes[index]!, 0)
+      : e.fixedSize)
 }
 
 function isPresent(view: View, e: Entry): boolean {
