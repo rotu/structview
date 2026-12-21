@@ -89,6 +89,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 - **Self-sizing members in views, outside a fence** (`cstring`, `lengthPrefixed(u8, utf8)`): in a live view, every later field's offset would depend on scanning the bytes. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. Sibling references cover the formats at hand (a checksum after a payload). Outside fences, self-sizing members belong to sequences and streams.
 - **Streaming in every combinator:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer. Reading streams is a layer on top, for the binary layout (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked.
+- **Decoded regions, read-only** (Kaitai's `process`; unescaping a SLIP frame, where `0xC0` ends the frame and is escaped inside it): a codec with a decoder but no encoder, whose member reads as a read-only view over the decoded copy (`d.as(region, le.decoded(slipUnescape, Ipv4))`, names not decided), so that a write cannot silently land in a copy. Wanted, but not now. Open when it comes: whether to decode when the view is made, on first read (then cached), or on every read; whether the member is a read-only variant of the struct's class or a plain snapshot; and terminated regions (`d.bytes({ until: 0xc0 })`), the simplest case of sizes from bytes, or frames split by the stream layer. Writing back through an encoder is further out: the encoded size may not fit the region.
 - **`withFields` on struct types:** spreading the fields of one struct into another does the same.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 
@@ -207,7 +208,7 @@ What does not compile out:
 - **A field read later.** Kaitai reads it as null; here it is an error when the type is defined.
 - **Instances, through `_parent` or not.** Kaitai's laziness lets an instance read anywhere, even instances that depend on each other in a cycle, and file formats with large offset tables (ELF, ZIP) are usable only lazily. Evaluating them while resolving would read data nobody asked for; a lazy, live version needs a link to the parent's view.
 - **`repeat-until` with `_` and `_index`:** the sequence layer, not struct layouts.
-- **`process`** (XOR, zlib, and the like): it reads bytes that are not in the buffer, so its result is a copy, not a view.
+- **`process`** (XOR, zlib, and the like): it reads bytes that are not in the buffer, so its result is a copy, not a view. See decoded regions, [kept out for now](#kept-out-of-the-core-for-now).
 
 No struct reads fields across a fence or from another layout's struct, so a type placed there must be complete.
 
