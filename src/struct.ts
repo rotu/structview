@@ -7,14 +7,17 @@
  *   `d.struct(...)`) have identity: each is placed once, where a struct's members name it, and the
  *   rest of the definition can read it. The members a namespace makes (`le.u8`, `le.bytes(...)`)
  *   are templates, placed as often as they are named. When the outermost struct is made, its tree
- *   is walked once, in order, which places every member, checks what each size, offset, and
- *   constraint reads, and makes a plan, a class, and layout information for each struct in it.
- *   Making a view resolves its layout: one walk over the plan, in order, reads each static field,
- *   works out each member's offset and size, and keeps them in the view's frame (`STATE`), one for
- *   each struct in it. An array's items share one frame: their layout depends only on fields
- *   outside them. `alloc` is the same walk over the values given, in an open space: a member that
- *   takes the rest is as large as its value, and a static field not given is worked out where a
- *   size or a position is that field (`solveFor`).
+ *   is walked once, in order. That places every member, as an `Entry` in its struct's `StructPlan`,
+ *   and compiles every value a size, an offset, a stride, or a constraint reads with one compiler
+ *   (`value`), which checks what it may read and gives an `Expr`. An `Expr` runs as an `Evaluator`
+ *   while a layout is resolved, or as a `Live` read of a view; its layout information is
+ *   `valueInfo`. Each plan then gets a class and layout information. Making a view resolves its
+ *   layout (`resolve`): one walk over the plan, in order, reads each static field, works out each
+ *   member's offset and size, and keeps them in the view's frame (`STATE`), one for each struct in
+ *   it. An array's items share one frame: their layout depends only on fields outside them. `alloc`
+ *   is the same walk over the values given, in an open space: a member that takes the rest is as
+ *   large as its value, and a static field not given is worked out where a size or a position is
+ *   that field (`solveFor`).
  */
 
 import { Struct } from "./core.ts"
@@ -713,40 +716,54 @@ interface Entry {
   Maker: ViewMaker<View> | undefined
   /** Whether a region (a fence's) gives its size, which a struct must fill unless `prefix` */
   region: boolean
+  /** For a fence of a codec: the codec */
   codec: Codec<unknown> | undefined
+  /** Whether a fence's contents may leave some of its region unused */
   prefix: boolean
+  /** Its size in every view, if it is the same */
   fixedSize: number | undefined
+  /** Its size in every view, at least */
   minSize: number
-  /** Whether it takes the rest of the space */
+  /** Whether it takes the rest of the space: it has no size of its own */
   rest: boolean
-  /** Bytes and fences: the size; arrays: the number of items, or the size in bytes */
+  /**
+   * The size as given, checked as `sizeExpr`: for bytes and fences, in bytes; for an array, items,
+   * or bytes if `array.inBytes`. No size is the rest of the space.
+   */
   sizeInput: Input
   sizeExpr: Expr | undefined
   size: Evaluator | undefined
-  /** Arrays: whether `sizeInput` is in bytes */
-  inBytes: boolean
-  strideInput: Input
-  strideExpr: Expr | undefined
-  stride: Evaluator | undefined
-  strideConst: number | undefined
-  /** Arrays: the item type, for the array class */
-  itemKey: object | undefined
-  itemSize: number | undefined
-  /** Arrays whose class is the same in every view: its stride, and its class */
-  constArray: boolean
-  fixedStride: number | undefined
-  constMaker: ViewMaker<unknown> | undefined
-  /** A class from defineStruct, as a member or a fence's contents: its size, if fixed */
-  legacySize: number | undefined
-  legacyMin: number
+  /** For an array: its items and stride */
+  array: ArrayPlan | undefined
+  /** For a class from defineStruct, as a member or a fence's contents: its layout information */
+  legacy: StructInfo | undefined
   /** Whether a size or a position reads it */
   setsLayout: boolean
   /** Whether a view keeps the value it had when made, for a constraint outside its struct */
   records: boolean
   /** Constraints */
   expected: Live | undefined
+  /** Where the spans a constraint reads start and end, if it reads any */
   spans: ((view: View) => readonly [number, number])[]
-  hasSpan: boolean
+}
+
+/** What an array member has besides an entry's: its items, and how far apart they are */
+interface ArrayPlan {
+  /** Whether its size is in bytes (`byteLength`), not items (`length`) */
+  readonly inBytes: boolean
+  /** The stride as given, checked as `strideExpr`; a number is `strideConst` */
+  readonly strideInput: Input
+  strideExpr: Expr | undefined
+  stride: Evaluator | undefined
+  strideConst: number | undefined
+  /** The item type, for the array class: a scalar type or a struct class */
+  itemKey: object | undefined
+  /** The items' size, if it is the same in every view */
+  itemSize: number | undefined
+  /** The stride, if the array class is the same in every view */
+  fixedStride: number | undefined
+  /** The array class, if it is the same in every view */
+  constMaker: ViewMaker<unknown> | undefined
 }
 
 /** Plans of struct classes from a combinator, by class */
@@ -958,25 +975,14 @@ class Definition {
       rest: false,
       sizeInput: undefined,
       size: undefined,
-      inBytes: false,
-      strideInput: undefined,
-      stride: undefined,
-      strideConst: undefined,
-      itemKey: undefined,
-      itemSize: undefined,
-      constArray: false,
-      fixedStride: undefined,
-      constMaker: undefined,
-      legacySize: undefined,
-      legacyMin: 0,
+      array: undefined,
+      legacy: undefined,
       setsLayout: false,
       records: false,
       offsetExpr: undefined,
       sizeExpr: undefined,
-      strideExpr: undefined,
       expected: undefined,
       spans: [],
-      hasSpan: false,
     }
     let entry: Entry
     if (node === undefined) {
@@ -1002,9 +1008,20 @@ class Definition {
           entry = { ...base, kind: "bytes", sizeInput: node.length } as Entry
           break
         case "array": {
-          entry = { ...base, kind: "array", strideInput: node.byteStride } as Entry
-          entry.inBytes = node.length === undefined && node.byteLength !== undefined
-          entry.sizeInput = entry.inBytes ? node.byteLength : node.length
+          const inBytes = node.length === undefined && node.byteLength !== undefined
+          const array: ArrayPlan = {
+            inBytes,
+            strideInput: node.byteStride,
+            strideExpr: undefined,
+            stride: undefined,
+            strideConst: undefined,
+            itemKey: undefined,
+            itemSize: undefined,
+            fixedStride: undefined,
+            constMaker: undefined,
+          }
+          const sizeInput = inBytes ? node.byteLength : node.length
+          entry = { ...base, kind: "array", sizeInput, array } as Entry
           const of = node.of
           const ofNode = nodeOf(of)
           if (ofNode?.kind === "struct") {
@@ -1025,12 +1042,12 @@ class Definition {
                 `The items of ${where} must have a fixed size: this struct's size depends on its bytes`,
               )
             }
-            entry.itemKey = of
-            entry.itemSize = size
+            array.itemKey = of
+            array.itemSize = size
           } else {
             const scalar = scalarOf(of, `The items of ${where}`)
-            entry.itemKey = scalar
-            entry.itemSize = checkInteger(scalar.BYTE_LENGTH, "BYTE_LENGTH", 1)
+            array.itemKey = scalar
+            array.itemSize = checkInteger(scalar.BYTE_LENGTH, "BYTE_LENGTH", 1)
           }
           break
         }
@@ -1069,9 +1086,7 @@ class Definition {
       return
     }
     // A class from defineStruct, or with a static BYTE_LENGTH: of a fixed size, or the rest
-    const info = classInfo(type)
-    entry.legacySize = info.byteLength
-    entry.legacyMin = info.minByteLength
+    entry.legacy = classInfo(type)
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1239,13 +1254,14 @@ class Definition {
         e.sizeExpr = this.value(e.sizeInput, layoutUse(`The size of ${e.path}`, e.order))
         e.size = evaluator(e.sizeExpr)
       }
-      if (e.kind === "array" && e.strideInput !== undefined) {
+      const a = e.array
+      if (a !== undefined && a.strideInput !== undefined) {
         const what = `The byteStride of ${e.path}`
-        if (typeof e.strideInput === "number") {
-          e.strideConst = checkInteger(e.strideInput, what, 1)
+        if (typeof a.strideInput === "number") {
+          a.strideConst = checkInteger(a.strideInput, what, 1)
         } else {
-          e.strideExpr = this.value(e.strideInput, layoutUse(what, e.order))
-          e.stride = evaluator(e.strideExpr)
+          a.strideExpr = this.value(a.strideInput, layoutUse(what, e.order))
+          a.stride = evaluator(a.strideExpr)
         }
       }
     }
@@ -1308,7 +1324,6 @@ class Definition {
         const value = this.value(node.expected, { kind: "constraint", what, sp, spans })
         e.expected = live(value)
         e.spans = spans
-        e.hasSpan = spans.length > 0
         sp.constraints.push(e)
       }
     }
@@ -1389,7 +1404,7 @@ class Definition {
       const fixed = e.fixedSize !== undefined && !e.optional ? e.fixedSize : undefined
       let minStart: number
       if (e.placement === "end") {
-        if (e.rest || e.optional || (e.fixedSize === undefined && e.sizeInput === undefined)) {
+        if (e.rest || e.optional || (e.fixedSize === undefined && e.sizeExpr === undefined)) {
           throw new TypeError(
             `${e.path} is placed by where it ends, so its size must not depend on its own bytes or space, and it must not be optional`,
           )
@@ -1452,11 +1467,10 @@ class Definition {
           (e.role === "static" && !inItem) ||
           e.records ||
           e.child?.needsState === true ||
-          (e.kind === "array" && !e.constArray),
+          (e.array !== undefined && e.array.fixedStride === undefined),
       )
   }
 
-  /** A size's or a position's value in every view, if it is the same: a number, or a fixed position */
   /** Work out what a member's size is in every view, if it is the same */
   shapeEntry(e: Entry): void {
     switch (e.kind) {
@@ -1465,22 +1479,22 @@ class Definition {
         return
       case "bytes":
         e.fixedSize = constOf(e.sizeExpr)
-        e.rest = e.sizeInput === undefined
+        e.rest = e.sizeExpr === undefined
         e.minSize = e.fixedSize ?? 0
         return
       case "codec":
         e.fixedSize = constOf(e.sizeExpr)
-        e.rest = e.sizeInput === undefined
+        e.rest = e.sizeExpr === undefined
         e.minSize = e.fixedSize ?? 0
         return
       case "struct": {
         // Its own size: its plan's, or a defineStruct class's
         const plan = e.child
-        const ownSize = plan === undefined ? e.legacySize : plan.fixedSize
-        const ownMin = plan === undefined ? e.legacyMin : plan.minSize
+        const ownSize = plan === undefined ? e.legacy!.byteLength : plan.fixedSize
+        const ownMin = plan === undefined ? e.legacy!.minByteLength : plan.minSize
         if (e.region) {
           e.fixedSize = constOf(e.sizeExpr)
-          e.rest = e.sizeInput === undefined
+          e.rest = e.sizeExpr === undefined
           if (ownSize !== undefined && e.fixedSize !== undefined) {
             checkFits(ownSize, e.fixedSize, e.prefix || plan === undefined)
           }
@@ -1499,11 +1513,12 @@ class Definition {
         return
       }
       case "array": {
+        const a = e.array!
         const child = e.child
         const itemSize =
-          child === undefined ? e.itemSize : child.needsState ? undefined : child.fixedSize
-        if (child !== undefined) e.itemSize = itemSize
-        const stride = e.strideConst ?? (e.stride === undefined ? itemSize : undefined)
+          child === undefined ? a.itemSize : child.needsState ? undefined : child.fixedSize
+        if (child !== undefined) a.itemSize = itemSize
+        const stride = a.strideConst ?? (a.stride === undefined ? itemSize : undefined)
         if (stride !== undefined && itemSize !== undefined && stride < itemSize) {
           throw new RangeError(
             `The byteStride of ${e.path} must be at least its items' size, ${itemSize}`,
@@ -1514,19 +1529,20 @@ class Definition {
         }
         const n = constOf(e.sizeExpr)
         if (n !== undefined && stride !== undefined) {
-          if (e.inBytes && n % stride !== 0) {
+          if (a.inBytes && n % stride !== 0) {
             throw new RangeError(
               `The size of ${e.path}, ${n} bytes, is not a whole number of strides of ${stride}`,
             )
           }
-          e.fixedSize = e.inBytes ? n : n * stride
+          e.fixedSize = a.inBytes ? n : n * stride
         }
-        e.rest = e.sizeInput === undefined
+        e.rest = e.sizeExpr === undefined
         e.minSize = e.fixedSize ?? 0
         // The array class, if it is the same in every view
-        e.constArray = stride !== undefined && itemSize !== undefined
-        e.fixedStride = stride
-        if (e.constArray && child === undefined) e.constMaker = arrayMaker(e.itemKey, stride!, e)
+        if (stride !== undefined && itemSize !== undefined) {
+          a.fixedStride = stride
+          if (child === undefined) a.constMaker = arrayMaker(a.itemKey, stride, e)
+        }
         return
       }
     }
@@ -1540,9 +1556,10 @@ class Definition {
     sp.Class = Class
     sp.Maker = viewMaker<View>(Class)
     for (const e of sp.entries) {
-      if (e.kind === "array" && e.child !== undefined) {
-        e.itemKey = e.child.Class
-        if (e.constArray) e.constMaker = arrayMaker(e.child.Class, e.fixedStride!, e)
+      const a = e.array
+      if (a !== undefined && e.child !== undefined) {
+        a.itemKey = e.child.Class
+        if (a.fixedStride !== undefined) a.constMaker = arrayMaker(a.itemKey, a.fixedStride, e)
       }
       if (e.kind === "struct" && e.child !== undefined && !e.separate) e.Maker = e.child.Maker
     }
@@ -1661,16 +1678,17 @@ class Definition {
   arrayInfo(e: Entry): ArrayInfo {
     const node = e.node as ArrayNode
     const of = (e.child === undefined ? node.of : e.child.handle) as AnyMember
+    const a = e.array!
     const stride =
-      e.strideInput === undefined
-        ? (e.itemSize ?? e.child?.fixedSize)
-        : (e.strideConst ?? valueInfo(e.strideExpr!))
+      a.strideInput === undefined
+        ? (a.itemSize ?? e.child?.fixedSize)
+        : (a.strideConst ?? valueInfo(a.strideExpr!))
     return Object.freeze({
       kind: "array",
       of,
-      length: e.inBytes || e.sizeExpr === undefined ? undefined : valueInfo(e.sizeExpr),
+      length: a.inBytes || e.sizeExpr === undefined ? undefined : valueInfo(e.sizeExpr),
       byteLength:
-        e.fixedSize ?? (e.inBytes && e.sizeExpr !== undefined ? valueInfo(e.sizeExpr) : undefined),
+        e.fixedSize ?? (a.inBytes && e.sizeExpr !== undefined ? valueInfo(e.sizeExpr) : undefined),
       byteStride: stride as SizeInfo,
       minByteLength: e.minSize,
       ...one,
@@ -2103,7 +2121,8 @@ function memberSize(
       if (plan === undefined) {
         // A class from defineStruct: of its own size, or the rest
         if (size === undefined) return e.fixedSize ?? restSize(e, room, values, 1)
-        if (e.legacyMin > size) throwTooShort(e.path, e.legacyMin, size)
+        const least = e.legacy!.minByteLength
+        if (least > size) throwTooShort(e.path, least, size)
         return size
       }
       const exact = e.region && !e.prefix
@@ -2240,7 +2259,8 @@ function arraySize(
   room: number,
   values: Values | undefined,
 ): number {
-  let itemSize = e.itemSize
+  const a = e.array!
+  let itemSize = a.itemSize
   let itemFrame: Frame | undefined
   const child = e.child
   if (child !== undefined && child.needsState) {
@@ -2249,10 +2269,10 @@ function arraySize(
   }
   // For alloc, a stride that reads a field not given is the items' size
   const stride =
-    e.strideConst ??
-    (e.stride === undefined
+    a.strideConst ??
+    (a.stride === undefined
       ? itemSize!
-      : layoutValue(e.strideExpr!, e.stride, ctx, frame, itemSize, `The byteStride of ${e.path}`))
+      : layoutValue(a.strideExpr!, a.stride, ctx, frame, itemSize, `The byteStride of ${e.path}`))
   if (stride < itemSize!) {
     throw new RangeError(
       `The byteStride of ${e.path}, ${stride}, is less than its items' size, ${itemSize}`,
@@ -2261,13 +2281,13 @@ function arraySize(
   if (stride < 1)
     throw new RangeError(`The byteStride of ${e.path} must be positive, not ${stride}`)
   let size: number
-  if (e.sizeInput === undefined) {
+  if (e.sizeExpr === undefined) {
     size = restSize(e, room, values, stride)
   } else {
     // For alloc, a length that reads a field not given is the number of items given, or their size
-    const natural = ctx.dv === undefined ? measure(e, values, e.inBytes ? stride : 1) : undefined
+    const natural = ctx.dv === undefined ? measure(e, values, a.inBytes ? stride : 1) : undefined
     const n = layoutValue(e.sizeExpr!, e.size!, ctx, frame, natural, `The size of ${e.path}`)
-    if (e.inBytes) {
+    if (a.inBytes) {
       if (n % stride !== 0) {
         throw new RangeError(
           `${e.path} is ${n} bytes, which is not a whole number of items of ${stride} bytes`,
@@ -2278,9 +2298,9 @@ function arraySize(
       size = n * stride
     }
   }
-  if (e.constMaker === undefined) {
+  if (a.constMaker === undefined) {
     frame.slots[e.index] =
-      itemFrame === undefined ? arrayMaker(e.itemKey, stride, e) : { frame: itemFrame, stride }
+      itemFrame === undefined ? arrayMaker(a.itemKey, stride, e) : { frame: itemFrame, stride }
   }
   return size
 }
@@ -2538,7 +2558,7 @@ function assignItems(e: Entry, items: Items, values: ArrayLike<unknown>): void {
     )
   }
   const plan = itemPlanOf(e)
-  if (plan === undefined && !isStructClass(e.itemKey)) {
+  if (plan === undefined && !isStructClass(e.array!.itemKey)) {
     items.set(Array.from(values))
     return
   }
@@ -2625,7 +2645,7 @@ function baseDescriptorOf(e: Entry): Descriptor {
         },
       }
     case "array": {
-      const constMaker = e.constMaker
+      const constMaker = e.array!.constMaker
       if (constMaker !== undefined) {
         return {
           get() {
@@ -2935,7 +2955,7 @@ function isPresent(view: View, e: Entry): boolean {
 
 /** The plan of an array's items, if they are structs from a combinator */
 function itemPlanOf(e: Entry): StructPlan | undefined {
-  return e.child ?? classPlanOf(e.itemKey)
+  return e.child ?? classPlanOf(e.array!.itemKey)
 }
 
 /**
@@ -3004,9 +3024,9 @@ function updateAll(view: View, sp: StructPlan): void {
     if (isPresent(view, e)) for (const [, v, plan] of inside(view, e)) updateAll(v, plan)
   }
   const present = sp.constraints.filter((e) => isPresent(view, e))
-  for (const e of present) if (!e.hasSpan) write(view, e)
+  for (const e of present) if (e.spans.length === 0) write(view, e)
   // A constraint whose span covers another's bytes is written after it
-  const pending = present.filter((e) => e.hasSpan)
+  const pending = present.filter((e) => e.spans.length > 0)
   const where = new Map(
     pending.map((e) => {
       const start = offsetIn(view, e)
