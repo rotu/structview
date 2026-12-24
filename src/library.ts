@@ -128,6 +128,31 @@ export interface Environment {
   readonly calcs?: { readonly [name: string]: (...args: any[]) => number }
 }
 
+/** The names of the types that a type refers to */
+type NamesIn<T> = T extends string
+  ? T
+  : T extends { readonly fields: readonly (infer F)[] }
+    ? F extends { readonly type: infer X }
+      ? NamesIn<X>
+      : never
+    : T extends { readonly array: infer Item }
+      ? NamesIn<Item>
+      : T extends { readonly base: infer Base }
+        ? NamesIn<Base>
+        : never
+
+/**
+ * An error, for TypeScript, if a type of the library `L` refers to one it does not declare: its
+ * argument is then missing a property that says which
+ */
+export type NamesDeclared<L> = L extends { readonly types: infer T }
+  ? string extends keyof T // a library whose names are not known
+    ? unknown
+    : [Exclude<NamesIn<T[keyof T]>, keyof T>] extends [never]
+      ? unknown
+      : { readonly "The library does not declare": Exclude<NamesIn<T[keyof T]>, keyof T> }
+  : unknown
+
 // ---------------------------------------------------------------------------------------------
 // What a type reads as
 

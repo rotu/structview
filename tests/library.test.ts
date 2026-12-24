@@ -401,6 +401,57 @@ describe("structView", () => {
   })
 })
 
+describe("a struct type is a class", () => {
+  const { Packet, Point } = bind(packets, environment)
+
+  test("new makes a view, as read does", () => {
+    const p = new Packet(packetBytes)
+    expect(p).toBeInstanceOf(Packet)
+    expect(Packet.name).toBe("Packet")
+    expect(decode(p)).toEqual(packetValues)
+    expectTypeOf(p.points.item(0).x).toBeNumber()
+    expect(() => new Packet(packetBytes.subarray(1))).toThrow(RangeError)
+  })
+
+  test("it can be extended, with members inferred in the methods", () => {
+    class Vector extends Point {
+      /** Set by each instance, so it shows that the constructor runs */
+      readonly scale = 2
+      get norm(): number {
+        expectTypeOf(this.x).toBeNumber()
+        return Math.hypot(this.x, this.y) * this.scale
+      }
+    }
+    const bytes = new Uint8Array([3, 4, 5])
+    for (const v of [
+      new Vector(bytes.subarray(0, 2)),
+      Vector.read(bytes.subarray(0, 2)),
+      Vector.readPrefix(bytes),
+    ]) {
+      expectTypeOf(v).toEqualTypeOf<Vector>()
+      expect(v).toBeInstanceOf(Vector)
+      expect(v.norm).toBe(10)
+      expect(structByteLength(v)).toBe(2)
+    }
+    const v = new Vector(bytes.subarray(0, 2))
+    v.x = 0
+    expect([bytes[0], v.norm]).toEqual([0, 8])
+  })
+
+  test("a struct in another is a plain view: extending its class does not reach it", () => {
+    class Vector extends Point {
+      get norm(): number {
+        return Math.hypot(this.x, this.y)
+      }
+    }
+    const { origin } = new Packet(packetBytes)
+    expect(origin).toBeInstanceOf(Point)
+    expect(origin).not.toBeInstanceOf(Vector)
+    // but one can be made of it
+    expect(new Vector(structBytes(origin)).norm).toBe(Math.hypot(9, 8))
+  })
+})
+
 describe("json", () => {
   const { Packet } = bind(packets, environment, json)
 
@@ -600,6 +651,25 @@ describe("binding checks a library", () => {
     expect(() => bind(packets, { ...environment, types })).toThrow(/Sum/)
     // @ts-expect-error a calc is missing
     expect(() => bind(packets, { types: environment.types, calcs: {} })).toThrow(/twice/)
+  })
+
+  test("a misspelled type is a type error too, wherever it is", () => {
+    const u8 = { size: 1 }
+    const field = { types: { u8, S: { fields: [{ name: "a", type: "u9" }] } } } as const
+    // @ts-expect-error no type u9
+    expect(() => bind(field, standard)).toThrow(/no type u9/)
+    const item = {
+      types: {
+        u8,
+        S: { fields: [{ name: "a", type: { array: { base: "u9", value: 1 }, length: 1 } }] },
+      },
+    } as const
+    // @ts-expect-error no type u9
+    expect(() => bind(item, standard, object)).toThrow(/no type u9/)
+    const inCall = () =>
+      // @ts-expect-error a library written in the call
+      bind({ types: { u8, S: { fields: [{ name: "a", type: "S2" }] } } }, standard)
+    expect(inCall).toThrow(/no type S2/)
   })
 
   test("sizes and offsets read static fields placed before them", () => {

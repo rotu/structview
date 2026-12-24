@@ -11,7 +11,8 @@ import {
   LENGTH as importedLENGTH,
   OFFSET as importedOFFSET,
 } from "./internals.ts"
-import type { Interpretation, Items } from "./library-interpret.ts"
+import type { StructSource } from "./layout.ts"
+import type { Interpretation, Items, Locate, Make } from "./library-interpret.ts"
 import type { Shape } from "./library.ts"
 import type { Frame } from "./library-plan.ts"
 
@@ -101,7 +102,7 @@ function framedMaker(
  */
 export const structView: ShapedInterpretation<"view"> = {
   struct(members) {
-    const View = class extends Struct {}
+    const View = structClass()
     for (const { name, get, set } of members) {
       Object.defineProperty(View.prototype, name, {
         get(this: Framed) {
@@ -117,7 +118,15 @@ export const structView: ShapedInterpretation<"view"> = {
       })
     }
     const Maker = framedMaker(View.prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
-    return (frame) => new Maker(frame)
+    const make: Make = (frame) => new Maker(frame)
+    viewClasses.set(make, View)
+    return make
+  },
+  entry(name, make, locate) {
+    const View = viewClasses.get(make)!
+    View[LOCATE] = locate
+    Object.defineProperty(View, "name", { value: name, configurable: true })
+    return View
   },
   array(items) {
     const { prototype } = arrayViewClass(items)
@@ -125,6 +134,37 @@ export const structView: ShapedInterpretation<"view"> = {
     const Maker = framedMaker(prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
     return (frame) => new Maker(frame)
   },
+}
+
+/** The class of the views that each function from `structView.struct` makes */
+const viewClasses = new WeakMap<Make, ReturnType<typeof structClass>>()
+
+/** How a class finds where everything is in a source: given once the library is bound */
+const LOCATE: unique symbol = Symbol("structview.locate")
+
+/**
+ * The class of a struct type. `new` views a source that holds exactly one; views nested in others
+ * are made without it, as those of other classes are (`viewMaker` in internals.ts).
+ */
+function structClass() {
+  return class View extends Struct {
+    /** Only a named type has one: a struct written in place is not made by itself */
+    static [LOCATE]: Locate | undefined
+
+    constructor(source: StructSource) {
+      const frame = View[LOCATE]!(source, true)
+      const { dataView, byteOffset, byteLength } = frame
+      super({ buffer: dataView.buffer, byteOffset, byteLength })
+      ;(this as unknown as Framed)[FRAME] = frame
+    }
+    static read(source: StructSource): unknown {
+      return new this(source)
+    }
+    static readPrefix(source: StructSource): unknown {
+      const { dataView, byteOffset, byteLength } = View[LOCATE]!(source, false)
+      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
+    }
+  }
 }
 
 function arrayViewClass({ count, get, set }: Items): { readonly prototype: object } {

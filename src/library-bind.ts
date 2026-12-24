@@ -3,10 +3,17 @@
 import { Struct, structByteLength } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
 import type { StructSource } from "./layout.ts"
-import { interpret, type Interpretation, type Make } from "./library-interpret.ts"
+import { interpret, type Interpretation, type Locate, type Make } from "./library-interpret.ts"
 import { structView, type ShapedInterpretation } from "./library-shapes.ts"
-import type { Environment, EnvironmentFor, Library, Reads, Shape } from "./library.ts"
-import { frameOf, planLibrary, type Plan } from "./library-plan.ts"
+import type {
+  Environment,
+  EnvironmentFor,
+  Library,
+  NamesDeclared,
+  Reads,
+  Shape,
+} from "./library.ts"
+import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
 
 /** What reads the structs and arrays of one type of a library */
 export interface Reader<T> {
@@ -21,14 +28,46 @@ export interface Reader<T> {
   readPrefix(source: StructSource): T
 }
 
-/** What `bind` gives for a library: a reader for each struct and array type in it */
+/**
+ * The class of a struct type, which `bind` gives for struct views. It can be extended, with methods
+ * and getters of your own: views it makes are instances of the class you extend it with. Structs
+ * nested in others are not: they are plain views.
+ *
+ * @example
+ *   class Point extends bind(library, standard).Point {
+ *     get norm(): number {
+ *       return Math.hypot(this.x, this.y)
+ *     }
+ *   }
+ *   new Point(bytes).norm
+ */
+export interface StructClass<View> {
+  /**
+   * A view of `source`, which must hold exactly one
+   *
+   * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
+   *   is not a non-negative integer
+   */
+  new (source: StructSource): View
+  readonly prototype: View
+  /** The same as `new` */
+  read<T>(this: new (source: StructSource) => T, source: StructSource): T
+  /** As `new`, for the start of a `source` that may hold more */
+  readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
+}
+
+/** What `bind` gives for a library: a class or a reader for each struct and array type in it */
 export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
   ? {
       readonly [
         K in keyof T as T[K] extends { readonly fields: unknown } | { readonly array: unknown }
           ? K
           : never
-      ]: Reader<Reads<L, E, K, S>>
+      ]: S extends "view"
+        ? T[K] extends { readonly fields: unknown }
+          ? StructClass<Reads<L, E, K, S>>
+          : Reader<Reads<L, E, K, S>>
+        : Reader<Reads<L, E, K, S>>
     }
   : never
 
@@ -60,7 +99,7 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *     },
  *   } as const
  *   const { Point } = bind(library, standard)
- *   const p = Point.read(bytes)
+ *   const p = new Point(bytes)
  *   p.x += 1
  *   bind(library, standard, object).Point.read(bytes) // { x: 2, y: 3 }
  *
@@ -70,16 +109,20 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *   something the library needs
  */
 export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
-  library: L,
+  library: L & NamesDeclared<L>,
   environment: E,
 ): Bound<L, E, "view">
 export function bind<
   const L extends Library,
   const E extends EnvironmentFor<L>,
   const S extends Shape,
->(library: L, environment: E, interpretation: ShapedInterpretation<S>): Bound<L, E, S>
+>(
+  library: L & NamesDeclared<L>,
+  environment: E,
+  interpretation: ShapedInterpretation<S>,
+): Bound<L, E, S>
 export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
-  library: L,
+  library: L & NamesDeclared<L>,
   environment: E,
   interpretation: Interpretation,
 ): BoundUnknown<L>
@@ -90,12 +133,15 @@ export function bind(
 ): unknown {
   const plans = planLibrary(library, environment as Environment)
   const made = new Map<Plan, Make>()
-  const readers: Record<string, Reader<unknown>> = {}
+  const bound: Record<string, unknown> = {}
   for (const [name, plan] of plans) {
     if (plan.kind === "basic") continue
     const make = interpret(plan, interpretation, made)
-    const read = (source: StructSource, exact: boolean): unknown => {
+    const locate: Locate = (source, exact): Frame => {
       // Checks the source, as a view of a layout does
+      if (typeof source !== "object" || source === null) {
+        throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
+      }
       const region = new Struct("buffer" in source ? source : { buffer: source })
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
       const space = structByteLength(region)
@@ -105,12 +151,15 @@ export function bind(
           `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use readPrefix to read the start of the bytes.`,
         )
       }
-      return make(frame)
+      return frame
     }
-    readers[name] = Object.freeze({
-      read: (source: StructSource) => read(source, true),
-      readPrefix: (source: StructSource) => read(source, false),
-    })
+    bound[name] =
+      plan.kind === "struct" && interpretation.entry !== undefined
+        ? interpretation.entry(name, make, locate)
+        : Object.freeze({
+            read: (source: StructSource) => make(locate(source, true)),
+            readPrefix: (source: StructSource) => make(locate(source, false)),
+          })
   }
-  return Object.freeze(readers)
+  return Object.freeze(bound)
 }

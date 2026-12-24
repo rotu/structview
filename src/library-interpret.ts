@@ -7,6 +7,7 @@
  *   struct and array.
  */
 
+import type { StructSource } from "./layout.ts"
 import {
   Frame,
   frameOf,
@@ -51,7 +52,18 @@ export interface Items {
 export interface Interpretation {
   struct(members: readonly Member[]): (struct: Frame) => unknown
   array(items: Items): (array: Frame) => unknown
+  /**
+   * What `bind` gives for a struct type, if not an object with `read` and `readPrefix`
+   *
+   * @param name The type's name
+   * @param make What `struct` gave for it
+   * @param locate Finds where everything is in a source, which must be filled if `exact`
+   */
+  entry?(name: string, make: (struct: Frame) => unknown, locate: Locate): unknown
 }
+
+/** Where everything in a struct is, in the bytes it is read from */
+export type Locate = (source: StructSource, exact: boolean) => Frame
 
 /** What makes a struct or an array of a plan, from its frame */
 export type Make = (frame: Frame) => unknown

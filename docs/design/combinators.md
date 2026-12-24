@@ -155,7 +155,7 @@ A member gets and sets itself, wherever it is, so an interpretation sees no offs
 
 |  | A struct becomes | An array becomes |
 | --- | --- | --- |
-| `structView`, the default | a `Struct` with getters and setters | an array view, with `item(i)` |
+| `structView`, the default | an instance of a class, with getters and setters | an array view, with `item(i)` |
 | `object` | a plain object, read now | a JavaScript array, read now |
 | `json` | a proxy that looks like a plain object, live over the bytes | a proxy that looks like a JavaScript array |
 
@@ -163,6 +163,21 @@ A member gets and sets itself, wherever it is, so an interpretation sees no offs
 - **What a basic type reads as passes through.** An environment that reads a `u16le` as something else gives the same structs and arrays with that in place of each, and TypeScript infers it.
 - **`json` cannot do what bytes cannot:** add a member, grow an array, or change a read-only member. Each is a `TypeError`. `structuredClone` does not take a proxy.
 - **An interpretation of a program's own** is any object with the two functions. Whether to make that public is open: the frame it is given is not settled.
+
+### Struct classes
+
+For struct views, `bind` gives a class for each struct type:
+
+```ts
+class Packet extends bind(library, environment).Packet {
+  get farthest(): number {
+    return Math.max(...[...this.points].map((p) => Math.hypot(p.x, p.y)))
+  }
+}
+new Packet(bytes).farthest
+```
+
+The library still names no class, so the types stay data; the class is what the `structView` interpretation makes of one. `new` views a source that holds exactly one struct, and `Packet.readPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
 
 ### Building a library
 
@@ -204,9 +219,10 @@ A scope has no maker for each type (`d.u16()`), since the core does not know the
 
 What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. The one object model is `View`, live over the bytes.
 
-- A library written by hand, `as const`, needs nothing more.
+- **TypeScript has to see the library's exact strings.** It does for one written `as const`, or in the call to `bind`; and for a `.jsonc` file imported with [Motherload](https://motherload.dev), which types a data file as if it were written `as const` (it needs TypeScript 7.1, and does not take `.json`). These are the ways a library is expected to be written.
 - A builder's reference from one type to another carries the target's type, only for TypeScript, since its name is not known until the library is built.
-- A `.json` file imported into TypeScript loses its types: strings are widened, so a `"u16le"` is only a `string`. Its library can be bound and read, but its members have no types unless they are generated.
+- **Elsewhere the types are lost, not the library.** TypeScript widens the strings of an ordinary `.json` import, so a `"u16le"` is only a `string`, and knows nothing of JSON parsed at run time. Such a library can be bound and read, but its members have no types.
+- **A name that is not declared is a type error,** as well as an error when the library is bound.
 
 These were checked in throwaway prototypes: a round trip of IPv4 and BMP structs through JSON, inference through references between structs, calcs checked by name and number of arguments, a recursive struct written by hand, one library bound to two environments, WGSL as a third, and one list of types with fixed, worked out, and accepted values, in place and by name.
 
@@ -234,7 +250,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | --- | --- |
 | Declaring types | A builder makes a **library**, plain data (see [Libraries and environments](#libraries-and-environments)). `struct(members)` for a struct whose members are types; `obj((d) => ({ params, fields, byteLength }))` for one whose members refer to one another: the callback gets the struct's **scope**, `d`, which makes members with an identity the rest of the definition can use, and returns the definition: its `fields`, in order, its `params` (what it needs to be read or made; see Params), and optionally its `byteLength`. `params` and `byteLength` may be left out. `struct(fields)` is `obj(() => ({ fields }))`. The combinator is `obj`, not `struct`, so that the definition's record is not mistaken for a struct's members; a shorter spelling, such as a callback that returns fields alone, may come later as sugar. Inside a scope, `d.struct(members)`, `d.union(members)` and `d.obj(...)` make nested structs, which are part of the layout and have no name of their own. |
 | Spelling in this table | Rows below write `le.u16`, `d.u16()`, `view(T, source)`, `d.const(d.u16, value)`, `d.checksum(...)`, and calcs as functions, as the code has them now. In a library they are `d.field(u16le)`, `net.T.view(source)`, a field of a type with a `base` (see [Expectations](#expectations)), and `d.call(double, n)`. A layout is a struct type. The rules are the same. |
-| Methods | A layout is data, so it names no class for its views, and views have no methods of their own: what would be one is a function that takes a view. That works for a nested struct's view as for any other. |
+| Methods | A type is data, so it names no class for its views. A program can extend the class that `bind` gives (see [Struct classes](#struct-classes)), which reaches the views made with it, and not those nested in other structs. A function that takes a view works for any. |
 | Access | **There is one walk over the bytes,** and what it makes is a live view unless another [interpretation](#interpretations) is asked for. A bound struct has `view(source)` and `viewPrefix(source)`, `alloc(params)` for a view of a new struct, and `measure(source)` for how many bytes it takes. In the code now these are functions that take the layout first. Every struct has `view` and `alloc`. It has `measure` only if its own bytes tell its size, so one that takes the rest of its space, or has a trailer placed from the end, has none, and TypeScript says so where it can tell. A list of variable-size items can be iterated in a view, but has no `item(i)`; a member after it is found by going through the list when the view is made, unless the list's size in bytes is given. |
 | Values as objects | **`decode(view)` and `encode(view, values)` are ordinary functions,** which copy values between a struct and a JavaScript object, recursively. They use a struct's properties and know nothing of layouts, so they work on any struct, one from `defineStruct` too, and are no part of the core. `encode` changes no layout: arrays and bytes keep their length, and it skips the fields that `update` writes. To keep a struct whose buffer will be reused, copying its bytes and viewing the copy does as well. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. It is made when a library is bound, and is not part of the API, so it can change. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. Generated classes are no faster in the first case and still slower than the lookup in the second (88 ns). In the draft it is what the `structView` interpretation does, and the core knows nothing of it. |
