@@ -9,9 +9,9 @@ import { bind } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import { gltf, gltfTypes } from "./gltf.schema.ts"
+import { glb as library, glbTypes } from "./glb.schema.ts"
 
-const { Glb } = bind(gltf, { types: { ...standard.types, ...gltfTypes } })
+const { Glb } = bind(library, { types: { ...standard.types, ...glbTypes } })
 
 /** A triangle, whose vertices have a position and a color, interleaved */
 const vertices = [
@@ -64,7 +64,7 @@ function glbBytes(json: string, chunks: readonly (readonly [string, Uint8Array])
 
 const triangle = glbBytes(JSON.stringify(asset), [["BIN", vertexBytes()]])
 
-describe("glTF", () => {
+describe("GLB", () => {
   test("reads the header, the JSON, and the buffer", () => {
     const glb = new Glb(triangle)
     expect(check(glb)).toEqual([])

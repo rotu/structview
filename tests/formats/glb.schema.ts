@@ -2,16 +2,16 @@
  * @file A binary glTF 2.0 file (`.glb`): a header, a chunk of JSON, and the chunks after it, the
  *   first of which holds the buffer that the JSON describes, if there is one. The library is plain
  *   data, and what its own types mean, which JSON cannot hold, is beside it. It needs no imports.
- *   Bind it to an environment whose `types` include `gltfTypes`.
+ *   Bind it to an environment whose `types` include `glbTypes`.
  */
 
 /** The format, as data */
-export const gltf = {
+export const glb = {
   types: {
     u32le: { size: 4 },
     utf8: {},
     bytes: {},
-    "gltf.json": {},
+    "glb.json": {},
     ChunkLength: { base: "u32le" },
     Glb: {
       size: { ref: "length" },
@@ -29,7 +29,7 @@ export const gltf = {
       fields: [
         { name: "length", type: "ChunkLength", role: "static" },
         { name: "type", type: { base: "utf8", value: "JSON" }, size: 4 },
-        { name: "data", type: "gltf.json", size: { ref: "length" } },
+        { name: "data", type: "glb.json", size: { ref: "length" } },
       ],
     },
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
@@ -44,12 +44,12 @@ export const gltf = {
   },
 } as const
 
-/** What the types in `gltf` mean, where the library does not say */
-export const gltfTypes = {
+/** What the types in `glb` mean, where the library does not say */
+export const glbTypes = {
   /** Every chunk is padded to a multiple of 4 bytes, and its length counts the padding */
   ChunkLength: { accepts: (length: number): boolean => length % 4 === 0 },
   /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
-  "gltf.json": {
+  "glb.json": {
     read: (dataView: DataView, byteOffset: number, byteLength: number): string =>
       new TextDecoder()
         .decode(new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength))
