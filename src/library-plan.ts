@@ -462,7 +462,7 @@ class Planner {
       params: this.params(type, name, names, what, entries, spaceMatters),
       needsSpace: spaceMatters,
       needsParams:
-        Object.values(type.params ?? {}).some((p) => "ref" in p) ||
+        (type.params ?? []).some((p) => typeof p === "string" || "ref" in p) ||
         entries.some((e) => e.plan.kind !== "basic" && e.plan.needsParams),
       expects: entries.some((e) => expectsSomething(e.plan)),
       fixedSize: type.size === undefined ? extent : fixed,
@@ -489,31 +489,45 @@ class Planner {
         `${what} lists params, but it has no name: they are among those of the struct it is in`,
       )
     }
-    const params = Object.entries(type.params ?? {}).map(([param, value]): Param => {
+    const params: Param[] = []
+    for (const declared of type.params ?? []) {
+      const param = typeof declared === "string" ? declared : declared.name
+      if (params.some((p) => p.name === param)) {
+        throw new TypeError(`${what} has two params named ${param}`)
+      }
       if (entries.some((e) => e.name === param && e.plan.kind !== "basic" && e.plan.needsParams)) {
         throw new TypeError(`${what} has a param ${param}, the name of a member that takes params`)
       }
-      if (!("ref" in value)) return { name: param, entry: undefined }
-      const entry = names.entries.get(value.ref)
+      if (typeof declared !== "string" && !("ref" in declared)) {
+        params.push({ name: param, entry: undefined })
+        continue
+      }
+      if (typeof declared === "string" && declared.includes(".")) {
+        throw new TypeError(
+          `${what} has a param ${declared}, a path: give it a name, as ${paramFor(declared)}`,
+        )
+      }
+      const ref = typeof declared === "string" ? declared : declared.ref
+      const entry = names.entries.get(ref)
       if (entry === undefined || entry.plan.kind !== "basic" || !entry.readOnly) {
-        throw new TypeError(`${what} has a param ${param}: ${value.ref} is not a read-only field`)
+        throw new TypeError(`${what} has a param ${param}: ${ref} is not a read-only field`)
       }
       if (fixedValue(entry) !== undefined) {
-        throw new TypeError(`${what} has a param ${param}, but ${value.ref} always has one value`)
+        throw new TypeError(`${what} has a param ${param}, but ${ref} always has one value`)
       }
-      return { name: param, entry }
-    })
+      params.push({ name: param, entry })
+    }
     for (const e of names.entries.values()) {
       if (e.slot === undefined || fixedValue(e) !== undefined) continue
       if (!params.some((p) => p.entry === e)) {
         throw new TypeError(
-          `The layout of ${what} reads ${e.path}, so its params must list it, as { "ref": "${e.path}" }`,
+          `The layout of ${what} reads ${e.path}, so its params must list it, as ${paramFor(e.path)}`,
         )
       }
     }
     if (spaceMatters && !params.some((p) => p.entry === undefined)) {
       throw new TypeError(
-        `The layout of ${what} depends on the space it is given, so its params must list it, as { "space": true }`,
+        `The layout of ${what} depends on the space it is given, so its params must list it, as { "name": "size", "space": true }`,
       )
     }
     return params
@@ -778,6 +792,12 @@ class Planner {
     const slot = side === "end" ? (e.endSlot ??= names.slots++) : (e.startSlot ??= names.slots++)
     return (scope) => scope[slot]
   }
+}
+
+/** How a struct's params list a field, for messages */
+function paramFor(path: string): string {
+  const name = path.slice(path.lastIndexOf(".") + 1)
+  return name === path ? `"${path}"` : `{ "name": "${name}", "ref": "${path}" }`
 }
 
 const givesValue = (x: Expectation) => x.fixed !== undefined || x.value !== undefined

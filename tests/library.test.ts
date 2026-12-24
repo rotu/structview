@@ -34,18 +34,18 @@ const packets = {
       ],
     },
     Name: {
-      params: { n: { ref: "n" } },
+      params: ["n"],
       fields: [
         { name: "n", type: "u8", role: "static" },
         { name: "text", type: "utf8", size: { ref: "n" } },
       ],
     },
     Packet: {
-      params: {
-        count: { ref: "info.count" },
-        width: { ref: "info.width" },
-        size: { space: true },
-      },
+      params: [
+        { name: "count", ref: "info.count" },
+        { name: "width", ref: "info.width" },
+        { name: "size", space: true },
+      ],
       fields: [
         { name: "start", type: "Magic" },
         { name: "version", type: "Version" },
@@ -427,10 +427,7 @@ function readFields(
   size?: unknown,
 ): unknown {
   const statics = fields.filter((f) => f.role === "static")
-  const params = {
-    space: { space: true },
-    ...Object.fromEntries(statics.map((f) => [f.name, { ref: f.name }])),
-  }
+  const params = [{ name: "space", space: true }, ...statics.map((f) => f.name)]
   const library = {
     types: { ...standardTypes, S: { fields, params, ...(size !== undefined && { size }) } },
   } as unknown as Library & { types: { S: { fields: [] } } }
@@ -842,11 +839,17 @@ describe("binding checks a library", () => {
   test("a struct lists as its params all that its layout reads", () => {
     const n = { name: "n", type: "u8", role: "static" }
     const data = { name: "data", type: "bytes", size: { ref: "n" } }
-    fails({ S: { fields: [n, data] } }, /reads n, so its params must list it, as { "ref": "n" }/)
-    fails({ S: { fields: [{ name: "all", type: "bytes" }] } }, /as { "space": true }/)
+    fails({ S: { fields: [n, data] } }, /reads n, so its params must list it, as "n"/)
+    fails(
+      { S: { fields: [{ name: "all", type: "bytes" }] } },
+      /as { "name": "size", "space": true }/,
+    )
     fails({ S: { fields: [{ name: "a", type: "u8", optional: true }] } }, /depends on the space/)
     // so does one that holds such a struct
-    const Rest = { fields: [{ name: "all", type: "bytes" }], params: { size: { space: true } } }
+    const Rest = {
+      fields: [{ name: "all", type: "bytes" }],
+      params: [{ name: "size", space: true }],
+    }
     fails({ Rest, S: { fields: [{ name: "rest", type: "Rest" }] } }, /The layout of S depends/)
     // but not one that gives it its size
     const sized = { fields: [{ name: "rest", type: "Rest", size: 4 }] }
@@ -854,10 +857,17 @@ describe("binding checks a library", () => {
       bind({ types: { bytes: {}, Rest, S: sized } } as Library, standard as never),
     ).not.toThrow()
     const a = { name: "a", type: "u8" }
-    fails({ S: { fields: [a], params: { a: { ref: "a" } } } }, /a is not a read-only field/)
+    fails({ S: { fields: [a], params: ["a"] } }, /a is not a read-only field/)
     const fixed = { name: "a", type: { base: "u8", value: 1 } }
-    fails({ S: { fields: [fixed], params: { a: { ref: "a" } } } }, /always has one value/)
-    const inner = { name: "in", type: { fields: [n], params: { n: { ref: "in.n" } } } }
+    fails({ S: { fields: [fixed], params: ["a"] } }, /always has one value/)
+    // one in a struct written in place has a path, and so a name of its own as a param
+    const at = { name: "in", type: { fields: [n] } }
+    const sizedBy = { ...data, size: { ref: "in.n" } }
+    const named = { name: "n", ref: "in.n" }
+    fails({ S: { fields: [at, sizedBy] } }, /as { "name": "n", "ref": "in.n" }/)
+    fails({ S: { fields: [at, sizedBy], params: ["in.n"] } }, /a path: give it a name, as { "name"/)
+    fails({ S: { fields: [at, sizedBy], params: [named, named] } }, /two params named n/)
+    const inner = { name: "in", type: { fields: [n], params: [{ name: "n", ref: "in.n" }] } }
     fails({ S: { fields: [inner] } }, /lists params, but it has no name/)
   })
 

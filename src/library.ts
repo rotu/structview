@@ -29,7 +29,12 @@ export type Argument =
   | { readonly span: readonly [from: Value, to: Value] }
 
 /** What a struct needs to be made: a read-only field in it, or the size of the space it is given */
-export type ParamDeclaration = { readonly ref: string } | { readonly space: true }
+export type ParamDeclaration =
+  /** A field of the struct, under its own name */
+  | string
+  /** A field at a path, such as one in a struct written in place */
+  | { readonly name: string; readonly ref: string }
+  | { readonly name: string; readonly space: true }
 
 /** A type: the name of one the library declares, or one written in place */
 export type TypeRef = string | TypeDeclaration
@@ -59,11 +64,11 @@ export interface StructDeclaration {
   /** The struct's size, if it is not where its last member ends */
   readonly size?: Value
   /**
-   * What the struct needs to be made, by name: each field that a size or an offset in it reads, and
-   * its space, if what is in it depends on that. A struct written in place has none: they are among
-   * those of the struct it is in.
+   * What the struct needs to be made: each field that a size or an offset in it reads, and its
+   * space, if what is in it depends on that. `alloc` takes them by name. A struct written in place
+   * has none: they are among those of the struct it is in.
    */
-  readonly params?: { readonly [name: string]: ParamDeclaration }
+  readonly params?: readonly ParamDeclaration[]
 }
 export interface FieldDeclaration {
   readonly name: string
@@ -316,22 +321,27 @@ type AtPath<L, E, D, Path> = Path extends `${infer Head}.${infer Rest}`
     ? Reads<L, E, T, "object">
     : never
 
-type OwnParams<L, E, D> = D extends { readonly params: infer P }
+type ParamName<P> = P extends string ? P : NameOf<P>
+/** What a param is of: a field, by its path, or `never` for the space */
+type ParamPath<P> = P extends string ? P : P extends { readonly ref: infer Path } ? Path : never
+
+type OwnParams<L, E, D> = D extends { readonly params: readonly (infer P)[] }
   ? {
-      readonly [K in keyof P]: P[K] extends { readonly ref: infer Path }
-        ? AtPath<L, E, D, Path>
-        : number
+      readonly [X in P as ParamName<X>]: [ParamPath<X>] extends [never]
+        ? number
+        : AtPath<L, E, D, ParamPath<X>>
     }
   : {}
 
 /** As a member, a struct is given its space by its place */
-type OwnParamsAsMember<L, E, D> = D extends { readonly params: infer P }
+type OwnParamsAsMember<L, E, D> = D extends { readonly params: readonly (infer P)[] }
   ? {
-      readonly [K in keyof P as P[K] extends { readonly space: true } ? never : K]: P[K] extends {
-        readonly ref: infer Path
-      }
-        ? AtPath<L, E, D, Path>
-        : never
+      readonly [X in P as X extends { readonly space: true } ? never : ParamName<X>]: AtPath<
+        L,
+        E,
+        D,
+        ParamPath<X>
+      >
     }
   : {}
 

@@ -53,7 +53,7 @@ const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
           "size": { "calc": "area", "args": [{ "ref": "width" }, { "ref": "height" }] }
         }
       ],
-      "params": { "width": { "ref": "width" }, "height": { "ref": "height" } }
+      "params": ["width", "height"]
     },
     "Packet": {
       "fields": [
@@ -80,7 +80,7 @@ The spelling is a sketch. What it settles:
 - **Everything is a type, in one list.** There are three kinds: a **basic** type, which the environment reads and writes; a type with a **`base`**, which has the bytes of another type and says what they should hold; and a **struct**, which has `fields`. A field names its type the same way whichever kind it is, so a struct in a struct needs no notation of its own.
 - **A library is complete.** A type or a calc that it uses and does not declare is an error when it is bound.
 - **References to fields are paths** from the start of the named struct they are in, `"info.width"` for a field of a struct written in place in it. A path never leaves the named struct, so a struct means the same wherever it is used, and two structs can use the same field names.
-- **Fields are an array,** since JSON does not promise to keep an object's keys in order.
+- **Fields are an array,** since JSON does not promise to keep an object's keys in order. A struct's params are one too, though their order means nothing, so that everything in a struct is a list of what has a name. Only the library's own `types` and `calcs` are keyed by name.
 - **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each one it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: structs, unions, arrays, optional members, sizes, positions, params, and expectations.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
 - **Types can be written in place.** `{ "base": "u8", "value": 0 }` where a name would go is a type without a name, for a constant used once. So is a struct used once, and an array. A type that needs something from the environment has a name, since that is how the environment finds it.
@@ -232,7 +232,7 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 
 - **`alloc` takes params, and TypeScript infers them** from the library: a struct's own, by name, and those of its members that take some, by the member's name. For an array it is a list, with the params of each item in order: `{ count: 2, names: [{ n: 2 }, { n: 3 }] }`.
 - **It works sizes out with the walk that reads them,** with the params in place of the bytes that are not there yet. So making and reading a struct cannot disagree about where things are.
-- **A struct's `params` list each field that its layout reads, and its space if what is in it depends on that.** One left out is an error when the library is bound, and the message says what to add. This holds for a library that is only read, too.
+- **A struct's `params` list each field that its layout reads, and its space if what is in it depends on that.** A field of the struct is listed by its name, `"width"`; one in a struct written in place by a name and its path, `{ "name": "width", "ref": "info.width" }`; and the space as `{ "name": "size", "space": true }`. One left out is an error when the library is bound, and the message says what to add. This holds for a library that is only read, too.
 - **A value that does not fit is an error:** a param of 300 in a `u8` is a `RangeError`, and so is a fixed value, when the library is bound. This is found by writing the value and reading it back, so a basic type's `read` must give back what its `write` was given.
 - **`update` writes values in the order they need:** what is in nested structs first, and a checksum over another checksum after it. One worked out from itself is a `TypeError`. That includes a checksum whose span covers it, as IPv4's header checksum does, which counts itself as 0.
 - **They act on a whole struct.** A field of a struct written in place can depend on what is around it, so `check(p.info)` is an error for such a struct, and `check(p.tile)`, whose type has a name, is not.
@@ -275,7 +275,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Values as objects | **`decode(view)` and `encode(view, values)` are ordinary functions,** which copy values between a struct and a JavaScript object, recursively. They use a struct's properties and know nothing of layouts, so they work on any struct, one from `defineStruct` too, and are no part of the core. `encode` changes no layout: arrays and bytes keep their length, a static field must have the value it has, and it skips the fields that `update` writes. To keep a struct whose buffer will be reused, copying its bytes and viewing the copy does as well. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. It is made when a library is bound, and is not part of the API, so it can change. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. Generated classes are no faster in the first case and still slower than the lookup in the second (88 ns). These were measured on the code before libraries. It is what the `structView` interpretation does, and the core knows nothing of it. |
 | Params | **A struct lists what it needs, by name,** so TypeScript infers the names and types, and the argument types of `alloc` follow from them. A param is a **static field**, which is read from the bytes, and which `alloc` takes and writes; or the struct's **space**, which comes from the bytes' size, and which `alloc` takes. Every field that the layout reads (a size, an offset, the struct's size) must be listed, and so must the space if the layout depends on it (a member that takes the rest, an optional member, or a calc that reads it, in a struct with no `size`): what a struct needs is never implicit. A static field the layout does not read may be listed, so that `alloc` writes it. **`alloc` takes params only, never fields' values:** it makes the struct, writes its params and fixed values, and the caller fills in the rest on the view. So `alloc` never works a size field out from a value, and nothing needs to run a calc backwards. Params of members that take them come under the member's name. |
-| Context params | Proposed, and not in the draft: a third kind of param, a value from where the struct is used, which reading and `alloc` both need. The place that uses the type gives its values from the outer struct's (a number, a static field, or a calc): `{ "type": "Frame", "params": { "channels": { "ref": "channels" } } }`. They never surface in the outer struct's params. |
+| Context params | Proposed, and not in the draft: a third kind of param, a value from where the struct is used, which reading and `alloc` both need. The place that uses the type gives its values from the outer struct's (a number, a static field, or a calc): `{ "type": "Frame", "params": ["channels"] }`. They never surface in the outer struct's params. |
 | Layout rules | A library's offsets are packed: each member after the one before, or where its `at` says. C and WGSL have rules of their own, with alignment. Leaning: what writes the library follows those rules, and writes the offsets they give into it, so that the core knows no language's rules. For that a type declares its alignment too. Kaitai is not a layout: a .ksy spec imports to a library (see [Kaitai import](#kaitai-import)). |
 | Positions and sizes of structs | **Positions are values.** Every member's offset is a value, computed like a size. By default it is where the member before it ends (0 for the first); `"at"` replaces it with an offset from the struct's start: a number, a static field, a position, or a calc. Whatever placed a member, the next one follows it. `{ "offset": "body" }` and `{ "end": "body" }` are where a member of the struct starts and ends, readable in sizes, offsets, and calcs of members placed after it, and in arguments. An offset must not be negative. Members may overlap: a C `union` is a struct whose members are all `"at": 0`. A struct covers every member. A struct's `"size"` sets its size instead, from a number, a static field, or a calc: its members must fit, bytes past them are not read, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. |
 | Byte order | Part of what a type is, so the environment's: a library declares `u16le` and `u16be` as two types, and the core knows neither. The standard names say their byte order. |
@@ -338,7 +338,7 @@ export const surveyor = {
     Start: { base: "u16le", value: 0x5242 }, // "BR"
     Sum16: { base: "u16le", args: ["bytes"] }, // worked out by surveyorTypes
     Packet: {
-      params: { payload_length: { ref: "payload_length" } }, // the layout reads it, so alloc takes it
+      params: ["payload_length"], // the layout reads it, so alloc takes it
       fields: [
         { name: "start", type: "Start" }, // written by alloc
         { name: "payload_length", type: "u16le", role: "static" }, // read-only on views
@@ -354,7 +354,7 @@ export const surveyor = {
       ],
     },
     Report: {
-      params: { size: { space: true } },
+      params: [{ name: "size", space: true }],
       fields: [
         { name: "pitch", type: "f32le" },
         { name: "roll", type: "f32le" },

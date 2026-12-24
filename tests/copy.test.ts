@@ -45,7 +45,7 @@ const library = {
       ],
     },
     Shape: {
-      params: { count: { ref: "count" }, size: { space: true } },
+      params: ["count", { name: "size", space: true }],
       fields: [
         { name: "count", type: "u8", role: "static" },
         { name: "origin", type: "Point" },

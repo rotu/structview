@@ -15,11 +15,11 @@ export const wav = {
     utf8: {},
     RiffSize: { base: "u32le", args: ["number"] },
     Wave: {
-      params: {
-        channels: { ref: "format.channels" },
-        block_align: { ref: "format.block_align" },
-        data_size: { ref: "data_size" },
-      },
+      params: [
+        { name: "channels", ref: "format.channels" },
+        { name: "block_align", ref: "format.block_align" },
+        "data_size",
+      ],
       fields: [
         { name: "riff", type: { base: "utf8", value: "RIFF" }, size: 4 },
         { name: "riff_size", type: "RiffSize", args: [{ ref: "data_size" }] },
