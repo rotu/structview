@@ -7,7 +7,7 @@
  *   struct and array.
  */
 
-import type { StructSource } from "./layout.ts"
+import type { StructSource } from "./library.ts"
 import {
   Frame,
   frameOf,
@@ -22,6 +22,8 @@ import {
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
   readonly name: string
+  /** Whether it sets the layout, so that it is read-only and nothing writes it once it is made */
+  readonly isStatic: boolean
   /** Its value in a struct: `undefined` for an optional member that is not there */
   readonly get: (struct: Frame) => unknown
   /** Without one, it is read-only */
@@ -96,11 +98,12 @@ export function interpret(
 function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
   const member = presentMember(e, interpretation, made)
   if (!e.optional) return member
-  const { index, name, path } = e
+  const { index, name, path, isStatic } = e
   const { get, set } = member
   const isThere = (struct: Frame) => 0 <= struct.sizes![index]!
   return {
     name,
+    isStatic,
     get: (struct) => (isThere(struct) ? get(struct) : undefined),
     ...(set && {
       set(struct, value) {
@@ -113,7 +116,7 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 /** A member that is there */
 function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, index, plan, slot, constOffset, constSize } = e
+  const { name, isStatic, index, plan, slot, constOffset, constSize } = e
   const startOf: (struct: Frame) => number =
     constOffset === undefined
       ? (struct) => struct.byteOffset + struct.offsets![index]!
@@ -124,6 +127,7 @@ function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan,
     const make = interpret(plan, interpretation, made)
     return {
       name,
+      isStatic,
       get: (struct) =>
         make(
           struct.children?.[index] ??
@@ -133,11 +137,12 @@ function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan,
   }
   const { type } = plan
   // One that the layout read keeps the value it had then
-  if (slot !== undefined) return { name, get: (struct) => struct.scope[slot] }
+  if (slot !== undefined) return { name, isStatic, get: (struct) => struct.scope[slot] }
   const get = (struct: Frame) => type.read(struct.dataView, startOf(struct), sizeOf(struct))
-  if (e.readOnly) return { name, get }
+  if (e.readOnly) return { name, isStatic, get }
   return {
     name,
+    isStatic,
     get,
     set: (struct, value) => type.write!(struct.dataView, startOf(struct), value, sizeOf(struct)),
   }

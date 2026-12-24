@@ -287,6 +287,20 @@ export type ArrayView<Item, Basic extends boolean> = Struct & {
 // ---------------------------------------------------------------------------------------------
 // What a struct is made from
 
+/** Where a view goes: a buffer, or a region of one, such as a `Uint8Array` */
+export type StructSource =
+  | ArrayBufferLike
+  | {
+      readonly buffer: ArrayBufferLike
+      readonly byteOffset?: number
+      readonly byteLength?: number
+    }
+
+/** A struct's params as arguments: none, if it takes none */
+export type ParamArguments<P> = [keyof P] extends [never]
+  ? [params?: { readonly [name: string]: never }]
+  : [params: P]
+
 type Flat<T> = T extends unknown ? { readonly [K in keyof T]: T[K] } : never
 
 type FieldNamed<D, Name> = D extends { readonly fields: readonly (infer F)[] }

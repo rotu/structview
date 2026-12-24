@@ -6,7 +6,7 @@
 
 import { isArrayView } from "./arrays.ts"
 import { Struct } from "./core.ts"
-import { isStaticField } from "./struct.ts"
+import { STATIC_FIELDS } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
@@ -57,8 +57,8 @@ export type Encodable<V> = V extends Primitive | ArrayBufferView
  * class extending one from `defineStruct` adds.
  *
  * @example
- *   const Point = le.struct({ x: le.f32, y: le.f32 })
- *   decode(view(Point, bytes)) // { x: 0.5, y: 2 }
+ *   class Point extends defineStruct({ x: f32(0), y: f32(4) }) {}
+ *   decode(new Point(bytes)) // { x: 0.5, y: 2 }
  */
 export function decode<V extends Struct>(struct: V & NotBytes<V>): Plain<V>
 export function decode(struct: Struct): unknown {
@@ -68,22 +68,17 @@ export function decode(struct: Struct): unknown {
 
 /**
  * Copy values from an object into a struct, recursively: the reverse of `decode`. Members that
- * `values` leaves out, or gives as `undefined`, stay as they are. It gives back the struct, so that
- * the fields that follow from others can be written next: `update(encode(struct, values))`.
+ * `values` leaves out, or gives as `undefined`, stay as they are. It gives back the struct.
  *
  * The struct's layout does not change, so arrays and bytes must have the length they have in the
- * struct, and a field that sets the layout (`d.static`) the value it has. Other members that cannot
- * be set, such as constants and checksums, are skipped: `update` writes those.
+ * struct, and a field that sets the layout the value it has. Other members that cannot be set, such
+ * as computed ones, are skipped.
  *
  * If it throws, the members before the one at fault have been written.
  *
  * @example
- *   const Packet = le.obj((d) => {
- *     const length = d.static(d.u8)
- *     return { params: { length }, fields: { length, id: d.u8(), body: d.bytes({ length }) } }
- *   })
- *   const p = alloc(Packet, { length: 2 })
- *   encode(p, { id: 7, body: new Uint8Array([1, 2]) })
+ *   class Point extends defineStruct({ x: f32(0), y: f32(4) }) {}
+ *   encode(new Point({ byteLength: 8 }), { x: 0.5, y: 2 })
  *
  * @throws {TypeError} If `values` has a member the struct does not, or one of another kind
  * @throws {RangeError} If an array, bytes, or a field that sets the layout does not match the
@@ -96,6 +91,12 @@ export function encode<V extends Struct>(
   if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
   copyInto(struct, values, "")
   return struct
+}
+
+/** Whether a field of a struct sets its layout */
+function isStaticField(struct: Struct, name: string): boolean {
+  const { [STATIC_FIELDS]: names } = struct as { [STATIC_FIELDS]?: ReadonlySet<string> }
+  return names?.has(name) === true
 }
 
 /** The accessors of a struct's properties, by name, in the order they were defined */

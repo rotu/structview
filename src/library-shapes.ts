@@ -10,10 +10,10 @@ import {
   DATAVIEW as importedDATAVIEW,
   LENGTH as importedLENGTH,
   OFFSET as importedOFFSET,
+  STATIC_FIELDS,
 } from "./internals.ts"
-import type { StructSource } from "./layout.ts"
 import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
-import type { Shape } from "./library.ts"
+import type { Shape, StructSource } from "./library.ts"
 import type { Frame } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
@@ -117,6 +117,8 @@ export const structView: ShapedInterpretation<"view"> = {
         configurable: true,
       })
     }
+    const statics = new Set(members.filter((m) => m.isStatic).map((m) => m.name))
+    Object.defineProperty(View.prototype, STATIC_FIELDS, { value: statics })
     const Maker = framedMaker(View.prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
     const make: Make = (frame) => new Maker(frame)
     viewClasses.set(make, View)

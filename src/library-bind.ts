@@ -2,7 +2,6 @@
 
 import { Struct, structByteLength } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
-import type { ParamArguments, StructSource } from "./layout.ts"
 import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
 import { structView, type ShapedInterpretation } from "./library-shapes.ts"
 import type {
@@ -10,9 +9,11 @@ import type {
   EnvironmentFor,
   Library,
   NamesDeclared,
+  ParamArguments,
   ParamsFor,
   Reads,
   Shape,
+  StructSource,
 } from "./library.ts"
 import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
@@ -150,7 +151,7 @@ export function bind(
     if (plan.kind === "basic") continue
     const make = interpret(plan, interpretation, made)
     const locate: Source["locate"] = (source, exact): Frame => {
-      // Checks the source, as a view of a layout does
+      // Checks the source, as other structs do
       if (typeof source !== "object" || source === null) {
         throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
       }

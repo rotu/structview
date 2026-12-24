@@ -13,7 +13,6 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
-  recordField,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -76,11 +75,7 @@ function scalarField<T>(
   const field = {
     [name](fieldOffset: number): StructPropertyDescriptor<T> {
       checkInteger(fieldOffset, "fieldOffset", 0)
-      return recordField(scalarAccessors(decode, encode, fieldOffset, DATAVIEW, OFFSET), {
-        kind: "scalar",
-        byteOffset: fieldOffset,
-        type: field,
-      })
+      return scalarAccessors(decode, encode, fieldOffset, DATAVIEW, OFFSET)
     },
   }[name]
   return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
@@ -245,44 +240,22 @@ function bigIntAccessors(
 ): StructPropertyDescriptor<bigint> {
   checkInteger(fieldOffset, "fieldOffset", 0)
   const byteLength = checkInteger(byteLengthArg, "byteLength", 1)
-  const type = bigIntType(byteLength, littleEndian, signed)
-  const { decode, encode } = type
-  const descriptor = accessors({
-    get() {
-      return decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
-    },
-    set(value) {
-      encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
-    },
-  })
-  return recordField(descriptor, { kind: "scalar", byteOffset: fieldOffset, type })
-}
-
-/** The scalar type of an arbitrary-width integer, read and written one byte at a time */
-function bigIntType(
-  byteLength: number,
-  littleEndian: boolean,
-  signed: boolean,
-): {
-  readonly name: string
-  readonly BYTE_LENGTH: number
-  readonly decode: (dv: DataView, start: number) => bigint
-  readonly encode: (dv: DataView, start: number, value: bigint) => void
-} {
   const bits = byteLength * 8
-  // Where byte i of the value (least significant first) is, relative to the value
+  // Where byte i of the value (least significant first) is, relative to the field
   const at = littleEndian ? (i: number) => i : (i: number) => byteLength - 1 - i
-  return Object.freeze({
-    name: `${signed ? "bigint" : "biguint"}${littleEndian ? "le" : "be"}`,
-    BYTE_LENGTH: byteLength,
-    decode: (dv: DataView, start: number): bigint => {
+  return accessors({
+    get() {
+      const dv = this[DATAVIEW]
+      const start = this[OFFSET] + fieldOffset
       let result = 0n
       for (let i = 0; i < byteLength; ++i) {
         result |= BigInt(dv.getUint8(start + at(i))) << BigInt(8 * i)
       }
       return signed ? BigInt.asIntN(bits, result) : result
     },
-    encode: (dv: DataView, start: number, value: bigint): void => {
+    set(value) {
+      const dv = this[DATAVIEW]
+      const start = this[OFFSET] + fieldOffset
       for (let i = 0; i < byteLength; ++i) {
         dv.setUint8(start + at(i), Number((value >> BigInt(8 * i)) & 0xffn))
       }
@@ -323,28 +296,24 @@ export function string(fieldOffset: number, byteLength?: number): StructProperty
   checkOffsetAndLength(fieldOffset, byteLength)
   const TEXT_DECODER = new TextDecoder()
   const TEXT_ENCODER = new TextEncoder()
-  const record = { kind: "string", byteOffset: fieldOffset, byteLength } as const
-  return recordField<StructPropertyDescriptor<string>>(
-    {
-      get() {
-        const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
-        const str = TEXT_DECODER.decode(structBytes(this, fieldOffset, end))
-        let trimmedLength = str.length
-        while (trimmedLength > 0 && str.charCodeAt(trimmedLength - 1) === 0) {
-          trimmedLength -= 1
-        }
+  return {
+    get() {
+      const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
+      const str = TEXT_DECODER.decode(structBytes(this, fieldOffset, end))
+      let trimmedLength = str.length
+      while (trimmedLength > 0 && str.charCodeAt(trimmedLength - 1) === 0) {
+        trimmedLength -= 1
+      }
 
-        return str.slice(0, trimmedLength)
-      },
-      set(value) {
-        const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
-        const bytes = structBytes(this, fieldOffset, end)
-        bytes.fill(0)
-        TEXT_ENCODER.encodeInto(value, bytes)
-      },
+      return str.slice(0, trimmedLength)
     },
-    record,
-  )
+    set(value) {
+      const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
+      const bytes = structBytes(this, fieldOffset, end)
+      bytes.fill(0)
+      TEXT_ENCODER.encodeInto(value, bytes)
+    },
+  }
 }
 
 /**
@@ -358,15 +327,12 @@ export function bytes(
   byteLength?: number,
 ): StructPropertyDescriptor<Uint8Array> & ReadOnlyAccessorDescriptor<Uint8Array> {
   checkOffsetAndLength(fieldOffset, byteLength)
-  return recordField(
-    {
-      get() {
-        const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
-        return structBytes(this, fieldOffset, end)
-      },
+  return {
+    get() {
+      const end = byteLength !== undefined ? fieldOffset + byteLength : undefined
+      return structBytes(this, fieldOffset, end)
     },
-    { kind: "bytes", byteOffset: fieldOffset, byteLength },
-  )
+  }
 }
 
 /** Check the `fieldOffset` and optional `byteLength` of a `string` or `bytes` field */
@@ -508,7 +474,7 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
   // Accessors of its own, which call `decode` and `encode` as methods of `type`, as it may expect
   const field = function (fieldOffset: number): StructPropertyDescriptor<T> {
     checkInteger(fieldOffset, "fieldOffset", 0)
-    const descriptor = accessors({
+    return accessors({
       enumerable: true,
       get() {
         return type.decode(this[DATAVIEW], this[OFFSET] + fieldOffset)
@@ -517,12 +483,10 @@ function scalarTypeField<T>(type: ScalarType<T>): ScalarField<T> {
         type.encode(this[DATAVIEW], this[OFFSET] + fieldOffset, value)
       },
     })
-    return recordField(descriptor, { kind: "scalar", byteOffset: fieldOffset, type: result })
   }
   const decode: ScalarType<T>["decode"] = (dv, o) => type.decode(dv, o)
   const encode: ScalarType<T>["encode"] = (dv, o, v) => type.encode(dv, o, v)
-  const result = Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
-  return result
+  return Object.freeze(Object.assign(field, { BYTE_LENGTH: byteLength, decode, encode }))
 }
 
 /**
@@ -548,16 +512,10 @@ export function substruct<T extends object>(
     byteLength !== undefined
       ? checkInteger(byteLength, "byteLength", 0)
       : (Reflect.get(ctor, "BYTE_LENGTH") as number | undefined)
-  const descriptor = accessors({
+  return accessors({
     enumerable: true,
     get: substructGetter(viewMaker<T>(ctor), offset, fixedLength, DATAVIEW, OFFSET),
   }) as StructPropertyDescriptor<T> & ReadOnlyAccessorDescriptor<T>
-  return recordField(descriptor, {
-    kind: "struct",
-    byteOffset: offset,
-    type: ctor,
-    byteLength: fixedLength,
-  })
 }
 
 /**

@@ -27,9 +27,15 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import type { Codec } from "./layout.ts"
-import { cstring, utf8 } from "./members.ts"
 import type { ScalarType } from "./types.ts"
+
+// TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
+// `lib`: declared here, as much of them as this file uses
+declare const TextDecoder: new () => { decode(bytes: Uint8Array): string }
+declare const TextEncoder: new () => { encode(value: string): Uint8Array }
+
+const textDecoder = new TextDecoder()
+const textEncoder = new TextEncoder()
 
 /** A basic type of a fixed size */
 export interface Scalar<T, Size extends number> {
@@ -90,16 +96,38 @@ function scalar<T, const Size extends number>(
   return Object.freeze({ size, read: type.decode, write: type.encode, parse })
 }
 
-function text(codec: Codec<string>): Text {
+/** @param endOf Where the text ends in its bytes */
+function text(endOf: (bytes: Uint8Array) => number): Text {
   const region = (dataView: DataView, byteOffset: number, byteLength: number) =>
     new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength)
   return Object.freeze({
-    read: (dataView: DataView, byteOffset: number, byteLength: number) =>
-      codec.decode(region(dataView, byteOffset, byteLength)),
+    read(dataView: DataView, byteOffset: number, byteLength: number) {
+      const bytes = region(dataView, byteOffset, byteLength)
+      return textDecoder.decode(bytes.subarray(0, endOf(bytes)))
+    },
     write(dataView: DataView, byteOffset: number, value: string, byteLength: number) {
-      codec.encode(value, region(dataView, byteOffset, byteLength))
+      if (typeof value !== "string") throw new TypeError("Expected a string")
+      const encoded = textEncoder.encode(value)
+      if (byteLength < encoded.length) {
+        throw new RangeError(`The text is ${encoded.length} bytes, too long for ${byteLength}`)
+      }
+      const bytes = region(dataView, byteOffset, byteLength)
+      bytes.set(encoded)
+      bytes.fill(0, encoded.length)
     },
   })
+}
+
+/** Without the zeros that pad it */
+function endOfPadded(bytes: Uint8Array): number {
+  let end = bytes.length
+  while (0 < end && bytes[end - 1] === 0) end -= 1
+  return end
+}
+/** Up to the first zero */
+function endOfCString(bytes: Uint8Array): number {
+  const end = bytes.indexOf(0)
+  return end < 0 ? bytes.length : end
 }
 
 /** The standard basic types, for JavaScript: 64-bit integers read as `bigint` */
@@ -158,8 +186,8 @@ export const standard: {
         new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength),
       parse: hex,
     }),
-    utf8: text(utf8),
-    cstring: text(cstring),
+    utf8: text(endOfPadded),
+    cstring: text(endOfCString),
   }),
 })
 

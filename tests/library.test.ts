@@ -4,16 +4,7 @@
  *   The walk that finds where everything is is the same for every interpretation, so they must
  *   agree: the laws below say how.
  */
-import {
-  binary,
-  decode,
-  encode,
-  Struct,
-  structByteLength,
-  structBytes,
-  view,
-  type Plain,
-} from "#src/mod.ts"
+import { decode, encode, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
 import { bind } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
 import { json, object, structView } from "#src/library-shapes.ts"
@@ -447,51 +438,6 @@ function readFields(
 }
 
 describe("the walk", () => {
-  test("gives the values the combinators do for the same bytes", () => {
-    const le = binary({ endian: "little" })
-    const Bitmap = le.obj((d) => {
-      const pixel_offset = d.static(d.u32)
-      const width = d.static(d.i32)
-      const height = d.static(d.i32)
-      const bits_per_pixel = d.static(d.u16)
-      const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
-      return {
-        params: { pixel_offset, width, height, bits_per_pixel },
-        fields: {
-          file: d.struct({
-            magic: d.const(d.u16, 0x4d42),
-            file_size: d.u32(),
-            reserved: d.u32(),
-            pixel_offset,
-          }),
-          info: d.struct({
-            header_size: d.u32(),
-            width,
-            height,
-            planes: d.const(d.u16, 1),
-            bits_per_pixel,
-            compression: d.u32(),
-            image_size: d.u32(),
-            x_pixels_per_meter: d.i32(),
-            y_pixels_per_meter: d.i32(),
-            colors_used: d.u32(),
-            colors_important: d.u32(),
-          }),
-          rows: d.abs(
-            pixel_offset,
-            d.array(d.struct({ pixels: d.array(Bgr, { length: width }) }), {
-              length: height,
-              byteStride: d.calc([width, bits_per_pixel], bmpEnvironment.calcs.row_stride),
-            }),
-          ),
-        },
-      }
-    })
-    expect(bind(bmp, bmpEnvironment, object).Bitmap.read(bmpBytes)).toEqual(
-      decode(view(Bitmap, bmpBytes)),
-    )
-  })
-
   test("a library from another module has its members inferred", () => {
     const packet = new (bind(ipv4, ipv4Environment).Ipv4)(ipv4Bytes)
     expectTypeOf(packet.ttl).toBeNumber()

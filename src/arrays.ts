@@ -12,7 +12,6 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
-  recordField,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -382,31 +381,20 @@ export function array<const Of extends ArrayItemType>(
   }
   const ArrayClass = countedArrayClass(of, isStruct, byteStride)
   const Maker = viewMaker<ArrayOf<Of>>(ArrayClass as { readonly prototype: unknown })
-  const record = {
-    kind: "array",
-    byteOffset,
-    of,
-    byteStride,
-    length: lengthOption,
-    inBytes,
-  } as const
-  return recordField(
-    {
-      enumerable: true,
-      get: arrayFieldGetter(
-        Maker,
-        byteOffset,
-        byteStride,
-        itemByteLength,
-        lengthFunction(lengthOption),
-        inBytes,
-        DATAVIEW,
-        OFFSET,
-        COUNT,
-      ),
-    },
-    record,
-  ) as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
+  return {
+    enumerable: true,
+    get: arrayFieldGetter(
+      Maker,
+      byteOffset,
+      byteStride,
+      itemByteLength,
+      lengthFunction(lengthOption),
+      inBytes,
+      DATAVIEW,
+      OFFSET,
+      COUNT,
+    ),
+  } as StructPropertyDescriptor<ArrayOf<Of>> & ReadOnlyAccessorDescriptor<ArrayOf<Of>>
 }
 
 /** A function giving a struct's array length from an `ArrayFieldLength`; undefined for none */
@@ -726,28 +714,6 @@ function structArrayClassWith<Item extends object>(
   defineLength(StructArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(StructArray.prototype, { of: struct, byteStride })
   return StructArray
-}
-
-/**
- * An array class whose items `Maker` makes, with no fixed length: for layouts from a combinator
- * whose items' layout each view of the outer struct works out (see struct.ts). `key` stands for the
- * item type in `set`, which copies bytewise from an array of the same key and stride. Not exported
- * from mod.ts.
- */
-export function structArrayClassOf(
-  key: object,
-  Maker: ViewMaker<object>,
-  byteStride: number,
-): { readonly prototype: StructArray<object> } {
-  return structArrayClassWith(
-    key as StructClass<object>,
-    byteStride,
-    undefined,
-    Maker,
-    indexChecker(byteStride, undefined, COUNT),
-    DATAVIEW,
-    OFFSET,
-  ) as unknown as { readonly prototype: StructArray<object> }
 }
 
 function scalarArrayClass<T>(type: ScalarType<T>, byteStride: number, fixedLength: LengthMode) {

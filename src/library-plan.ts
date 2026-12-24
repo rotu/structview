@@ -72,6 +72,8 @@ export interface Entry {
   readonly steps: readonly number[]
   readonly plan: Plan
   readonly optional: boolean
+  /** Whether it is a field for the layout to read */
+  readonly isStatic: boolean
   readonly readOnly: boolean
   readonly offset: Evaluate | undefined
   readonly size: Evaluate | undefined
@@ -581,6 +583,7 @@ class Planner {
       steps,
       plan,
       optional,
+      isStatic: role === "static",
       readOnly: role === "static" || plan.kind !== "basic" || plan.readOnly,
       offset,
       size,
