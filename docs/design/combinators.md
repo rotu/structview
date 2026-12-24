@@ -169,7 +169,7 @@ const { Ipv4 } = bind(ipv4, { ...standard, calcs: ipv4Calcs })
 
 - **The file needs no imports.** It holds what belongs to the format, and not how a `u16be` is read, which is the program's choice when it binds the library. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are complete examples.
 - **`bind` checks the two against each other,** in TypeScript too: a calc that is missing, or takes something other than numbers, is an error there.
-- **What works out or accepts a type's values goes there too,** such as a checksum's function, as an export for the environment's `types`: `{ types: { ...standard.types, ...packetTypes }, calcs: packetCalcs }`.
+- **What works out or accepts a type's values goes there too,** such as a checksum's function, and so does a basic type of the format's own, such as the space-padded JSON in [`gltf.schema.ts`](../../tests/formats/gltf.schema.ts), as an export for the environment's `types`: `{ types: { ...standard.types, ...packetTypes }, calcs: packetCalcs }`.
 
 ### Interpretations
 
@@ -308,7 +308,7 @@ Making a view fails if the space given is shorter than the layout needs.
 
 `src/library.ts` and the files beside it. The package does not export it; `decode` and `encode` it does.
 
-- **It has** libraries, `bind`, the ready-made environment (`standard`), the three interpretations, struct classes, `alloc`, `check`, and `update`. IPv4, BMP, and WAV are written as [schema files](#schema-files), with tests that read and write each.
+- **It has** libraries, `bind`, the ready-made environment (`standard`), the three interpretations, struct classes, `alloc`, `check`, and `update`. IPv4, BMP, WAV, and binary glTF are written as [schema files](#schema-files), with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is; so is an offset that would be negative.
 - **Taking the rest:** a member with no size of its own and none given takes the rest of the space, so no member may follow it, except one placed with `at`.
 - **Optional members** come last: every member after an optional one is optional, unless placed with `at`.
