@@ -15,7 +15,7 @@ export const wav = {
     Wave: {
       type: "struct",
       vars: ["format.channels", "format.block_align", "data_size"],
-      finish: "wav_sizes",
+      onFinish: "wav_sizes",
       fields: {
         riff: { at: 0, type: "utf8", size: 4, value: "RIFF" },
         riff_size: { at: 4, type: "u32le", readonly: true },

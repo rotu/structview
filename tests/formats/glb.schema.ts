@@ -28,7 +28,7 @@ export const glb = {
     JsonChunk: {
       type: "struct",
       vars: ["length"],
-      finish: "glb_padding",
+      onFinish: "glb_padding",
       fields: {
         length: { at: 0, type: "u32le", readonly: true },
         type: { at: 4, type: "utf8", size: 4, value: "JSON" },
@@ -39,7 +39,7 @@ export const glb = {
     Chunk: {
       type: "struct",
       vars: ["length"],
-      finish: "glb_padding",
+      onFinish: "glb_padding",
       fields: {
         length: { at: 0, type: "u32le", readonly: true },
         type: { at: 4, type: "utf8", size: 4 },

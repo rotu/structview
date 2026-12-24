@@ -43,8 +43,8 @@ const packets = {
     Packet: {
       type: "struct",
       vars: ["info.count", "info.width", "tag_count", { space: "size" }],
-      layout: "count_tags",
-      finish: "packet_values",
+      onLayout: "count_tags",
+      onFinish: "packet_values",
       fields: {
         start: { at: 0, type: "Magic" },
         version: { at: 2, type: "u8" },
@@ -639,7 +639,7 @@ describe("a hook", () => {
       S: {
         type: "struct",
         vars: ["head.n", "half", { space: "size" }],
-        layout: "halve",
+        onLayout: "halve",
         fields: {
           head: { at: 0, type: "struct", fields: { n: { at: 0, type: "u8", readonly: true } } },
           low: { at: 1, to: "half", type: "bytes" },
@@ -720,10 +720,10 @@ describe("a hook", () => {
       const hooks = { halve: () => undefined }
       expect(() => bind(other as unknown as Library, { types, hooks } as never)).toThrow(error)
     }
-    fails({ vars: ["half"], fields: {} }, /S has the vars half, .*"layout": name/)
-    fails({ layout: "halve", fields: {} }, /names a layout hook, halve, but has no vars/)
-    fails({ finish: "nope", fields: {} }, /no hook nope, which S names/)
-    const inner = { at: 0, type: "struct", finish: "halve", fields: {} }
+    fails({ vars: ["half"], fields: {} }, /S has the vars half, .*"onLayout": name/)
+    fails({ onLayout: "halve", fields: {} }, /names an onLayout hook, halve, but has no vars/)
+    fails({ onFinish: "nope", fields: {} }, /no hook nope, which S names/)
+    const inner = { at: 0, type: "struct", onFinish: "halve", fields: {} }
     fails({ fields: { in: inner } }, /S\.in names a hook, but it has no name/)
   })
 
@@ -731,10 +731,10 @@ describe("a hook", () => {
     const shared = {
       types: {
         u8: { size: 1 },
-        A: { type: "struct", finish: "zero", fields: { n: { at: 0, type: "u8" } } },
+        A: { type: "struct", onFinish: "zero", fields: { n: { at: 0, type: "u8" } } },
         B: {
           type: "struct",
-          finish: "zero",
+          onFinish: "zero",
           fields: { n: { at: 0, type: "u8" }, m: { at: 1, type: "u8" } },
         },
       },
@@ -861,7 +861,7 @@ describe("check and update", () => {
         u8,
         Item: {
           type: "struct",
-          finish: "item",
+          onFinish: "item",
           fields: {
             tag: { at: 0, type: "u8", value: 7 },
             even: { at: 1, type: "u8" },
@@ -869,7 +869,7 @@ describe("check and update", () => {
         },
         S: {
           type: "struct",
-          finish: "sum",
+          onFinish: "sum",
           fields: {
             items: { at: 0, type: "array", of: "Item", length: 2 },
             zeros: { at: 4, type: "array", of: { type: "u8", value: 0 }, length: 2 },
@@ -909,12 +909,12 @@ describe("check and update", () => {
         u8,
         Inner: {
           type: "struct",
-          finish: "inner",
+          onFinish: "inner",
           fields: { a: { at: 0, type: "u8" }, sum: { at: 1, type: "u8" } },
         },
         S: {
           type: "struct",
-          finish: "outer",
+          onFinish: "outer",
           fields: {
             all: { at: 0, type: "u8" },
             of_n: { at: 1, type: "u8" },
@@ -950,7 +950,7 @@ describe("check and update", () => {
   test("a value that depends on itself is an error", () => {
     const S = {
       type: "struct",
-      finish: "sum",
+      onFinish: "sum",
       fields: { sum: { at: 0, type: "u8" }, a: { at: 1, type: "u8" } },
     } as const
     const hooks = { sum: (_view: object, bytes: Uint8Array) => ({ sum: sum(bytes) }) }
@@ -962,7 +962,7 @@ describe("check and update", () => {
     const S = {
       type: "struct",
       vars: ["n"],
-      finish: "four",
+      onFinish: "four",
       fields: {
         n: { at: 0, type: "u8", readonly: true },
         data: { at: 1, type: "utf8", size: "n" },
@@ -978,7 +978,7 @@ describe("check and update", () => {
     const Inner = { type: "struct", fields: { a: { at: 0, type: "u8" } } } as const
     const S = {
       type: "struct",
-      finish: "give",
+      onFinish: "give",
       fields: {
         a: { at: 0, type: "u8" },
         inner: { at: 1, type: "Inner" },

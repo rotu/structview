@@ -1,7 +1,7 @@
 /**
  * @file Making a struct, and what its fields should hold: `allocate` gives the bytes of a new one
  *   from its params; `check` says which fields do not hold what they should, and `update` writes
- *   those whose value is fixed, or given by a struct's `finish` hook.
+ *   those whose value is fixed, or given by a struct's `onFinish` hook.
  */
 
 import type { Struct } from "./core.ts"
@@ -64,7 +64,7 @@ export function check(view: Struct): string[] {
 }
 
 /**
- * Write every field whose value is fixed, or given by the `finish` hook of the struct it is in:
+ * Write every field whose value is fixed, or given by the `onFinish` hook of the struct it is in:
  * that of a struct in another first. A hook runs until what it gives stays the same, so one of the
  * fields it gives can depend on another. One that the layout reads is left as it is, for `check` to
  * report.
@@ -182,9 +182,9 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
     if (wrong.length === 0) return
     // Each round settles one more of those that depend on one another, at least
     if (finished.size <= round) {
-      const { finish } = frame.plan as StructPlan
+      const { onFinish } = frame.plan as StructPlan
       throw new TypeError(
-        `The hook ${finish!.name} gives another value for ${wrong[0]!.path} each time, so that depends on itself`,
+        `The hook ${onFinish!.name} gives another value for ${wrong[0]!.path} each time, so that depends on itself`,
       )
     }
     for (const p of wrong) {
@@ -193,12 +193,12 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
   }
 }
 
-/** What a struct's `finish` hook says that fields should hold */
+/** What a struct's `onFinish` hook says that fields should hold */
 function finishedBy(frame: Frame): ReadonlyMap<Entry | undefined, unknown> {
   const finished = new Map<Entry | undefined, unknown>()
   const { plan } = frame
-  if (plan.kind !== "struct" || plan.finish === undefined) return finished
-  const { name, run } = plan.finish
+  if (plan.kind !== "struct" || plan.onFinish === undefined) return finished
+  const { name, run } = plan.onFinish
   const add = ({ entries, path }: StructPlan, values: unknown) => {
     if (typeof values !== "object" || values === null) {
       throw new TypeError(`The hook ${name} must give an object for ${path}, not ${String(values)}`)

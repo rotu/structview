@@ -62,7 +62,7 @@ const library = {
     },
     Packet: {
       type: "struct",
-      finish: "sum",
+      onFinish: "sum",
       fields: {
         start: { at: 0, type: "u8", value: 0x7e },
         id: { at: 1, type: "u8" },

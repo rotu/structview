@@ -22,7 +22,7 @@ export type Value =
 export type VarDeclaration =
   /**
    * The name of a field, or its path if it is in a struct written in place, `"info.width"`: what
-   * that field holds. Any other name is for the struct's `layout` hook to set.
+   * that field holds. Any other name is for the struct's `onLayout` hook to set.
    */
   | string
   /** A name for the size of the space the struct is given */
@@ -40,14 +40,14 @@ export interface StructExpression {
   readonly size?: Value
   /**
    * What sizes and positions in it can read, all known before anything is placed: fields, which
-   * `alloc` takes, and what its `layout` hook works out from those. A struct written in place has
+   * `alloc` takes, and what its `onLayout` hook works out from those. A struct written in place has
    * none of its own: it reads those of the struct it is in.
    */
   readonly vars?: readonly VarDeclaration[]
   /** The environment's hook that sets the vars that are not fields */
-  readonly layout?: string
+  readonly onLayout?: string
   /** The environment's hook that says what fields should hold once the rest are filled in */
-  readonly finish?: string
+  readonly onFinish?: string
 }
 /** Items of one type, one after another */
 export interface ArrayExpression {
@@ -150,15 +150,15 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
     ? {}
     : {
         /** Sets the vars that are not fields, from those that are */
-        readonly [Name in HookName<T[keyof T], "layout">]: (
-          vars: VarsFor<L, E, WithHook<T, "layout", Name>>,
+        readonly [Name in HookName<T[keyof T], "onLayout">]: (
+          vars: VarsFor<L, E, WithHook<T, "onLayout", Name>>,
         ) => void
       } & {
         /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
-        readonly [Name in HookName<T[keyof T], "finish">]: (
-          view: Reads<L, E, WithHook<T, "finish", Name>, "view">,
+        readonly [Name in HookName<T[keyof T], "onFinish">]: (
+          view: Reads<L, E, WithHook<T, "onFinish", Name>, "view">,
           bytes: Uint8Array,
-        ) => FinishedFor<L, E, WithHook<T, "finish", Name>>
+        ) => FinishedFor<L, E, WithHook<T, "onFinish", Name>>
       }
   : {}
 
@@ -169,8 +169,8 @@ export type EnvironmentFor<L, T> = { readonly types: T } & ([
   ? { readonly hooks?: object }
   : {
       /**
-       * The functions that structs name as their `layout` and `finish`. A `layout` hook runs each
-       * time a struct is read or made, so it must set the same values for the same fields.
+       * The functions that structs name as their `onLayout` and `onFinish`. An `onLayout` hook runs
+       * each time a struct is read or made, so it must set the same values for the same fields.
        */
       readonly hooks: HooksFor<L, { readonly types: T }>
     })
@@ -369,7 +369,7 @@ type VarsFor<L, E, D> = D extends { readonly fields: infer F }
     >
   : never
 
-/** What a `finish` hook can give for the struct `D`: what the fields in it should hold */
+/** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
 type FinishedFor<L, E, D> = D extends { readonly fields: infer F }
   ? {
       readonly [

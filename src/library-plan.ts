@@ -106,9 +106,9 @@ export interface StructPlan {
   readonly root: boolean
   readonly vars: readonly Var[]
   /** Sets the vars that no field gives */
-  readonly layout: Hook | undefined
+  readonly onLayout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
-  readonly finish: Hook | undefined
+  readonly onFinish: Hook | undefined
   /** Whether where things are in it depends on the space it is given */
   readonly needsSpace: boolean
   /** Whether making it takes anything, for itself or for what is in it */
@@ -278,7 +278,7 @@ class Planner {
     if (typeof type?.type !== "string") throw new TypeError(`${what} has no type`)
     const more = isField ? ["at", "to", "readonly", "optional"] : []
     if (isStruct(type)) {
-      checkOptions(what, type, ["type", "fields", "size", "vars", "layout", "finish", ...more])
+      checkOptions(what, type, ["type", "fields", "size", "vars", "onLayout", "onFinish", ...more])
       return this.struct(type, name, names, path, steps)
     }
     if (isArray(type)) {
@@ -372,7 +372,11 @@ class Planner {
     const what = this.where(name, path)
     const prefix = path === "" ? "" : `${path}.`
     if (name !== undefined) declareVars(what, type, names)
-    else if (type.vars !== undefined || type.layout !== undefined || type.finish !== undefined) {
+    else if (
+      type.vars !== undefined ||
+      type.onLayout !== undefined ||
+      type.onFinish !== undefined
+    ) {
       const has = type.vars === undefined ? "names a hook" : "lists vars"
       throw new TypeError(
         `${what} ${has}, but it has no name: ${names.inItem ? "give it one" : "that is for the struct it is in"}`,
@@ -425,11 +429,11 @@ class Planner {
       size,
       sizeAfter,
       vars,
-      layout: this.layout(type, what, vars),
-      finish: this.hook(type.finish, what),
+      onLayout: this.onLayout(type, what, vars),
+      onFinish: this.hook(type.onFinish, what),
       needsSpace: readsSpace || vars.some((v) => v.from === "space"),
       needsParams: entries.some(takesParams),
-      expects: type.finish !== undefined || entries.some((e) => expectsSomething(e.plan)),
+      expects: type.onFinish !== undefined || entries.some((e) => expectsSomething(e.plan)),
       fixedSize: type.size === undefined ? extent : fixed,
       minSize: fixed ?? minSize,
       takesRest:
@@ -493,17 +497,17 @@ class Planner {
   }
 
   /** The hook that sets the vars that are not fields, if there are any */
-  layout(type: StructExpression, what: string, vars: readonly Var[]): Hook | undefined {
+  onLayout(type: StructExpression, what: string, vars: readonly Var[]): Hook | undefined {
     const unset = vars.filter((v) => v.from === "hook").map((v) => v.path)
     if (unset.length === 0) {
-      if (type.layout === undefined) return undefined
+      if (type.onLayout === undefined) return undefined
       throw new TypeError(
-        `${what} names a layout hook, ${type.layout}, but has no vars for it to set`,
+        `${what} names an onLayout hook, ${type.onLayout}, but has no vars for it to set`,
       )
     }
-    if (type.layout !== undefined) return this.hook(type.layout, what)
+    if (type.onLayout !== undefined) return this.hook(type.onLayout, what)
     throw new TypeError(
-      `${what} has the vars ${unset.join(", ")}, which are not fields in it, so it must name a hook to set them: "layout": name`,
+      `${what} has the vars ${unset.join(", ")}, which are not fields in it, so it must name a hook to set them: "onLayout": name`,
     )
   }
 
@@ -993,8 +997,8 @@ function settle(
       }
     }
   }
-  const { layout } = plan
-  if (layout === undefined) return
+  const { onLayout } = plan
+  if (onLayout === undefined) return
   const vars = Object.create(null) as Record<string, unknown>
   for (const { steps, slot } of plan.vars) {
     let struct = vars
@@ -1003,18 +1007,18 @@ function settle(
     }
     struct[steps.at(-1)!] = scope[slot]
   }
-  layout.run(vars)
+  onLayout.run(vars)
   for (const { path, steps, slot, from } of plan.vars) {
     const value = valueAt(vars, steps)
     if (from === "hook") {
       if (typeof value !== "number") {
         throw new TypeError(
-          `The hook ${layout.name} must set ${path} of ${plan.path} to a number, but it is ${String(value)}`,
+          `The hook ${onLayout.name} must set ${path} of ${plan.path} to a number, but it is ${String(value)}`,
         )
       }
       scope[slot] = value
     } else if (!Object.is(value, scope[slot])) {
-      throw new TypeError(`The hook ${layout.name} changed ${path}, which is not its to set`)
+      throw new TypeError(`The hook ${onLayout.name} changed ${path}, which is not its to set`)
     }
   }
 }

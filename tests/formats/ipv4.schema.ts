@@ -12,8 +12,8 @@ export const ipv4 = {
     bytes: {},
     Ipv4: {
       type: "struct",
-      layout: "ipv4_layout",
-      finish: "ipv4_checksum",
+      onLayout: "ipv4_header_size",
+      onFinish: "ipv4_checksum",
       size: "total_length",
       vars: ["version_ihl", "total_length", "header_size"],
       fields: {
@@ -37,7 +37,7 @@ export const ipv4 = {
 /** The hooks that `ipv4` names */
 export const ipv4Hooks = {
   /** The low nibble of the first byte is the header's length in 32-bit words */
-  ipv4_layout(vars: { readonly version_ihl: number; header_size: number }): void {
+  ipv4_header_size(vars: { readonly version_ihl: number; header_size: number }): void {
     vars.header_size = (vars.version_ihl & 0xf) * 4
   },
   /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
