@@ -12,11 +12,11 @@ export const bmp = {
     u32le: { size: 4 },
     i32le: { size: 4 },
     Bgr: {
-      fields: [
-        { name: "b", type: "u8" },
-        { name: "g", type: "u8" },
-        { name: "r", type: "u8" },
-      ],
+      fields: {
+        b: { at: 0, type: "u8" },
+        g: { at: 1, type: "u8" },
+        r: { at: 2, type: "u8" },
+      },
     },
     Bitmap: {
       params: [
@@ -25,42 +25,41 @@ export const bmp = {
         { name: "height", ref: "info.height" },
         { name: "bits_per_pixel", ref: "info.bits_per_pixel" },
       ],
-      fields: [
-        {
-          name: "file",
+      fields: {
+        file: {
+          at: 0,
           type: {
-            fields: [
-              { name: "magic", type: { base: "u16le", value: 0x4d42 } },
-              { name: "file_size", type: "u32le" },
-              { name: "reserved", type: "u32le" },
-              { name: "pixel_offset", type: "u32le", role: "static" },
-            ],
+            fields: {
+              magic: { at: 0, type: { base: "u16le", value: 0x4d42 } },
+              file_size: { at: 2, type: "u32le" },
+              reserved: { at: 6, type: "u32le" },
+              pixel_offset: { at: 10, type: "u32le", role: "static" },
+            },
           },
         },
-        {
-          name: "info",
+        info: {
+          at: 14,
           type: {
-            fields: [
-              { name: "header_size", type: "u32le" },
-              { name: "width", type: "i32le", role: "static" },
-              { name: "height", type: "i32le", role: "static" },
-              { name: "planes", type: { base: "u16le", value: 1 } },
-              { name: "bits_per_pixel", type: "u16le", role: "static" },
-              { name: "compression", type: "u32le" },
-              { name: "image_size", type: "u32le" },
-              { name: "x_pixels_per_meter", type: "i32le" },
-              { name: "y_pixels_per_meter", type: "i32le" },
-              { name: "colors_used", type: "u32le" },
-              { name: "colors_important", type: "u32le" },
-            ],
+            fields: {
+              header_size: { at: 0, type: "u32le" },
+              width: { at: 4, type: "i32le", role: "static" },
+              height: { at: 8, type: "i32le", role: "static" },
+              planes: { at: 12, type: { base: "u16le", value: 1 } },
+              bits_per_pixel: { at: 14, type: "u16le", role: "static" },
+              compression: { at: 16, type: "u32le" },
+              image_size: { at: 20, type: "u32le" },
+              x_pixels_per_meter: { at: 24, type: "i32le" },
+              y_pixels_per_meter: { at: 28, type: "i32le" },
+              colors_used: { at: 32, type: "u32le" },
+              colors_important: { at: 36, type: "u32le" },
+            },
           },
         },
-        {
-          name: "rows",
+        rows: {
           at: { ref: "file.pixel_offset" },
           type: {
             array: {
-              fields: [{ name: "pixels", type: { array: "Bgr", length: { ref: "info.width" } } }],
+              fields: { pixels: { at: 0, type: { array: "Bgr", length: { ref: "info.width" } } } },
             },
             length: { ref: "info.height" },
             stride: {
@@ -69,7 +68,7 @@ export const bmp = {
             },
           },
         },
-      ],
+      },
     },
   },
   calcs: { row_stride: { args: ["number", "number"] } },

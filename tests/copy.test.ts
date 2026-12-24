@@ -32,38 +32,38 @@ const library = {
     cstring: {},
     bytes: {},
     Point: {
-      fields: [
-        { name: "x", type: "u8" },
-        { name: "y", type: "u8" },
-      ],
+      fields: {
+        x: { at: 0, type: "u8" },
+        y: { at: 1, type: "u8" },
+      },
     },
     Points: { array: "Point" },
     Wide: {
-      fields: [
-        { name: "y", type: "f64le" },
-        { name: "x", type: "f64le" },
-      ],
+      fields: {
+        y: { at: 0, type: "f64le" },
+        x: { at: 8, type: "f64le" },
+      },
     },
     Shape: {
       params: ["count", { name: "size", space: true }],
-      fields: [
-        { name: "count", type: "u8", role: "static" },
-        { name: "origin", type: "Point" },
-        { name: "points", type: { array: "Point", length: { ref: "count" } } },
-        { name: "big", type: "u64le" },
-        { name: "tags", type: { array: "u16le", length: 2 } },
-        { name: "name", type: "cstring", size: 4 },
-        { name: "raw", type: "bytes", size: 2 },
-        { name: "more", type: "u8", optional: true },
-      ],
+      fields: {
+        count: { at: 0, type: "u8", role: "static" },
+        origin: { at: 1, type: "Point" },
+        points: { at: 3, type: { array: "Point", length: { ref: "count" } } },
+        big: { type: "u64le" },
+        tags: { type: { array: "u16le", length: 2 } },
+        name: { type: "cstring", size: 4 },
+        raw: { type: "bytes", size: 2 },
+        more: { type: "u8", optional: true },
+      },
     },
     Sum: { base: "u8", args: ["bytes"] },
     Packet: {
-      fields: [
-        { name: "start", type: { base: "u8", value: 0x7e } },
-        { name: "id", type: "u8" },
-        { name: "sum", type: "Sum", args: [{ span: [{ offset: "start" }, { end: "id" }] }] },
-      ],
+      fields: {
+        start: { at: 0, type: { base: "u8", value: 0x7e } },
+        id: { at: 1, type: "u8" },
+        sum: { at: 2, type: "Sum", args: [{ span: [{ offset: "start" }, { end: "id" }] }] },
+      },
     },
   },
 } as const
@@ -157,10 +157,10 @@ describe("decode", () => {
   })
 
   test("a member named __proto__ is a value like any other", () => {
-    const fields = [
-      { name: "__proto__", type: "u8" },
-      { name: "a", type: "u8" },
-    ] as const
+    const fields = {
+      ["__proto__"]: { at: 0, type: "u8" },
+      a: { at: 1, type: "u8" },
+    } as const
     const { S } = bind({ types: { u8: { size: 1 }, S: { fields } } }, standard)
     const s = decode(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([

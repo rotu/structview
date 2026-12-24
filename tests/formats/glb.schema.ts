@@ -16,30 +16,30 @@ export const glb = {
     Glb: {
       size: { ref: "length" },
       params: ["length"],
-      fields: [
-        { name: "magic", type: { base: "utf8", value: "glTF" }, size: 4 },
-        { name: "version", type: { base: "u32le", value: 2 } },
-        { name: "length", type: "u32le", role: "static" },
-        { name: "json", type: "JsonChunk" },
-        { name: "chunks", type: { array: "Chunk" } },
-      ],
+      fields: {
+        magic: { at: 0, type: { base: "utf8", value: "glTF" }, size: 4 },
+        version: { at: 4, type: { base: "u32le", value: 2 } },
+        length: { at: 8, type: "u32le", role: "static" },
+        json: { at: 12, type: "JsonChunk" },
+        chunks: { type: { array: "Chunk" } },
+      },
     },
     JsonChunk: {
       params: ["length"],
-      fields: [
-        { name: "length", type: "ChunkLength", role: "static" },
-        { name: "type", type: { base: "utf8", value: "JSON" }, size: 4 },
-        { name: "data", type: "glb.json", size: { ref: "length" } },
-      ],
+      fields: {
+        length: { at: 0, type: "ChunkLength", role: "static" },
+        type: { at: 4, type: { base: "utf8", value: "JSON" }, size: 4 },
+        data: { at: 8, type: "glb.json", size: { ref: "length" } },
+      },
     },
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
     Chunk: {
       params: ["length"],
-      fields: [
-        { name: "length", type: "ChunkLength", role: "static" },
-        { name: "type", type: "utf8", size: 4 },
-        { name: "data", type: "bytes", size: { ref: "length" } },
-      ],
+      fields: {
+        length: { at: 0, type: "ChunkLength", role: "static" },
+        type: { at: 4, type: "utf8", size: 4 },
+        data: { at: 8, type: "bytes", size: { ref: "length" } },
+      },
     },
   },
 } as const

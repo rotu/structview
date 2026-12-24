@@ -60,7 +60,11 @@ export interface ArrayDeclaration {
   readonly stride?: Value
 }
 export interface StructDeclaration {
-  readonly fields: readonly FieldDeclaration[]
+  /**
+   * Its fields, by name. The ones that `at` does not place follow one another, in the order they
+   * are written in.
+   */
+  readonly fields: { readonly [name: string]: FieldDeclaration }
   /** The struct's size, if it is not where its last member ends */
   readonly size?: Value
   /**
@@ -71,13 +75,16 @@ export interface StructDeclaration {
   readonly params?: readonly ParamDeclaration[]
 }
 export interface FieldDeclaration {
-  readonly name: string
   readonly type: TypeRef
   /** `"static"`: read when the struct is, for sizes and offsets to read, and read-only */
   readonly role?: "static"
   /** The size of its place, for a type that takes the size it is given */
   readonly size?: Value
-  /** Where it starts, from the start of the struct. Defaults to where the member before it ends. */
+  /**
+   * Where it starts, from the start of the struct. One that always starts at the same place must
+   * say so. Without it, a field starts where the one before it ends. Fields must not overlap,
+   * except one placed where another is on purpose, by its name: `{ offset: "other" }`.
+   */
   readonly at?: Value
   /** Whether it is there only if the space left can hold it */
   readonly optional?: boolean
@@ -163,10 +170,8 @@ export interface Environment {
 /** The names of the types that a type refers to */
 type NamesIn<T> = T extends string
   ? T
-  : T extends { readonly fields: readonly (infer F)[] }
-    ? F extends { readonly type: infer X }
-      ? NamesIn<X>
-      : never
+  : T extends { readonly fields: infer F }
+    ? { [K in keyof F]: F[K] extends { readonly type: infer X } ? NamesIn<X> : never }[keyof F]
     : T extends { readonly array: infer Item }
       ? NamesIn<Item>
       : T extends { readonly base: infer Base }
@@ -215,7 +220,7 @@ type InEnvironment<E, T> = E extends { readonly types: infer Types }
 /** What a type `T` of the library `L` reads as, in the environment `E`, in the shape `S` */
 export type Reads<L, E, T, S extends Shape> =
   Declared<L, T> extends infer D
-    ? D extends { readonly fields: readonly (infer F)[] }
+    ? D extends { readonly fields: infer F }
       ? StructOf<L, E, F, S>
       : D extends { readonly array: infer Item }
         ? S extends "view"
@@ -251,25 +256,28 @@ type CanSet<L, E, T> =
           : false
     : never
 
-type NameOf<F> = F extends { readonly name: infer N extends string } ? N : never
-type SettableName<L, E, F, S extends Shape> = S extends "object"
-  ? NameOf<F>
+/** Whether a field `F` can be set, in the shape `S` */
+type IsSettable<L, E, F, S extends Shape> = S extends "object"
+  ? true
   : F extends { readonly role: "static" }
-    ? never
-    : F extends { readonly name: infer N extends string; readonly type: infer T }
-      ? CanSet<L, E, T> extends true
-        ? N
-        : never
-      : never
+    ? false
+    : F extends { readonly type: infer T }
+      ? CanSet<L, E, T>
+      : false
 
 type MemberValue<L, E, F, S extends Shape> = F extends { readonly type: infer T }
   ? Reads<L, E, T, S> | (F extends { readonly optional: true } ? undefined : never)
   : never
 
-type StructOf<L, E, F, S extends Shape> = {
-  -readonly [X in F as SettableName<L, E, X, S>]: MemberValue<L, E, X, S>
+/** What a struct of the fields `Fields` reads as */
+type StructOf<L, E, Fields, S extends Shape> = {
+  -readonly [
+    K in keyof Fields as IsSettable<L, E, Fields[K], S> extends true ? K : never
+  ]: MemberValue<L, E, Fields[K], S>
 } & {
-  readonly [X in F as Exclude<NameOf<X>, SettableName<L, E, X, S>>]: MemberValue<L, E, X, S>
+  readonly [
+    K in keyof Fields as IsSettable<L, E, Fields[K], S> extends true ? never : K
+  ]: MemberValue<L, E, Fields[K], S>
 } extends infer O
   ? (S extends "view" ? Struct : unknown) & { [K in keyof O]: O[K] }
   : never
@@ -308,8 +316,10 @@ export type ParamArguments<P> = [keyof P] extends [never]
 
 type Flat<T> = T extends unknown ? { readonly [K in keyof T]: T[K] } : never
 
-type FieldNamed<D, Name> = D extends { readonly fields: readonly (infer F)[] }
-  ? Extract<F, { readonly name: Name }>
+type FieldNamed<D, Name> = D extends { readonly fields: infer F }
+  ? Name extends keyof F
+    ? F[Name]
+    : never
   : never
 
 /** What the field at a path of a struct reads as */
@@ -321,7 +331,11 @@ type AtPath<L, E, D, Path> = Path extends `${infer Head}.${infer Rest}`
     ? Reads<L, E, T, "object">
     : never
 
-type ParamName<P> = P extends string ? P : NameOf<P>
+type ParamName<P> = P extends string
+  ? P
+  : P extends { readonly name: infer N extends string }
+    ? N
+    : never
 /** What a param is of: a field, by its path, or `never` for the space */
 type ParamPath<P> = P extends string ? P : P extends { readonly ref: infer Path } ? Path : never
 
@@ -345,15 +359,15 @@ type OwnParamsAsMember<L, E, D> = D extends { readonly params: readonly (infer P
     }
   : {}
 
-type MemberParams<L, E, D> = D extends { readonly fields: readonly (infer F)[] }
+type MemberParams<L, E, D> = D extends { readonly fields: infer F }
   ? {
       readonly [
-        X in F as X extends { readonly type: infer T }
+        K in keyof F as F[K] extends { readonly type: infer T }
           ? [keyof ParamsAsMember<L, E, T>] extends [never]
             ? never
-            : NameOf<X>
+            : K
           : never
-      ]: X extends { readonly type: infer T } ? ParamsAsMember<L, E, T> : never
+      ]: F[K] extends { readonly type: infer T } ? ParamsAsMember<L, E, T> : never
     }
   : {}
 

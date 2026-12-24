@@ -420,9 +420,10 @@ class Planner {
     let minSize = 0
     let extent: number | undefined = 0
     let before: Entry | undefined
-    for (const field of type.fields) {
-      const e = this.entry(field, entries.length, names, prefix, steps, own, before, cursor)
-      if (own.has(e.name)) throw new TypeError(`${what} has two fields named ${e.name}`)
+    for (const [key, field] of Object.entries(type.fields)) {
+      // JavaScript puts such keys before the others, whatever order they were written in
+      if (/^\d+$/.test(key)) throw new TypeError(`${what} has a field named ${key}, a number`)
+      const e = this.entry(key, field, entries.length, names, prefix, steps, own, before, cursor)
       entries.push(e)
       own.set(e.name, e)
       names.entries.set(e.path, e)
@@ -433,6 +434,7 @@ class Planner {
       extent = extent === undefined || cursor === undefined ? undefined : Math.max(extent, cursor)
       before = e
     }
+    checkOverlaps(what, entries, type.fields)
     const reads: Entry[] = []
     const size = this.value(type.size, names, `The size of ${what}`, own, reads)
     const fixed = typeof type.size === "number" ? type.size : undefined
@@ -445,7 +447,7 @@ class Planner {
     )
     const spaceMatters =
       readsSpace(type.size) ||
-      type.fields.some((f) => readsSpace(f.size) || readsSpace(f.at)) ||
+      Object.values(type.fields).some((f) => readsSpace(f.size) || readsSpace(f.at)) ||
       entries.some(
         (e, i) =>
           (type.size === undefined || i < sizeAfter) &&
@@ -539,6 +541,7 @@ class Planner {
   }
 
   entry(
+    name: string,
     field: FieldDeclaration,
     index: number,
     names: Names,
@@ -548,10 +551,11 @@ class Planner {
     before: Entry | undefined,
     cursor: number | undefined,
   ): Entry {
-    const path = prefix + field.name
+    const path = prefix + name
     const what = this.where(undefined, path)
     // Before its type is planned, so that they cannot read what is in it
-    const offset = this.value(field.at, names, `The offset of ${what}`, own)
+    const constAt = constantPosition(field.at, own)
+    const offset = this.value(constAt ?? field.at, names, `The offset of ${what}`, own)
     const size = this.value(field.size, names, `The size of ${what}`, own)
     const steps = [...outerSteps, index]
     let plan = this.type(field.type, names, path, steps)
@@ -581,6 +585,9 @@ class Planner {
     ) {
       throw new TypeError(`${what} follows ${before.path}, which takes the rest of the space`)
     }
+    if (field.at === undefined && cursor !== undefined) {
+      throw new TypeError(`${what} always starts at ${cursor}, so it must say so: "at": ${cursor}`)
+    }
     const constSize = typeof field.size === "number" ? field.size : plan.fixedSize
     if (plan.kind === "basic" && plan.fixedSize === undefined && typeof field.size === "number") {
       plan = withFixedBytes(plan, field.size, what)
@@ -591,7 +598,7 @@ class Planner {
       throw new TypeError(`${what} gives its type ${args.length} args, not ${takes.length}`)
     }
     const entry: Entry = {
-      name: field.name,
+      name,
       index,
       path,
       steps,
@@ -601,8 +608,7 @@ class Planner {
       readOnly: role === "static" || plan.kind !== "basic" || plan.readOnly,
       offset,
       size,
-      constOffset:
-        field.at === undefined ? cursor : typeof field.at === "number" ? field.at : undefined,
+      constOffset: constAt,
       constSize: field.size === undefined || typeof field.size === "number" ? constSize : undefined,
       slot: undefined,
       startSlot: undefined,
@@ -791,6 +797,51 @@ class Planner {
     reads.push(e)
     const slot = side === "end" ? (e.endSlot ??= names.slots++) : (e.startSlot ??= names.slots++)
     return (scope) => scope[slot]
+  }
+}
+
+/** A position in a struct, if it is the same whatever the bytes */
+function constantPosition(
+  at: Value | undefined,
+  own: ReadonlyMap<string, Entry>,
+): number | undefined {
+  if (typeof at !== "object") return at
+  if ("offset" in at) return own.get(at.offset)?.constOffset
+  if (!("end" in at)) return undefined
+  const e = own.get(at.end)
+  if (e?.constOffset === undefined || e.constSize === undefined || e.optional) return undefined
+  return e.constOffset + e.constSize
+}
+
+/**
+ * Check that no two of a struct's fields that always start at the same place share bytes, unless
+ * one is placed where the other is, by its name, or both are placed where a third is
+ */
+function checkOverlaps(
+  what: string,
+  entries: readonly Entry[],
+  fields: StructDeclaration["fields"],
+): void {
+  const over = (name: string): string => {
+    const at = fields[name]!.at
+    return typeof at === "object" && "offset" in at ? over(at.offset) : name
+  }
+  const placed = entries.flatMap((e) =>
+    e.constOffset === undefined
+      ? []
+      : [{ name: e.name, start: e.constOffset, size: e.constSize ?? Infinity }],
+  )
+  placed.sort((a, b) => a.start - b.start)
+  for (const [i, a] of placed.entries()) {
+    for (const b of placed.slice(i + 1)) {
+      if (a.start + a.size <= b.start) break
+      if (b.size === 0 || over(a.name) === over(b.name)) continue
+      const extent =
+        a.size === Infinity ? "whose size is not fixed" : `which ends at ${a.start + a.size}`
+      throw new RangeError(
+        `${what}.${b.name} is at ${b.start}, which is in ${a.name}, ${extent}. To place it there on purpose, say so: "at": { "offset": "${a.name}" }`,
+      )
+    }
   }
 }
 

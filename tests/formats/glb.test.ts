@@ -105,17 +105,17 @@ describe("GLB", () => {
         u8: { size: 1 },
         f32le: { size: 4 },
         Vec3: {
-          fields: [
-            { name: "x", type: "f32le" },
-            { name: "y", type: "f32le" },
-            { name: "z", type: "f32le" },
-          ],
+          fields: {
+            x: { at: 0, type: "f32le" },
+            y: { at: 4, type: "f32le" },
+            z: { at: 8, type: "f32le" },
+          },
         },
         Vertex: {
-          fields: [
-            { name: "position", type: "Vec3", at: position!.byteOffset },
-            { name: "color", type: { array: "u8", length: 4 }, at: color!.byteOffset },
-          ],
+          fields: {
+            position: { type: "Vec3", at: position!.byteOffset },
+            color: { type: { array: "u8", length: 4 }, at: color!.byteOffset },
+          },
         },
         Vertices: { array: "Vertex", length: position!.count, stride: byteStride },
       },

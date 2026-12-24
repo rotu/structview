@@ -104,10 +104,10 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *     types: {
  *       ...standardTypes,
  *       Point: {
- *         fields: [
- *           { name: "x", type: "u16le" },
- *           { name: "y", type: "u16le" },
- *         ],
+ *         fields: {
+ *           x: { at: 0, type: "u16le" },
+ *           y: { at: 2, type: "u16le" },
+ *         },
  *       },
  *     },
  *   } as const
@@ -118,8 +118,9 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *
  * @param interpretation What structs and arrays become: `structView`, `object`, `json`, or one of
  *   your own
- * @throws {TypeError} If the library uses what it does not declare, or the environment lacks
- *   something the library needs
+ * @throws {TypeError} If the library uses what it does not declare, the environment lacks something
+ *   the library needs, or a field that always starts at the same place does not say where
+ * @throws {RangeError} If fields overlap, and neither says that it is where the other is
  */
 export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
   library: L & NamesDeclared<L>,

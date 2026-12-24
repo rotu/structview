@@ -20,40 +20,40 @@ export const wav = {
         { name: "block_align", ref: "format.block_align" },
         "data_size",
       ],
-      fields: [
-        { name: "riff", type: { base: "utf8", value: "RIFF" }, size: 4 },
-        { name: "riff_size", type: "RiffSize", args: [{ ref: "data_size" }] },
-        { name: "wave", type: { base: "utf8", value: "WAVE" }, size: 4 },
-        {
-          name: "format",
+      fields: {
+        riff: { at: 0, type: { base: "utf8", value: "RIFF" }, size: 4 },
+        riff_size: { at: 4, type: "RiffSize", args: [{ ref: "data_size" }] },
+        wave: { at: 8, type: { base: "utf8", value: "WAVE" }, size: 4 },
+        format: {
+          at: 12,
           type: {
-            fields: [
-              { name: "id", type: { base: "utf8", value: "fmt " }, size: 4 },
-              { name: "size", type: { base: "u32le", value: 16 } },
-              { name: "audio_format", type: { base: "u16le", value: 1 } },
-              { name: "channels", type: "u16le", role: "static" },
-              { name: "sample_rate", type: "u32le" },
-              { name: "byte_rate", type: "u32le" },
-              { name: "block_align", type: "u16le", role: "static" },
-              { name: "bits_per_sample", type: "u16le" },
-            ],
+            fields: {
+              id: { at: 0, type: { base: "utf8", value: "fmt " }, size: 4 },
+              size: { at: 4, type: { base: "u32le", value: 16 } },
+              audio_format: { at: 8, type: { base: "u16le", value: 1 } },
+              channels: { at: 10, type: "u16le", role: "static" },
+              sample_rate: { at: 12, type: "u32le" },
+              byte_rate: { at: 16, type: "u32le" },
+              block_align: { at: 20, type: "u16le", role: "static" },
+              bits_per_sample: { at: 22, type: "u16le" },
+            },
           },
         },
-        { name: "data_id", type: { base: "utf8", value: "data" }, size: 4 },
-        { name: "data_size", type: "u32le", role: "static" },
-        {
-          name: "frames",
+        data_id: { at: 36, type: { base: "utf8", value: "data" }, size: 4 },
+        data_size: { at: 40, type: "u32le", role: "static" },
+        frames: {
+          at: 44,
           size: { ref: "data_size" },
           type: {
             array: {
-              fields: [
-                { name: "samples", type: { array: "i16le", length: { ref: "format.channels" } } },
-              ],
+              fields: {
+                samples: { at: 0, type: { array: "i16le", length: { ref: "format.channels" } } },
+              },
             },
             stride: { ref: "format.block_align" },
           },
         },
-      ],
+      },
     },
   },
 } as const
