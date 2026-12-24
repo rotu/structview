@@ -2706,15 +2706,18 @@ function makeView(sp: StructPlan, source: StructSource, exact: boolean, params: 
   const dv = region[DATAVIEW]
   const start = region[OFFSET]
   const space = byteLengthOf(region)
-  const ctx = newCtx(dv)
-  if (params !== undefined || sp.params.length > 0) {
-    takeParams(sp, ctx, params, false, undefined, "")
-  }
   if (!sp.needsState) {
+    if (params !== undefined || sp.params.length > 0) {
+      takeParams(sp, newCtx(undefined), params, false, undefined, "")
+    }
     const size = sp.fixedSize!
     if (size > space) throwTooShort("The struct", size, space)
     if (exact && size !== space) throwLeftOver(size, space)
     return new sp.Maker(dv, start, size)
+  }
+  const ctx = newCtx(dv)
+  if (params !== undefined || sp.params.length > 0) {
+    takeParams(sp, ctx, params, false, undefined, "")
   }
   const frame = resolve(sp, ctx, start, space, exact, undefined)
   const made = new sp.Maker(dv, start, frame.size)
