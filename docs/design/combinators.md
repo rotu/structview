@@ -22,9 +22,9 @@ A struct and the same struct followed by bytes it does not know about are differ
 
 A format is described in two parts, and binding puts them together:
 
-- A **library** is data: a JSON object that declares, by name, the basic types it needs, the calcs it needs, and its layouts. It holds no functions.
-- An **environment** is code: it gives each of those types and calcs its meaning, such as how a `u16le` is read from a `DataView`.
-- **`bind(library, environment)`** checks the two against each other once, and gives what reads and writes each layout.
+- A **library** is data: a JSON object that declares types and calcs by name. A type is what some bytes are and what they should hold: a basic type such as `u16le`, a magic number, a checksum, or a struct. It holds no functions.
+- An **environment** is code: it gives the names the meaning that data cannot, such as how a `u16le` is read from a `DataView`, and how a checksum is worked out.
+- **`bind(library, environment)`** checks the two against each other once, and gives what reads and writes each struct.
 
 ```ts
 const net = bind(library, environment) // a missing type or calc fails here, not at the first packet
@@ -38,118 +38,147 @@ const n = net.Packet.measure(received)
 {
   "types": {
     "u8": { "size": 1 },
-    "u16be": { "size": 2 },
-    "bytes": {}
-  },
-  "calcs": {
-    "ihl_options": { "args": ["number"] }
-  },
-  "layouts": {
-    "Ipv4": {
+    "u16le": { "size": 2 },
+    "bytes": {},
+    "Magic": { "base": "u16le", "value": 21058 },
+    "Version": { "base": "u8" },
+    "Sum16": { "base": "u16le", "args": ["bytes"] },
+    "Tile": {
       "fields": [
-        { "name": "version_ihl", "type": "u8", "role": "static" },
-        { "name": "dscp_ecn", "type": "u8" },
-        { "name": "total_length", "type": "u16be", "role": "static" },
-        { "name": "rest_of_header", "type": "bytes", "size": 16 },
+        { "name": "width", "type": "u8", "role": "static" },
+        { "name": "height", "type": "u8", "role": "static" },
         {
-          "name": "options",
+          "name": "pixels",
           "type": "bytes",
-          "size": { "calc": "ihl_options", "args": [{ "ref": "version_ihl" }] }
-        },
-        { "name": "payload", "type": "bytes" }
+          "size": { "calc": "area", "args": [{ "ref": "width" }, { "ref": "height" }] }
+        }
       ],
-      "params": {
-        "version_ihl": { "ref": "version_ihl" },
-        "total_length": { "ref": "total_length" }
-      },
-      "size": { "ref": "total_length" }
+      "params": { "width": { "ref": "width" }, "height": { "ref": "height" } }
     },
-    "Frame": {
+    "Packet": {
       "fields": [
-        { "name": "addresses", "type": "bytes", "size": 12 },
-        { "name": "ethertype", "type": "u16be", "const": 2048 },
-        { "name": "packet", "type": { "use": "Ipv4" } }
+        { "name": "start", "type": "Magic" },
+        { "name": "version", "type": "Version" },
+        { "name": "reserved", "type": { "base": "u8", "value": 0 } },
+        { "name": "tile", "type": "Tile" },
+        {
+          "name": "sum",
+          "type": "Sum16",
+          "args": [{ "span": [{ "offset": "start" }, { "end": "tile" }] }]
+        }
       ]
     }
+  },
+  "calcs": {
+    "area": { "args": ["number", "number"] }
   }
 }
 ```
 
 The spelling is a sketch. What it settles:
 
-- **Everything a layout refers to is a name in its library:** a type, a calc, or another layout (`{ "use": "Ipv4" }`). A library is complete: a name it does not declare is an error when it is built, and when it is bound.
-- **References to fields are paths** from the start of the layout they are in, `"info.width"` for a field of a nested struct. A path never leaves its layout, so a layout means the same wherever it is used, and two layouts can use the same field names.
+- **Everything is a type, in one list.** There are three kinds: a **basic** type, which the environment reads and writes; a type with a **`base`**, which has the bytes of another type and says what they should hold; and a **struct**, which has `fields`. A field names its type the same way whichever kind it is, so a struct in a struct needs no notation of its own.
+- **A library is complete.** A type or a calc that it uses and does not declare is an error when it is built, and when it is bound.
+- **References to fields are paths** from the start of the named struct they are in, `"info.width"` for a field of a struct written in place in it. A path never leaves the named struct, so a struct means the same wherever it is used, and two structs can use the same field names.
 - **Fields are an array,** since JSON does not promise to keep an object's keys in order.
-- **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each type it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. A type without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: structs, unions, arrays, optional members, sizes, positions, params, and constraints.
-- **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other name is a program's own. Proposed: such a name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
-- **A constant is written as its value (for now),** in the form its type has in JSON. For the standard types: a number for an integer or a float, `true` or `false` for `bool`, text for `utf8` and `cstring`, and hexadecimal text for `bytes`, as in `"89504e47"`. An integer that a JSON number cannot hold exactly is decimal text, `"18446744073709551615"`, and so is a float that JSON has no number for: `"NaN"`, `"Infinity"`, `"-Infinity"`, `"-0"`. A program's own type says what form its constants have.
-- **A calc is a name with the arguments it takes.** The arithmetic is the environment's. What a calc reads is in the data, so the rules for sizes can still be checked, and a tool can still show what a size depends on. A calc is declared once and shared by every layout in the library, so one name cannot mean two things in it. An expression language could be added later as another kind of value; it is not wanted now.
-- **A checksum is a calc over a span of bytes,** as before, so it is injected the same way.
-- **Layouts have names,** which generated code needs: a WGSL or C struct is declared by name.
-- **Recursion is possible, and not supported yet.** A layout can name itself in the data. Until it is supported, a cycle is an error when the library is built or bound: a cycle of fixed-size members has no size, and reading one that is not needs a limit on its depth for data that is not trusted.
+- **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each one it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: structs, unions, arrays, optional members, sizes, positions, params, and expectations.
+- **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
+- **Types can be written in place.** `{ "base": "u8", "value": 0 }` where a name would go is a type without a name, for a constant used once. So is a struct used once, and an array. A type that needs something from the environment has a name, since that is how the environment finds it.
+- **A calc is a name with the arguments it takes.** It gives a size, an offset, or a count, so it is not a type: it describes no bytes. The arithmetic is the environment's. What a calc reads is in the data, so the rules for sizes can still be checked, and a tool can still show what a size depends on. A calc is declared once and shared by every struct in the library, so one name cannot mean two things in it. An expression language could be added later as another kind of value; it is not wanted now.
+- **Structs have names,** which generated code needs: a WGSL or C struct is declared by name.
+- **Recursion is possible, and not supported yet.** A struct can name itself in the data. Until it is supported, a cycle is an error when the library is built or bound: a cycle of fixed-size members has no size, and reading one that is not needs a limit on its depth for data that is not trusted.
+
+### Expectations
+
+A type with a `base` is laid out and read as its base, and adds an **expectation**: what the bytes should hold. This is one idea in place of constants, derived fields, checksums, and validation, which the code has as `d.const`, `d.expect`, and `d.checksum`.
+
+|  | Where the expectation is | Example |
+| --- | --- | --- |
+| A fixed value | in the library: `value` | a magic number, a reserved byte |
+| A value worked out from other fields or bytes | the environment: a function `value`, given the type's `args` | a checksum, a size that follows from another |
+| No one right value | the environment: a function `accepts`, given the value read | a version from 1 to 3 |
+
+- **An expectation is not a guarantee.** Reading bytes that do not hold what they should is not an error: the field reads what is there, and a size that reads it uses what is there. `check(view)` says which fields do not hold what they should, and the caller decides what that means. So a damaged packet can still be looked at, and TypeScript gives the field its base's type (`number`), not the value's (`21058`).
+- **A field whose type gives a value is read-only.** `alloc` writes the fixed values, and `update` writes those and the ones worked out, once the rest is filled in. A field whose type only accepts or rejects values is written like any other.
+- **What an expectation reads is in the data.** The type says which arguments it takes, and the field gives them: `Sum16` is the part that is shared, and which bytes it covers is the packet's. So the order to write them in can be worked out, and a tool can show what a checksum covers.
+- **A struct can have an expectation too,** since it is a type: a rule about several fields, such as `start` being at or before `end`, is a function `accepts` that is given a view of the struct. Proposed: the library says that the environment must give one, with `"expects": true`, so that one left out is an error when the library is bound. A type with a `base` and no `value` always needs one.
+- **A tool that does not care follows `base`.** A generator of WGSL reads `Magic` as a `u16le`.
+- **A fixed value is written in the form its base has in JSON (for now).** For the standard types: a number for an integer or a float, `true` or `false` for `bool`, text for `utf8` and `cstring`, and hexadecimal text for `bytes`, as in `"89504e47"`. An integer that a JSON number cannot hold exactly is decimal text, `"18446744073709551615"`, and so is a float that JSON has no number for: `"NaN"`, `"Infinity"`, `"-Infinity"`, `"-0"`. A program's own basic type says what form its values have.
 
 ### The environment
 
-For JavaScript, a type is how to read and write one value, and its size if it is fixed:
+For JavaScript, a basic type is how to read and write one value, and its size if it is fixed. A type with a base gives only what the library cannot say:
 
 ```ts
 const environment = {
   types: {
     u8: { size: 1, read: (dv, at) => dv.getUint8(at), write: (dv, at, v) => dv.setUint8(at, v) },
-    u16be: {
+    u16le: {
       size: 2,
-      read: (dv, at) => dv.getUint16(at),
-      write: (dv, at, v) => dv.setUint16(at, v),
+      read: (dv, at) => dv.getUint16(at, true),
+      write: (dv, at, v) => dv.setUint16(at, v, true),
     },
     bytes: { read: (dv, at, size) => new Uint8Array(dv.buffer, at, size) },
+    Sum16: { value: (covered) => covered.reduce((sum, x) => (sum + x) & 0xffff, 0) },
+    Version: { accepts: (version) => 1 <= version && version <= 3 },
   },
-  calcs: { ihl_options: (version_ihl) => (version_ihl & 0xf) * 4 - 20 },
+  calcs: { area: (width, height) => width * height },
 }
 ```
 
-- **`bind` checks it:** every type and calc the library declares is there, and each type's size is the one the library declares. In TypeScript, one that is missing is a type error too.
-- **A type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
-- **A type turns a constant into a value to write.** `bind` does it once for each constant and keeps the bytes, so checking a constant compares bytes, whatever the type reads as, and a constant its type cannot hold is an error when the library is bound. For a type that says nothing about it, the JSON value is the value.
-- **The environment decides what values are.** One can read a `u64` as a `bigint`, and another as a `number`. The same library binds to either.
-- **Calcs take and give numbers,** or take the bytes of a span. A type that a size reads must read as a number; a `bigint` is converted, and one too large to be exact is a `RangeError`.
-- **Other languages are other environments.** To declare a struct in WGSL, a type is its WGSL name and alignment: a library whose layout needs a type WGSL does not have cannot be bound to it. A declared struct has only fixed offsets, so it needs no calcs.
+- **`bind` checks it:** everything the library needs is there, and each basic type's size is the one the library declares. In TypeScript, one that is missing is a type error too. `Magic` and `Tile` need nothing: the library says all there is to say.
+- **A basic type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
+- **A basic type turns a fixed value into bytes.** `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and a value its base cannot hold is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
+- **The environment decides what values are.** One can read a `u64le` as a `bigint`, and another as a `number`. The same library binds to either.
+- **Calcs take and give numbers.** A type that a size reads must read as a number; a `bigint` is converted, and one too large to be exact is a `RangeError`.
+- **Other languages are other environments.** To declare a struct in WGSL, a basic type is its WGSL name and alignment: a struct that needs a type WGSL does not have cannot be declared in it. A declared struct has only fixed offsets, so it needs no calcs.
 - **The package has a ready-made environment,** with the usual integers, floats, and text, and declarations of the same types for the builder. It is an ordinary environment: the core does not use it, and a program can extend or replace it.
 
 ### Building a library
 
-The builder captures names from JavaScript variables at every level. A library is the outermost scope: a type, a calc, or a layout is made without a name and referred to by its variable, and its name is the key it is listed under. Fields of a layout work the same way.
+The builder captures names from JavaScript variables at every level. A library is the outermost scope: a type or a calc is made without a name and referred to by its variable, and its name is the key it is listed under. Fields of a struct work the same way.
 
 ```ts
-const u8 = type({ size: 1 })
-const u16be = type({ size: 2 })
-const bytes = type()
-const ihl_options = calc(["number"])
+const u8 = basic({ size: 1 })
+const u16le = basic({ size: 2 })
+const bytes = basic()
 
-const Ipv4 = obj((d) => {
-  const version_ihl = d.static(u8)
-  const total_length = d.static(u16be)
-  const options = d.field(bytes, { size: d.call(ihl_options, version_ihl) })
-  // ...
+const Magic = refine(u16le, { value: 0x5242 })
+const Sum16 = refine(u16le, { args: ["bytes"] })
+const area = calc(["number", "number"])
+
+const Tile = obj((d) => {
+  const width = d.static(u8)
+  const height = d.static(u8)
+  const pixels = d.field(bytes, { size: d.call(area, width, height) })
+  return { params: { width, height }, fields: { width, height, pixels } }
+})
+
+const Packet = obj((d) => {
+  const start = d.field(Magic)
+  const reserved = d.field(refine(u8, { value: 0 })) // used once, so written in place
+  const tile = d.field(Tile)
+  const sum = d.field(Sum16, { args: [d.span(d.offset(start), d.end(tile))] })
+  return { fields: { start, reserved, tile, sum } }
 })
 
 const library = defineLibrary({
-  types: { u8, u16be, bytes },
-  calcs: { ihl_options },
-  layouts: { Ipv4 },
+  types: { u8, u16le, bytes, Magic, Sum16, Tile, Packet },
+  calcs: { area },
 })
 ```
 
-A scope has no maker for each type (`d.u16()`), since the core does not know the types: `d.field(u16be)`. `d.const(u64le, value)` takes the value in the form it has in JSON, or a `bigint`, which the builder writes as a number if one can hold it exactly, else as decimal text. A layout that uses something not listed is an error when the library is built. The builder is one way to make a library; writing the data by hand is another.
+A scope has no maker for each type (`d.u16()`), since the core does not know the types: `d.field(u16le)`. A fixed value is given in the form it has in JSON, or as a `bigint`, which the builder writes as a number if one can hold it exactly, else as decimal text. A type that is used and not listed is an error when the library is built, except one with a fixed value, or a struct made in the scope (`d.struct`), which are written in place. The builder is one way to make a library; writing the data by hand is another.
 
 ### Types in TypeScript
 
-What a layout reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each type reads as. There are two object models, as before: `View`, live over the bytes, and `Plain`, values copied out.
+What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. There are two object models, as before: `View`, live over the bytes, and `Plain`, values copied out.
 
 - A library written by hand, `as const`, needs nothing more.
-- A builder's reference from one layout to another carries the target's type, only for TypeScript, since its name is not known until the library is built.
-- A `.json` file imported into TypeScript loses its types: strings are widened, so a `"u16be"` is only a `string`. Its library can be bound and read, but its members have no types unless they are generated.
+- A builder's reference from one type to another carries the target's type, only for TypeScript, since its name is not known until the library is built.
+- A `.json` file imported into TypeScript loses its types: strings are widened, so a `"u16le"` is only a `string`. Its library can be bound and read, but its members have no types unless they are generated.
 
-These were checked in throwaway prototypes: a round trip of IPv4 and BMP layouts through JSON, inference through references between layouts, calcs checked by name and number of arguments, a recursive layout written by hand, one library bound to two environments, and WGSL as a third.
+These were checked in throwaway prototypes: a round trip of IPv4 and BMP structs through JSON, inference through references between structs, calcs checked by name and number of arguments, a recursive struct written by hand, one library bound to two environments, WGSL as a third, and one list of types with fixed, worked out, and accepted values, in place and by name.
 
 ## Sizes: inside-out and outside-in
 
@@ -174,11 +203,11 @@ Making a view fails if the space given is shorter than the layout needs.
 | Topic | Decision |
 | --- | --- |
 | Declaring types | A builder makes a **library**, plain data (see [Libraries and environments](#libraries-and-environments)). `struct(members)` for a struct whose members are types; `obj((d) => ({ params, fields, byteLength }))` for one whose members refer to one another: the callback gets the struct's **scope**, `d`, which makes members with an identity the rest of the definition can use, and returns the definition: its `fields`, in order, its `params` (what it needs to be read or made; see Params), and optionally its `byteLength`. `params` and `byteLength` may be left out. `struct(fields)` is `obj(() => ({ fields }))`. The combinator is `obj`, not `struct`, so that the definition's record is not mistaken for a struct's members; a shorter spelling, such as a callback that returns fields alone, may come later as sugar. Inside a scope, `d.struct(members)`, `d.union(members)` and `d.obj(...)` make nested structs, which are part of the layout and have no name of their own. |
-| Spelling in this table | Rows below write `le.u16`, `d.u16()`, `view(T, source)` and calcs as functions, `d.calc([n], (x) => x * 2)`, as the code has them now. In a library they are `d.field(u16)`, `net.T.view(source)`, and `d.call(double, n)`. The rules are the same. |
+| Spelling in this table | Rows below write `le.u16`, `d.u16()`, `view(T, source)`, `d.const(d.u16, value)`, `d.checksum(...)`, and calcs as functions, as the code has them now. In a library they are `d.field(u16le)`, `net.T.view(source)`, a field of a type with a `base` (see [Expectations](#expectations)), and `d.call(double, n)`. A layout is a struct type. The rules are the same. |
 | Methods | A layout is data, so it names no class for its views, and views have no methods of their own: what would be one is a function that takes a view. That works for a nested struct's view as for any other. |
 | Access | **A bound layout has the ways to access it:** `view(source)` and `viewPrefix(source)` for a live view, `alloc(params)` for a view of a new struct, `decode(source)` for its values copied out, and `measure(source)` for how many bytes it takes. In the code now these are functions that take the layout first. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. It is made when a library is bound, and is not part of the API, so it can change. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. Generated classes are no faster in the first case and still slower than the lookup in the second (88 ns). |
-| Params | **What a struct needs is an output of its definition, listed by name:** `params: { payload_length }`, so TypeScript infers the names and types from the definition, and the argument types of `alloc` and `view` follow from them. A param is one of three things. A **context param**, `d.param()`, is a value from where the struct is used, which reading and `alloc` both need: `view(Frame, bytes, { channels: 2 })`, and in another struct, the place that uses the layout gives its values from the outer struct's (a number, a read-only field, or a calc): `{ "use": "Frame", "params": { "channels": { "ref": "channels" } } }`, from `d.bind(Frame, { channels })` in the builder. A **read-only field** (`d.static`, `d.expect`) is read from the bytes, and `alloc` takes it and writes it. **`d.space`**, the space the struct is given, comes from the bytes' size, and `alloc` takes it. Every field and context param that the layout reads (a size, an offset, the struct's size) must be listed, and a struct whose layout depends on its space (a member that takes the rest, an optional member, or one that reads `d.space`, with no `byteLength`) must list `d.space`: what a struct needs is never implicit. A read-only field the layout does not read may be listed, so that `alloc` writes it. **`alloc` takes params only, never fields' values:** `alloc(Packet, { payload_length: 12 })` makes the struct, writes its params and constants, and the caller fills in the rest on the view. So `alloc` never works a size field out from a value, and nothing needs to run a calc backwards. Params of members that take them come under the member's name: `alloc(Frame, { size: 60, packet: { version_ihl: 0x45, total_length: 28 } })`; a nested `d.obj` lists fields in it the same way, and an array's items take none (their layout is shared, so it reads only fields outside them). A layout's context params never surface in an outer struct's params: `d.bind` gives them. Layout information gives each param as what it is: `{ kind: "param", name }`, a field's path, or `{ kind: "space", of: "" }`. |
+| Params | **What a struct needs is an output of its definition, listed by name:** `params: { payload_length }`, so TypeScript infers the names and types from the definition, and the argument types of `alloc` and `view` follow from them. A param is one of three things. A **context param**, `d.param()`, is a value from where the struct is used, which reading and `alloc` both need: `view(Frame, bytes, { channels: 2 })`, and in another struct, the place that uses the layout gives its values from the outer struct's (a number, a read-only field, or a calc): `{ "type": "Frame", "params": { "channels": { "ref": "channels" } } }`, from `d.bind(Frame, { channels })` in the builder. A **read-only field** (`d.static`, `d.expect`) is read from the bytes, and `alloc` takes it and writes it. **`d.space`**, the space the struct is given, comes from the bytes' size, and `alloc` takes it. Every field and context param that the layout reads (a size, an offset, the struct's size) must be listed, and a struct whose layout depends on its space (a member that takes the rest, an optional member, or one that reads `d.space`, with no `byteLength`) must list `d.space`: what a struct needs is never implicit. A read-only field the layout does not read may be listed, so that `alloc` writes it. **`alloc` takes params only, never fields' values:** `alloc(Packet, { payload_length: 12 })` makes the struct, writes its params and constants, and the caller fills in the rest on the view. So `alloc` never works a size field out from a value, and nothing needs to run a calc backwards. Params of members that take them come under the member's name: `alloc(Frame, { size: 60, packet: { version_ihl: 0x45, total_length: 28 } })`; a nested `d.obj` lists fields in it the same way, and an array's items take none (their layout is shared, so it reads only fields outside them). A layout's context params never surface in an outer struct's params: `d.bind` gives them. Layout information gives each param as what it is: `{ kind: "param", name }`, a field's path, or `{ kind: "space", of: "" }`. |
 | Layout rules | Chosen by the namespace: `binary` (packed), `c`, `wgsl`. Kaitai is not a layout: a .ksy spec imports to binary structs (see [Kaitai import](#kaitai-import)). Each has two combinators, as C does: `struct`, each member after the one before by the namespace's rules, and `union`, every member at the start, as long as its longest member. In the binary layout a union's members may have any size, as a struct's may; `c.union` will keep C's rules. A choice that depends on the data is a tagged union (below). Each namespace also holds its own types (`c.uint32_t`, `wgsl.vec3f`). Leaning: these rules belong to the builder, which writes the offsets they give into the library, so that the core knows no language's rules. For that a type declares its alignment too. |
 | Positions and sizes of structs | **Positions are values.** In the binary layout, every member's offset is a value, computed like a size. By default it is where the member before it ends (0 for the first, and for every member of a union). `d.rel(2, d.u32)` adds 2 bytes to that default; `d.abs(pixel_offset, rows)` replaces it with an offset from the struct's start; and `d.abs({ end: d.space }, d.u16)` places a member so that it ends there, its start worked out from its size, which must not depend on its own bytes (a trailer). Whatever placed a member, the next one follows it. `d.offset(member)` and `d.end(member)` are where a member of the struct starts and ends, readable in sizes, offsets, and calcs of members placed after it, and in constraints: `d.abs(d.end(header), body)` places `body` after `header` whatever came between. An offset is a number, a static field, a position, or a calc, read by the rules for sizes, and must not be negative. Members may overlap: an overlay is members at the same `abs`, and `le.union(members)` is a struct whose members default to offset 0. A struct covers every member. `d.space` is the size of the space the struct is given, readable in calcs, so a struct can depend on it (and then lists it among its params). `byteLength: value` in an obj's definition sets the struct's size instead, from a number, a static field, or a calc: its members must fit, bytes past them are not read, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. Layout information gives each member's offset wherever it does not depend on the bytes (`Packet[layout].members[2].byteOffset`), and its `abs` or `rel` offset where one was given. C and WGSL place members by their own rules, so they have neither modifier (WGSL has `align` and `size`). |
 | Byte order | Part of what a type is, so the environment's: a library declares `u16le` and `u16be` as two types, and the core knows neither. The standard names say their byte order. |
@@ -187,7 +216,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | C layout | One `c.struct`, plus combinators that emulate GCC and Clang's `packed` and C's `alignas`, for members and for whole structs; no separate packed-struct combinator. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | `wgsl.struct`, plus `align` and `size` combinators for `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
 | Alignment | Every type has an alignment (1 for most packed types), kept in its type info. Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
-| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: a codec, or a struct of another layout. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in the binary layout it may come from a field (`d.as(d.bytes({ length: name_length }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. A region holding a struct of the same layout (`d.as(d.bytes({ length: n }), d.struct(...))`, Kaitai's `size` with `type`) is not a fence: the struct resolves within the region's size, and lexical scope and parameters pass through it. A codec is a basic type without a size, injected like any other, so in a library a fence is a region's size and the type or layout that reads it. |
+| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: a codec, or a struct of another layout. The region is a real type of the outer layout, and the fence says how to read its bytes: `c.as(c.char.array(16), binary.cstring)` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: their fences are their own fixed-size types, and only the contents are exempt from C's and WGSL's memory layout conventions. In C and WGSL a fence's size is constant; in the binary layout it may come from a field (`d.as(d.bytes({ length: name_length }), le.cstring)`). Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. A region holding a struct of the same layout (`d.as(d.bytes({ length: n }), d.struct(...))`, Kaitai's `size` with `type`) is not a fence: the struct resolves within the region's size, and lexical scope and parameters pass through it. A codec is a basic type without a size, injected like any other, so in a library a fence is a region's size and the type that reads it. |
 | Regions | **One sizing primitive.** A region is a size (fixed, a field, a calc, or the rest of the space) and a way to read its bytes (as bytes, through a codec, as a struct, or as items). `bytes`, a fence (`as`), a member that takes the rest, an array (a count of items, each `byteStride` apart), and a sized struct (Kaitai's substream) are each a region, spelled for what it is used for. |
 | Variable sizes | A member's size comes from fields placed before it. A size is a number, a static field (`d.bytes({ length: payload_length })`, `d.array(Point, { length: count })`, `d.array(frame, { byteLength: data_size })`), or a **calc**: a named function, declared by the library and given by the environment, with the fields it reads as arguments. A calc's argument may be another calc. Every field a size reads is one of the struct's params, which `alloc` takes (see Params), so there is no separate length-field declaration, a calc only ever runs forward, and `alloc`'s type says exactly which values it needs. A field placed in a nested struct is read from outside it the same way. In the builder, references are values, not names or paths, so a typo is a JavaScript error; the builder writes the paths into the library. A calc's function is opaque: layout information gives a size as a number, a field by name (dotted into nested structs, `"format.block_align"`), a position, `{ kind: "space", of }`, or `{ kind: "calc", reads: [...] }`, the fields it reads in the end. The core has no operators and no expression language. The Kaitai importer gives a library and the functions its calcs need, compiled from Kaitai's expressions with Kaitai's semantics. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
@@ -197,8 +226,8 @@ Making a view fails if the space given is shorter than the layout needs.
 | Later-version fields | `optional(type)`, present if the space given covers it: a conditional member (below) whose condition is the space left. It comes last, as now: a condition on the space anywhere else would make the members after it ambiguous. A new version that should be a separate type is a new struct of the same fields plus more (`binary.struct({ ...v1, heave_m: f32 })`); no API for it. |
 | Conditional members | **One primitive: the tagged union.** A member whose type is chosen by a value read earlier (Kaitai's `switch-on`). A member present only when a condition holds (Kaitai's `if`) is a tagged union of that member and nothing, and `optional` is one whose condition is the space left. One combinator, `d.switch(tag, cases, otherwise?)`: the tag is a static field or a calc, the cases are keyed by its value, and a condition is a switch too (`d.switch(d.calc([flags], (f) => f & 1), { 1: le.u64 })`). The view is the union: its type is one type per case, so checking a sibling tag narrows the member (`if (m.kind === 1) m.body.celsius`). What happens when no case matches is open (question 1 below). |
 | Checks when a view is made | **Bounds only**: the space given must be what the layout needs, or, by prefix, at least that much. Nothing else is checked, and nothing else throws: what to do about a wrong checksum or magic number is the caller's decision. |
-| Constraints | A field whose value should follow from something else is a **constraint**, made by the scope, and read-only. Two kinds, by when the value is known: a **constant**, `d.const(d.u16, 0x5242)`, for magic numbers, versions, and must-be-zero bytes, known when the type is defined; and a **derived field**, `d.expect(d.u32, d.calc([data_size], (n) => n + 36))`, whose value follows from the struct's other fields or bytes, known only once they are filled in. A checksum is a derived field over a span of bytes: `d.checksum(d.u16, sum16, d.span(d.offset(start), d.end(payload)))` is a spelling of `d.expect(d.u16, d.calc([d.span(d.offset(start), d.end(payload))], sum16))`. `alloc` writes the fields that set the layout and the constants, not derived fields: their value from bytes about to be filled in would be wrong. `update(view)` writes every constraint of the view and of the structs in it, nested ones and the ones a span covers first, and returns the view; `update(view, "name")` writes one and returns its value. `check(view, "name")` gives `{ actual, expected, ok }`; `check(view)` gives the names of the constraints that do not hold (nested ones dotted, `"format.id"`). Neither throws for a mismatch, and nothing updates a constraint by itself. A constraint may read any field of its struct, before or after it, without making it read-only. |
-| Constraints' scope | A constraint belongs to its struct: its span and the fields it reads are in that struct. |
+| Constraints | A field whose value should follow from something else is a **constraint**, made by the scope, and read-only. Two kinds, by when the value is known: a **constant**, `d.const(d.u16, 0x5242)`, for magic numbers, versions, and must-be-zero bytes, known when the type is defined; and a **derived field**, `d.expect(d.u32, d.calc([data_size], (n) => n + 36))`, whose value follows from the struct's other fields or bytes, known only once they are filled in. A checksum is a derived field over a span of bytes: `d.checksum(d.u16, sum16, d.span(d.offset(start), d.end(payload)))` is a spelling of `d.expect(d.u16, d.calc([d.span(d.offset(start), d.end(payload))], sum16))`. `alloc` writes the fields that set the layout and the constants, not derived fields: their value from bytes about to be filled in would be wrong. `update(view)` writes every constraint of the view and of the structs in it, nested ones and the ones a span covers first, and returns the view; `update(view, "name")` writes one and returns its value. `check(view, "name")` gives `{ actual, expected, ok }`; `check(view)` gives the names of the constraints that do not hold (nested ones dotted, `"format.id"`). Neither throws for a mismatch, and nothing updates a constraint by itself. A constraint may read any field of its struct, before or after it, without making it read-only. In a library, a constraint is a field whose type has an expectation, and `accepts` is new: a constraint now always has one right value. |
+| Constraints' scope | A constraint belongs to its struct: its span and the fields it reads are in that struct. An expectation's arguments follow the same rule. |
 | Checksum spans | A span is a range of the struct's bytes, an input of a calc that reads as a `Uint8Array`, from one position to another: `d.span(from, to)`. Each end is a value the layout gives, a position from the struct's start: a number, a read-only field's value, `d.offset(member)` or `d.end(member)`, `d.space`, or a calc of them, worked out when the span is read. `d.span(d.offset(start), d.end(payload))` covers `start` through `payload`. A member is not a position, so it is not an end. A span may cover any of the struct's bytes, the checksum's own included; the function gets them as they are. A span reads no writable field, so the fields it covers stay writable. It must lie within the struct, and a checksum always says what it covers: a trailer that covers the bytes before it is `d.span(0, d.calc([d.space], (s) => s - 2))`. |
 | Reading from a bigger buffer | **Exact by default, prefix when asked.** `view(T, source)` fails if `source` holds more than the struct; `viewPrefix(T, source)` views the start, and `structByteLength(p)` is then where the next record starts. The same holds for a region holding a struct (`d.as(region, T, { prefix: true })`). A struct that reads its space (`d.space`, or a member that takes the rest) is as long as the space. Classes from `defineStruct` keep their behavior: they run to the end of the space they are given. |
 | References from outside a struct | **Lexical scope.** A struct made inside a scope reads the fields of the scopes around it wherever they are placed, if they are read after them: a tile struct inside a sprite sheet's scope reads the sheet's `tile_width`. That is Kaitai's `_parent` and `_root`, made explicit. A field in an array's item has a value per item, so only that item reads it. Members reused with different fields are a JavaScript function that takes them (`frame(d, channels)` returns a frame's members): binding is calling it. The values read are snapshots taken when the view is made, like any field that sets the layout. Checked when the struct is defined: each member is placed once, in its own scope's tree, after what it reads. |
@@ -206,7 +235,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Arrays | **Separate types**: fixed-size items give an indexable array (`item(i)`, `length`); whether the stride may exceed the item's size is the layout's decision. Variable-size items give a sequence: iterable, with a count, but no `item(i)`; only its total size is resolved when the view is made. |
 | Type info | **The library is the type info.** It is plain data, so nothing else is needed to describe a layout: a generator of documentation or of WGSL reads the library. What follows from it (minimum sizes, fixed offsets, which fields the layout reads) is worked out by a function, not stored in it. In the code now, this is a frozen, symbol-keyed object on the layout, `T[layout]`. |
 | Reading from a stream | **`measure(T, bytes)` is a number:** how many bytes the struct at their start takes, as far as they tell. If it is more than there are, read at least that many and measure again; otherwise it is the struct's size. It resolves the layout in an open space, and stops at the first field the layout reads that is not there. A layout whose size is its space (one that lists `d.space`) has none to measure: a type error, and a `TypeError`. A length in the bytes can be anything, so the caller compares the number with the longest struct it accepts. |
-| `defineStruct` | **Kept as it is, beside this.** A class is not data, so one from `defineStruct` cannot be a member of a layout in a library, as it can in the code now. Whether `defineStruct` should one day be built on libraries is open (question 12 below). |
+| `defineStruct` | **Kept as it is, beside this.** A class is not data, so one from `defineStruct` cannot be a type in a library, as it can in the code now. Whether `defineStruct` should one day be built on libraries is open (question 12 below). |
 | Order of work | Libraries, environments and binding first, for the packed layout, with the ready-made JavaScript environment. Then C and WGSL layout rules, and WGSL as an environment. Kaitai import last: it needs bitfields and parameters. |
 
 ## Implemented so far
@@ -250,13 +279,14 @@ These came up and were dropped or moved to a layer above, because the core does 
 As it would be with a library. Not implemented; names are not decided. The pull request's description has an example of what the code does now.
 
 ```ts
-import { bind, calc, defineLibrary, obj, struct } from "@rotu/structview"
+import { bind, defineLibrary, obj, refine } from "@rotu/structview"
 import { bytes, environment, f32le, u16le, u8 } from "@rotu/structview/standard" // the ready-made one
 
-const sum16 = calc(["bytes"])
+const Start = refine(u16le, { value: 0x5242 }) // "BR"
+const Sum16 = refine(u16le, { args: ["bytes"] }) // the environment works it out
 
 const Packet = obj((d) => {
-  const start = d.const(u16le, 0x5242) // "BR"; written by alloc
+  const start = d.field(Start) // written by alloc
   const payload_length = d.static(u16le) // read-only on views
   const payload = d.field(bytes, { size: payload_length })
   return {
@@ -268,7 +298,7 @@ const Packet = obj((d) => {
       src_device_id: d.field(u8),
       dst_device_id: d.field(u8),
       payload,
-      checksum: d.expect(u16le, d.call(sum16, d.span(d.offset(start), d.end(payload)))), // written by update
+      checksum: d.field(Sum16, { args: [d.span(d.offset(start), d.end(payload))] }), // written by update
     },
   }
 })
@@ -278,16 +308,14 @@ const Report = obj((d) => ({
   fields: { pitch: d.field(f32le), roll: d.field(f32le), heave_m: d.optional(f32le) }, // heave_m: added in v2
 }))
 
-const library = defineLibrary({
-  types: { u8, u16le, f32le, bytes },
-  calcs: { sum16 },
-  layouts: { Packet, Report },
-})
+const library = defineLibrary({ types: { u8, u16le, f32le, bytes, Start, Sum16, Packet, Report } })
 JSON.stringify(library) // the whole format, for a file or another program
 
 const surveyor = bind(library, {
-  types: environment.types,
-  calcs: { sum16: (b) => b.reduce((sum, x) => (sum + x) & 0xffff, 0) },
+  types: {
+    ...environment.types,
+    Sum16: { value: (covered) => covered.reduce((sum, x) => (sum + x) & 0xffff, 0) },
+  },
 })
 
 const p = surveyor.Packet.view(buffer) // resolve the layout, check bounds, return the view
@@ -340,8 +368,8 @@ Values are not type parameters: a field read from an enclosing scope (Kaitai's `
 | `size` with `type` (a substream) | a region holding a struct, which scope and parameters pass through; `_io` is the region |
 | `pos` instances | `d.abs`, after the `seq` members, since the next member follows an `abs` one |
 | the size of a type given by its parent | `d.byteLength`, or the region holding it |
-| `contents` | `d.const` |
-| `valid` | `d.expect` |
+| `contents` | a type with a fixed `value` |
+| `valid` | a type with an expectation: a fixed `value`, or `accepts` |
 | value instances | `d.calc` |
 | `switch-on`, `if` | tagged unions |
 | `_parent`, `_root` | lexical scope (below) |
@@ -408,11 +436,13 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 5. **Bitfields, and a more general constraint engine.** IPv4's header length is a nibble, read here with a calc; with bitfields it would be a field. Kaitai's `b1` to `b64` need them too, with a bit order (`bitEndian`). A field that must equal a size it does not give (`d.sync(field, payload.length)`) waits for that engine.
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
 7. **Spelling of the C combinators:** for example `c.packed(c.struct({ ... }))` and `c.alignas(8, c.uint32_t)`, or options on `c.struct`; and whether to emulate MSVC's `#pragma pack(n)` too, which caps alignment at `n` rather than 1.
-8. **Whether a constant's value is the best way to write it.** It is the choice for now. The alternative is the bytes themselves, which need no type to compare or write, but are harder to read and to write by hand.
+8. **Whether a fixed value is the best way to write a constant.** It is the choice for now. The alternative is the bytes themselves, which need no type to compare or write, but are harder to read and to write by hand.
 9. **Whether standard type names are enough.** They are the choice for now. The alternative is a declaration that says more than a type's size: its byte order, and whether it is signed.
 10. **Which accesses a layout supports.** A trailer placed from the end needs its space, so it cannot be read from a stream; a list of variable-size items can be described and iterated, but has no cheap `item(i)`. The library describes any of them, and each access says whether it supports one. How much of that is a type error is open.
-11. **Libraries that use other libraries.** Not wanted now: in the builder, the same layout can be listed in two libraries. Then its types and calcs must be listed in both too.
+11. **Libraries that use other libraries.** Not wanted now: in the builder, the same type can be listed in two libraries. Then the types and calcs it uses must be listed in both too.
 12. **`defineStruct` and `defineArray`:** side by side with libraries for good, or built on them one day.
 13. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles. Reading through an environment's functions should cost what it does now, since the field accessors already call functions given to them; that is to be measured.
 14. **Sugar for obj and alloc:** a shorter spelling of an obj whose params are only what its layout reads (a callback returning fields alone, its params inferred), and making a struct from values rather than params (a helper that works the params out from a payload's length, as `alloc` once did), on top of `alloc(params)`.
-15. **Names:** `defineLibrary`, `bind`, `type`, `calc`, `d.field`, `d.call`, and where the ready-made environment is exported.
+15. **When expectations act.** Only when asked, for now, by `check`, `alloc`, and `update`. An access that rejects what does not hold (`view(bytes, { check: true })`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
+16. **Whether `args` and `params` are one thing.** Both are what a type is given where it is used: `args`, in order, for a function of the environment's; `params`, by name, for a struct's layout.
+17. **Names:** `defineLibrary`, `bind`, `basic`, `refine`, `calc`, `d.field`, `d.call`, `base`, `value`, `accepts`, `expects`, and where the ready-made environment is exported.
