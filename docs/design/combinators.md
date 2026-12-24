@@ -67,7 +67,7 @@ const n = net.Packet.measure(received)
     "Frame": {
       "fields": [
         { "name": "addresses", "type": "bytes", "size": 12 },
-        { "name": "ethertype", "type": "u16be" },
+        { "name": "ethertype", "type": "u16be", "const": 2048 },
         { "name": "packet", "type": { "use": "Ipv4" } }
       ]
     }
@@ -82,6 +82,7 @@ The spelling is a sketch. What it settles:
 - **Fields are an array,** since JSON does not promise to keep an object's keys in order.
 - **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each type it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. A type without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: structs, unions, arrays, optional members, sizes, positions, params, and constraints.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other name is a program's own. Proposed: such a name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
+- **A constant is written as its value (for now),** in the form its type has in JSON. For the standard types: a number for an integer or a float, `true` or `false` for `bool`, text for `utf8` and `cstring`, and hexadecimal text for `bytes`, as in `"89504e47"`. An integer that a JSON number cannot hold exactly is decimal text, `"18446744073709551615"`, and so is a float that JSON has no number for: `"NaN"`, `"Infinity"`, `"-Infinity"`, `"-0"`. A program's own type says what form its constants have.
 - **A calc is a name with the arguments it takes.** The arithmetic is the environment's. What a calc reads is in the data, so the rules for sizes can still be checked, and a tool can still show what a size depends on. A calc is declared once and shared by every layout in the library, so one name cannot mean two things in it. An expression language could be added later as another kind of value; it is not wanted now.
 - **A checksum is a calc over a span of bytes,** as before, so it is injected the same way.
 - **Layouts have names,** which generated code needs: a WGSL or C struct is declared by name.
@@ -108,6 +109,7 @@ const environment = {
 
 - **`bind` checks it:** every type and calc the library declares is there, and each type's size is the one the library declares. In TypeScript, one that is missing is a type error too.
 - **A type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
+- **A type turns a constant into a value to write.** `bind` does it once for each constant and keeps the bytes, so checking a constant compares bytes, whatever the type reads as, and a constant its type cannot hold is an error when the library is bound. For a type that says nothing about it, the JSON value is the value.
 - **The environment decides what values are.** One can read a `u64` as a `bigint`, and another as a `number`. The same library binds to either.
 - **Calcs take and give numbers,** or take the bytes of a span. A type that a size reads must read as a number; a `bigint` is converted, and one too large to be exact is a `RangeError`.
 - **Other languages are other environments.** To declare a struct in WGSL, a type is its WGSL name and alignment: a library whose layout needs a type WGSL does not have cannot be bound to it. A declared struct has only fixed offsets, so it needs no calcs.
@@ -137,7 +139,7 @@ const library = defineLibrary({
 })
 ```
 
-A scope has no maker for each type (`d.u16()`), since the core does not know the types: `d.field(u16be)`. A layout that uses something not listed is an error when the library is built. The builder is one way to make a library; writing the data by hand is another.
+A scope has no maker for each type (`d.u16()`), since the core does not know the types: `d.field(u16be)`. `d.const(u64le, value)` takes the value in the form it has in JSON, or a `bigint`, which the builder writes as a number if one can hold it exactly, else as decimal text. A layout that uses something not listed is an error when the library is built. The builder is one way to make a library; writing the data by hand is another.
 
 ### Types in TypeScript
 
@@ -406,7 +408,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 5. **Bitfields, and a more general constraint engine.** IPv4's header length is a nibble, read here with a calc; with bitfields it would be a field. Kaitai's `b1` to `b64` need them too, with a bit order (`bitEndian`). A field that must equal a size it does not give (`d.sync(field, payload.length)`) waits for that engine.
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
 7. **Spelling of the C combinators:** for example `c.packed(c.struct({ ... }))` and `c.alignas(8, c.uint32_t)`, or options on `c.struct`; and whether to emulate MSVC's `#pragma pack(n)` too, which caps alignment at `n` rather than 1.
-8. **How a constant is written in a library.** The core does not know the types, and JSON has no `bigint`. As a JSON value that the environment's type converts, with a rule for 64-bit values; or as the bytes themselves (`"4252"` in hex), which needs no type to compare or write, but needs one when the library is built.
+8. **Whether a constant's value is the best way to write it.** It is the choice for now. The alternative is the bytes themselves, which need no type to compare or write, but are harder to read and to write by hand.
 9. **Whether standard type names are enough.** They are the choice for now. The alternative is a declaration that says more than a type's size: its byte order, and whether it is signed.
 10. **Which accesses a layout supports.** A trailer placed from the end needs its space, so it cannot be read from a stream; a list of variable-size items can be described and iterated, but has no cheap `item(i)`. The library describes any of them, and each access says whether it supports one. How much of that is a type error is open.
 11. **Libraries that use other libraries.** Not wanted now: in the builder, the same layout can be listed in two libraries. Then its types and calcs must be listed in both too.
