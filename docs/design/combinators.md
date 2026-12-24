@@ -179,6 +179,8 @@ new Packet(bytes).farthest
 
 The library still names no class, so the types stay data; the class is what the `structView` interpretation makes of one. `new` views a source that holds exactly one struct, and `Packet.readPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
 
+**Later, when something needs it:** the environment will give the classes for nested structs, as it gives the meaning of every other name, so `packet.origin` could be a class of the program's own. It is not in the draft. One thing to settle then: such a class would extend the one `bind` gives, which does not exist until the environment does.
+
 ### Building a library
 
 The builder captures names from JavaScript variables at every level. A library is the outermost scope: a type or a calc is made without a name and referred to by its variable, and its name is the key it is listed under. Fields of a struct work the same way.
@@ -219,7 +221,8 @@ A scope has no maker for each type (`d.u16()`), since the core does not know the
 
 What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. The one object model is `View`, live over the bytes.
 
-- **TypeScript has to see the library's exact strings.** It does for one written `as const`, or in the call to `bind`; and for a `.jsonc` file imported with [Motherload](https://motherload.dev), which types a data file as if it were written `as const` (it needs TypeScript 7.1, and does not take `.json`). These are the ways a library is expected to be written.
+- **TypeScript has to see the library's exact strings,** so a library is exported `as const` from a TypeScript module, which needs no imports: it is only data. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are examples. One written in the call to `bind` works too.
+- **A library that a package publishes is written out in full.** TypeScript's `isolatedDeclarations`, which this package's build keeps to, writes the exact type of an object `as const` into the `.d.ts` file, but not of one with a spread (`...standardTypes`) or with `satisfies`: each is an error. Nothing is lost without `satisfies`, since `bind` checks a library's shape.
 - A builder's reference from one type to another carries the target's type, only for TypeScript, since its name is not known until the library is built.
 - **Elsewhere the types are lost, not the library.** TypeScript widens the strings of an ordinary `.json` import, so a `"u16le"` is only a `string`, and knows nothing of JSON parsed at run time. Such a library can be bound and read, but its members have no types.
 - **A name that is not declared is a type error,** as well as an error when the library is bound.

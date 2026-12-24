@@ -20,6 +20,8 @@ import { json, object, structView } from "#src/library-shapes.ts"
 import { standard, standardTypes } from "#src/library-standard.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
+import { bmp } from "./formats/bmp.schema.ts"
+import { ipv4 } from "./formats/ipv4.schema.ts"
 
 // ---- a packet with a bit of everything ----------------------------------------------------------
 
@@ -106,29 +108,8 @@ const packetValues = {
   extra: undefined,
 }
 
-// ---- IPv4 and BMP, as in tests/formats ----------------------------------------------------------
+// ---- IPv4 and BMP, whose libraries are in modules of their own ----------------------------------------------------------
 
-const ipv4 = {
-  types: {
-    ...standardTypes,
-    Ipv4: {
-      size: { ref: "total_length" },
-      fields: [
-        { name: "version_ihl", type: "u8", role: "static" },
-        { name: "dscp_ecn", type: "u8" },
-        { name: "total_length", type: "u16be", role: "static" },
-        { name: "rest_of_header", type: "bytes", size: 16 },
-        {
-          name: "options",
-          type: "bytes",
-          size: { calc: "ihl_options", args: [{ ref: "version_ihl" }] },
-        },
-        { name: "payload", type: "bytes" },
-      ],
-    },
-  },
-  calcs: { ihl_options: { args: ["number"] } },
-} as const
 const ipv4Environment = {
   ...standard,
   calcs: { ihl_options: (version_ihl: number) => (version_ihl & 0xf) * 4 - 20 },
@@ -137,61 +118,6 @@ const ipv4Bytes = new Uint8Array(28)
 ipv4Bytes.set([0x46, 0, 0, 28])
 ipv4Bytes.set([9, 8, 7, 6, 1, 2, 3, 4], 20)
 
-const bmp = {
-  types: {
-    ...standardTypes,
-    Bgr: {
-      fields: [
-        { name: "b", type: "u8" },
-        { name: "g", type: "u8" },
-        { name: "r", type: "u8" },
-      ],
-    },
-    Bitmap: {
-      fields: [
-        {
-          name: "file",
-          type: {
-            fields: [
-              { name: "magic", type: { base: "u16le", value: 0x4d42 } },
-              { name: "file_size", type: "u32le" },
-              { name: "reserved", type: "u32le" },
-              { name: "pixel_offset", type: "u32le", role: "static" },
-            ],
-          },
-        },
-        {
-          name: "info",
-          type: {
-            fields: [
-              { name: "header_size", type: "u32le" },
-              { name: "width", type: "i32le", role: "static" },
-              { name: "height", type: "i32le", role: "static" },
-              { name: "planes", type: { base: "u16le", value: 1 } },
-              { name: "bits_per_pixel", type: "u16le", role: "static" },
-              { name: "more", type: "bytes", size: 24 },
-            ],
-          },
-        },
-        {
-          name: "rows",
-          at: { ref: "file.pixel_offset" },
-          type: {
-            array: {
-              fields: [{ name: "pixels", type: { array: "Bgr", length: { ref: "info.width" } } }],
-            },
-            length: { ref: "info.height" },
-            stride: {
-              calc: "row_stride",
-              args: [{ ref: "info.width" }, { ref: "info.bits_per_pixel" }],
-            },
-          },
-        },
-      ],
-    },
-  },
-  calcs: { row_stride: { args: ["number", "number"] } },
-} as const
 const bmpEnvironment = {
   ...standard,
   calcs: { row_stride: (w: number, bpp: number) => Math.floor((w * bpp + 31) / 32) * 4 },
@@ -527,7 +453,12 @@ describe("the walk", () => {
             height,
             planes: d.const(d.u16, 1),
             bits_per_pixel,
-            more: d.bytes({ length: 24 }),
+            compression: d.u32(),
+            image_size: d.u32(),
+            x_pixels_per_meter: d.i32(),
+            y_pixels_per_meter: d.i32(),
+            colors_used: d.u32(),
+            colors_important: d.u32(),
           }),
           rows: d.abs(
             pixel_offset,
@@ -542,6 +473,19 @@ describe("the walk", () => {
     expect(bind(bmp, bmpEnvironment, object).Bitmap.read(bmpBytes)).toEqual(
       decode(view(Bitmap, bmpBytes)),
     )
+  })
+
+  test("a library from another module has its members inferred", () => {
+    const packet = new (bind(ipv4, ipv4Environment).Ipv4)(ipv4Bytes)
+    expectTypeOf(packet.ttl).toBeNumber()
+    expectTypeOf(packet.payload).toEqualTypeOf<Uint8Array>()
+    expect([packet.options, packet.payload]).toEqual([
+      new Uint8Array([9, 8, 7, 6]),
+      new Uint8Array([1, 2, 3, 4]),
+    ])
+    const bitmap = new (bind(bmp, bmpEnvironment).Bitmap)(bmpBytes)
+    expectTypeOf(bitmap.rows.item(0).pixels.item(0).g).toBeNumber()
+    expect(bitmap.rows.item(1).pixels.item(0).b).toBe(12)
   })
 
   test("a library survives JSON", () => {

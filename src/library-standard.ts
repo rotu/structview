@@ -129,7 +129,7 @@ export const standard: {
 })
 
 /** Declarations of the standard basic types, for the `types` of a library that uses them */
-export const standardTypes = Object.freeze({
+export const standardTypes = {
   u8: { size: 1 },
   i8: { size: 1 },
   bool: { size: 1 },
@@ -154,4 +154,4 @@ export const standardTypes = Object.freeze({
   bytes: {},
   utf8: {},
   cstring: {},
-} as const)
+} as const
