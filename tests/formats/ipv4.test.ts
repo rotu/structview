@@ -5,12 +5,12 @@
  *   of the packet. In a minimum-size Ethernet frame, padding follows it: the frame reads the packet
  *   by prefix.
  */
-import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
+import { binary, layout, layoutOf, structByteLength, alloc, view, viewPrefix } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const be = binary({ endian: "big" })
 
-class Ipv4 extends be.obj((d) => {
+const Ipv4 = be.obj((d) => {
   const version_ihl = d.static(d.u8) // the version (4) in the high nibble, the header's length in words in the low
   const total_length = d.static(d.u16) // header and payload, in bytes
   return {
@@ -31,7 +31,7 @@ class Ipv4 extends be.obj((d) => {
       payload: d.bytes(),
     },
   }
-}) {}
+})
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
 const udpHeader = [0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]
@@ -66,7 +66,7 @@ function ipv4Bytes({
 
 describe("IPv4", () => {
   test("reads a header without options", () => {
-    const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
+    const ip = view(Ipv4, ipv4Bytes({ payload: udpHeader }))
     expect(ip.version_ihl).toBe(0x45)
     expect(ip.total_length).toBe(28)
     expect(ip.ttl).toBe(64)
@@ -80,15 +80,15 @@ describe("IPv4", () => {
 
   test("in a minimum-size Ethernet frame, padding follows the packet: read it by prefix", () => {
     const bytes = ipv4Bytes({ payload: udpHeader, padding: 18 })
-    expect(() => new Ipv4(bytes)).toThrow(RangeError) // the total length is 28, not 46
-    const ip = Ipv4.prefix(bytes)
+    expect(() => view(Ipv4, bytes)).toThrow(RangeError) // the total length is 28, not 46
+    const ip = viewPrefix(Ipv4, bytes)
     expect(structByteLength(ip)).toBe(28)
     expect([...ip.payload]).toEqual(udpHeader)
   })
 
   test("reads options, whose length comes from the header's length", () => {
     const routerAlert = [0x94, 0x04, 0x00, 0x00]
-    const ip = new Ipv4(ipv4Bytes({ options: routerAlert, payload: udpHeader }))
+    const ip = view(Ipv4, ipv4Bytes({ options: routerAlert, payload: udpHeader }))
     expect(ip.version_ihl).toBe(0x46)
     expect([...ip.options]).toEqual(routerAlert)
     expect([...ip.payload]).toEqual(udpHeader)
@@ -96,7 +96,7 @@ describe("IPv4", () => {
   })
 
   test("the fields the lengths come from are read-only; the others can be edited in place", () => {
-    const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
+    const ip = view(Ipv4, ipv4Bytes({ payload: udpHeader }))
     ip.ttl -= 1
     expect(ip.ttl).toBe(63)
     // @ts-expect-error read-only: the options' length reads it
@@ -106,17 +106,19 @@ describe("IPv4", () => {
   })
 
   test("a header length, or a total length, too short for the header is an error", () => {
-    expect(() => new Ipv4(ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(RangeError)
-    expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
+    expect(() => view(Ipv4, ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(
+      RangeError,
+    )
+    expect(() => view(Ipv4, ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
   })
 
   test("a packet longer than the bytes given is an error", () => {
     const bytes = ipv4Bytes({ payload: udpHeader, totalLength: 40 })
-    expect(() => new Ipv4(bytes)).toThrow(/needs 40 bytes, but only 28/)
+    expect(() => view(Ipv4, bytes)).toThrow(/needs 40 bytes, but only 28/)
   })
 
   test("alloc takes the header's length and the total length", () => {
-    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28 })
+    const ip = alloc(Ipv4, { version_ihl: 0x45, total_length: 28 })
     expect(structByteLength(ip)).toBe(28)
     expect([ip.version_ihl, ip.total_length]).toEqual([0x45, 28])
     expect(ip.options.length).toBe(0)
@@ -124,11 +126,11 @@ describe("IPv4", () => {
     ip.ttl = 64
     ip.protocol = 17
     ip.payload.set(udpHeader)
-    expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
+    expect(view(Ipv4, ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
+    const withOptions = alloc(Ipv4, { version_ihl: 0x46, total_length: 32 })
     expect(withOptions.options.length).toBe(4)
     // @ts-expect-error both are params
-    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs the param total_length/)
+    expect(() => alloc(Ipv4, { version_ihl: 0x45 })).toThrow(/needs the param total_length/)
   })
 
   test("in an Ethernet frame: alloc takes the packet's params under its name", () => {
@@ -141,7 +143,7 @@ describe("IPv4", () => {
         packet: d.as(d.bytes(), Ipv4, { prefix: true }), // padding may follow it
       },
     }))
-    const frame = Frame.alloc({ size: 60, packet: { version_ihl: 0x45, total_length: 28 } })
+    const frame = alloc(Frame, { size: 60, packet: { version_ihl: 0x45, total_length: 28 } })
     expect(frame.ethertype).toBe(0x0800)
     expect(frame.packet.total_length).toBe(28)
     expect(frame.packet.payload.length).toBe(8)

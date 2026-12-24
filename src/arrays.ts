@@ -716,10 +716,10 @@ function structArrayClassWith<Item extends object>(
 }
 
 /**
- * An array class whose items `Maker` makes, with no fixed length: for struct classes from a
- * combinator whose items' layout each view of the outer struct works out (see struct.ts). `key`
- * stands for the item type in `set`, which copies bytewise from an array of the same key and
- * stride. Not exported from mod.ts.
+ * An array class whose items `Maker` makes, with no fixed length: for layouts from a combinator
+ * whose items' layout each view of the outer struct works out (see struct.ts). `key` stands for the
+ * item type in `set`, which copies bytewise from an array of the same key and stride. Not exported
+ * from mod.ts.
  */
 export function structArrayClassOf(
   key: object,

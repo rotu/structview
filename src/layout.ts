@@ -1,7 +1,8 @@
 /**
  * @file What every type made by a combinator says about its layout (`T[layout]`), and the types
- *   TypeScript sees for struct classes, their members, and a struct's scope (`Scope`). The code
- *   that makes struct classes and their views is in struct.ts. See docs/design/combinators.md.
+ *   TypeScript sees for layouts, their members, their views (`View<L>`), and a struct's scope
+ *   (`Scope`). The code that plans layouts and makes their views is in struct.ts. See
+ *   docs/design/combinators.md.
  */
 
 import type { Struct } from "./core.ts"
@@ -55,9 +56,9 @@ export interface StructInfo extends TypeInfoBase {
    */
   readonly members: readonly MemberInfo[]
   /**
-   * The params of a struct class from `obj`, by name, and where each comes from: `{ kind: "param"
-   * }` for one it takes where it is used (`d.param()`), a field's path, or `{ kind: "space" }` for
-   * its space. Empty for other structs.
+   * The params of a struct from `obj`, by name, and where each comes from: `{ kind: "param" }` for
+   * one it takes where it is used (`d.param()`), a field's path, or `{ kind: "space" }` for its
+   * space. Empty for other structs.
    */
   readonly params: { readonly [name: string]: SizeInfo }
 }
@@ -152,7 +153,7 @@ export interface FenceInfo extends TypeInfoBase {
   /** The region, a type of the outer layout, which gives the fence its size */
   readonly region: AnyMember
   /** How its bytes are read */
-  readonly contents: AnyStructClass | Codec<unknown>
+  readonly contents: AnyStruct | Codec<unknown>
   /** Whether a struct it holds may be shorter than the region (it views the region's start) */
   readonly prefix: boolean
 }
@@ -215,6 +216,8 @@ export interface Member<
   readonly [layout]: TypeInfo
   /** Only for TypeScript; never there */
   readonly [memberTypes]?: MemberTypes<Value, Access, Role, Params>
+  /** Only for TypeScript: tells it from a class from `defineStruct`, which has a layout too */
+  readonly prototype?: never
 }
 
 /** No params */
@@ -328,7 +331,7 @@ export interface Codec<T> {
   encode(value: T, bytes: Uint8Array): void
 }
 
-/** Where a struct class's view goes: a buffer, or a region of one, such as a `Uint8Array` */
+/** Where a view goes: a buffer, or a region of one, such as a `Uint8Array` */
 export type StructSource =
   | ArrayBufferLike
   | {
@@ -337,61 +340,58 @@ export type StructSource =
       readonly byteLength?: number
     }
 
+/** Only for TypeScript: the params that making a struct takes */
+declare const structTypes: unique symbol
+
 /**
- * A struct class made by a combinator, such as `le.struct({ ... })`: its views are `Instance`;
- * `alloc` takes `Alloc`; a view takes `Read`, its params from where it is used; and as a member,
- * `alloc` takes `AsMember` under the member's name: its fields among its params, and its members'
- * (those it takes where it is used are bound with `d.bind`, and its place gives its space)
+ * A struct's layout, made by a combinator such as `le.struct({ ... })`: which members it has, and
+ * where each goes. It is a plain, frozen value, not a class: it says nothing about how its bytes
+ * are accessed. Functions take it for that: `view` and `viewPrefix` for a live view over bytes,
+ * `alloc` for a view of a new struct, `decode` for its values copied out, and `measure` for how
+ * many bytes it takes. As a member of another struct, it is a type like any other.
+ *
+ * `Instance` is what a view of it reads as (`View<L>`); `Alloc` the params `alloc` takes; `Read`
+ * the params a view takes, those from where it is used; and as a member, `alloc` takes `AsMember`
+ * under the member's name: its fields among its params, and its members' (those it takes where it
+ * is used are bound with `d.bind`, and its place gives its space).
  */
-export interface StructType<
-  Instance extends object,
-  Alloc = NoParams,
-  Read = NoParams,
-  AsMember = NoParams,
-> {
-  /**
-   * A view of a struct over `source`: a buffer, or a region of one such as a `Uint8Array`. Its
-   * layout is resolved now, and fixed from then on. The struct must fill the source exactly: use
-   * `prefix` to view the start of a longer one.
-   *
-   * @param params The params it takes where it is used (`d.param()`), by name
-   * @throws {RangeError} If the source is too short for the struct or longer than it, or a size or
-   *   an offset read from it is not a non-negative integer
-   */
-  new (source: StructSource, ...params: ParamArguments<Read>): Instance
-  readonly prototype: Instance
+export interface StructLayout<
+  Instance extends object = object,
+  Alloc = any,
+  Read = any,
+  AsMember = any,
+> extends Member<Instance, "readonly", "plain", AsMember> {
   readonly [layout]: StructInfo
   /** Only for TypeScript; never there */
-  readonly [memberTypes]?: MemberTypes<Instance, "readonly", "plain", AsMember>
-  /**
-   * A view of the struct at the start of `source`, which may hold more: the bytes past the struct
-   * are not part of it, and `structByteLength(view)` is where they start. For records one after
-   * another, and a struct followed by padding. Its class's constructor is not run.
-   *
-   * @throws {RangeError} If the source is too short for the struct, or a size or an offset read
-   *   from it is not a non-negative integer
-   */
-  prefix<T>(
-    this: new (source: StructSource, ...params: never[]) => T,
-    source: StructSource,
-    ...params: ParamArguments<Read>
-  ): T
-  /**
-   * A struct in a new buffer, of the layout its params give: every param, whether it is taken from
-   * where the struct is used (`d.param()`), a field (written), or its space, and under the name of
-   * a member that takes params, that member's. Constants (`d.const`) are written too; fields whose
-   * value follows from others (`d.expect`, `d.checksum`) are not: `update(view)` writes them once
-   * the rest is filled in. Every other member is zero, to be set on the view.
-   *
-   * @throws {TypeError} If a param is missing, or is not one the struct takes
-   * @throws {RangeError} If a field cannot hold the value of its param, or the layout does not fit
-   *   the space given
-   */
-  alloc<T>(
-    this: new (source: StructSource, ...params: never[]) => T,
-    ...params: ParamArguments<Alloc>
-  ): T
+  readonly [structTypes]?: { readonly alloc: Alloc; readonly read: Read }
 }
+
+/** An array's layout, made by `le.array(...)`: `view` takes one, for bytes that are all items */
+export type ArrayLayout = Member<ScalarArray<any> | StructArray<any>, "readonly", "plain", NoParams>
+
+/**
+ * What a view of a layout reads as: live, over the bytes. Reading a member reads the bytes, and
+ * setting one writes them. The members that set the layout, and those whose value the format fixes,
+ * are read-only.
+ *
+ * @example
+ *   const Point = le.struct({ x: le.f32, y: le.f32 })
+ *   type Point = View<typeof Point>
+ *   function norm(p: Point): number {
+ *     return Math.hypot(p.x, p.y)
+ *   }
+ */
+export type View<L> = ValueOf<L>
+
+/** The params a view of a layout takes, those from where it is used (`d.param()`), by name */
+export type ViewParams<L> = L extends { readonly [structTypes]?: { readonly read: infer R } }
+  ? R
+  : NoParams
+
+/** The params `alloc` takes for a layout, by name */
+export type AllocParams<L> = L extends { readonly [structTypes]?: { readonly alloc: infer A } }
+  ? A
+  : NoParams
 
 /** A struct's params as arguments: none, if it takes none */
 export type ParamArguments<P> = [keyof P] extends [never]
@@ -399,14 +399,14 @@ export type ParamArguments<P> = [keyof P] extends [never]
   : [params: P]
 
 /**
- * A struct class that is not from a combinator but can be a member: one from `defineStruct`, or
+ * A struct class, not a layout from a combinator, that can be a member: one from `defineStruct`, or
  * another `Struct` subclass with a static `BYTE_LENGTH`
  */
 export type DefinedStructClass = (abstract new (...args: any[]) => Struct) &
   ({ readonly [layout]: StructInfo } | { readonly BYTE_LENGTH: number })
 
-/** Any struct class that can be a member or a fence's contents */
-export type AnyStructClass = StructType<object, any, any, any> | DefinedStructClass
+/** Any struct that can be a member or a fence's contents: a layout, or a class of its own */
+export type AnyStruct = StructLayout | DefinedStructClass
 
 /** Anything that can be a member of a struct */
 export type AnyMember = Member<any, any, any, any> | DefinedStructClass | ScalarType<any>
@@ -456,8 +456,8 @@ export type MemberParams<M> = {
   readonly [K in keyof M as {} extends ParamsOf<M[K]> ? never : K]: ParamsOf<M[K]>
 }
 
-/** The struct class `struct(members)` makes */
-export type StructOf<M> = StructType<
+/** The layout `struct(members)` makes */
+export type StructOf<M> = StructLayout<
   StructInstance<M>,
   Simplify<MemberParams<M>>,
   NoParams,
@@ -507,12 +507,12 @@ type FieldParams<P> = {
 }
 
 /** What `alloc` takes for an obj: every param, and its members' */
-type AllocParams<P> = { readonly [K in keyof P]: ParamValue<P[K]> }
+type AllParams<P> = { readonly [K in keyof P]: ParamValue<P[K]> }
 
-/** The struct class `obj(fn)` makes, from `D`, the definition `fn` returns */
-export type ObjOf<D extends ObjDefinition> = StructType<
+/** The layout `obj(fn)` makes, from `D`, the definition `fn` returns */
+export type ObjOf<D extends ObjDefinition> = StructLayout<
   StructInstance<D["fields"]>,
-  Simplify<AllocParams<ParamsIn<D>> & MemberParams<D["fields"]>>,
+  Simplify<AllParams<ParamsIn<D>> & MemberParams<D["fields"]>>,
   Simplify<ReadParams<ParamsIn<D>>>,
   Simplify<FieldParams<ParamsIn<D>> & MemberParams<D["fields"]>>
 >
@@ -526,8 +526,8 @@ export type ScopeObj<D extends ScopeObjDefinition> = Member<
 >
 
 /**
- * A struct member a scope made, `d.struct(members)`: not a class, since its layout may depend on
- * fields outside it
+ * A struct member a scope made, `d.struct(members)`: not a layout of its own, since it may depend
+ * on fields outside it
  */
 export type ScopeStruct<M> = Member<
   StructInstance<M>,
@@ -536,20 +536,13 @@ export type ScopeStruct<M> = Member<
   Simplify<MemberParams<M>>
 >
 
-/** A struct class bound to its params from where it is used, `d.bind(Type, params)` */
-export type BoundStruct<C> = Member<
-  InstanceType<C & (abstract new (...args: any) => any)>,
-  "readonly",
-  "plain",
-  ParamsOf<C>
->
+/** A layout bound to its params from where it is used, `d.bind(Type, params)` */
+export type BoundStruct<L> = Member<ValueOf<L>, "readonly", "plain", ParamsOf<L>>
 
-/** What `d.bind` takes for a struct class: a value for each param it takes where it is used */
-export type BindParams<C> = C extends new (source: StructSource, ...params: infer A) => unknown
-  ? { readonly [K in keyof NonNullable<A[0]>]: Value }
-  : never
+/** What `d.bind` takes for a layout: a value for each param it takes where it is used */
+export type BindParams<L> = { readonly [K in keyof ViewParams<L>]: Value }
 
-/** What an array's items can be: a scalar type, a struct class, or a struct a scope made */
+/** What an array's items can be: a scalar type, a struct's layout or class, or a scope's struct */
 export type ArrayItem = ArrayItemType | ScalarMaker<any> | Member<object, any, any, any>
 
 /** The array an array member of items `Of` reads as */
@@ -670,14 +663,14 @@ export interface Scope {
   readonly space: Space
   /**
    * A value the struct takes from where it is used: from a view's params, `alloc`'s, or `d.bind`
-   * where a struct class is placed in another. The outermost obj lists it in its params.
+   * where a layout is placed in another. The outermost obj lists it in its params.
    */
   param(): Param
   /**
-   * A struct class from a combinator, given its params from where it is used (`d.param()`): a
-   * member, or an array's items. Each is a value of this scope, worked out when the layout is.
+   * A struct's layout, given its params from where it is used (`d.param()`): a member, or an
+   * array's items. Each is a value of this scope, worked out when the layout is.
    */
-  bind<C extends StructType<object, any, any, any>>(type: C, params: BindParams<C>): BoundStruct<C>
+  bind<L extends StructLayout>(type: L, params: BindParams<L>): BoundStruct<L>
   /**
    * Place `member` at `offset` bytes from the struct's start, or with `{ end }`, ending there (its
    * size must not depend on its own bytes). The next member follows it.
@@ -703,15 +696,15 @@ export interface Scope {
   array<const Of extends ArrayItem>(of: Of, options?: ArrayOptions): ArrayMember<Of>
   /**
    * A fence: a region that the struct sizes, such as `d.bytes({ length })`, read by `contents`, a
-   * codec (`binary.utf8`) or a struct class of any layout. A struct must fill the region, unless
-   * `prefix` is given.
+   * codec (`binary.utf8`) or a struct of any layout. A struct must fill the region, unless `prefix`
+   * is given.
    */
   as<T>(region: AnyMember, contents: Codec<T>): Member<T, "writable", "plain", NoParams>
-  as<C extends AnyStructClass>(
+  as<C extends AnyStruct>(
     region: AnyMember,
     contents: C,
     options?: { readonly prefix?: boolean },
-  ): Member<InstanceType<C>, "readonly", "plain", ParamsOf<C>>
+  ): Member<ValueOf<C>, "readonly", "plain", ParamsOf<C>>
   /**
    * A member that is there only if the struct's space, or its size, covers it. It reads `undefined`
    * if absent, and setting it then throws a `RangeError`.
@@ -719,7 +712,7 @@ export interface Scope {
   optional<X extends AnyMember>(
     member: X,
   ): Member<ValueOf<X> | undefined, AccessOf<X>, "plain", ParamsOf<X>>
-  /** A struct member of these members, which may read this scope's fields. Not a class. */
+  /** A struct member of these members, which may read this scope's fields. Not a layout of its own. */
   struct<const M extends Members>(members: M): ScopeStruct<M>
   /** A union member: a struct whose members all start at its start, and have fixed sizes */
   union<const M extends Members>(members: M): ScopeStruct<M>
@@ -727,7 +720,7 @@ export interface Scope {
    * A struct member with a scope of its own, for its own `d.space`, size, and fields: `fn` returns
    * its `fields`; its `params`, fields in it that a layout value reads, which `alloc` takes under
    * the member's name (the outermost obj may list them instead); and its `byteLength`, if it sets
-   * one. Not a class.
+   * one. Not a layout of its own.
    */
   obj<const D extends ScopeObjDefinition>(fn: (d: Scope) => D): ScopeObj<D>
 }

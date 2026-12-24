@@ -5,14 +5,14 @@
  *   struct's scope, placed in the nested one, and read after it. The pixels start where the file
  *   header says: an absolute position, whatever lies between the headers and the pixels.
  */
-import { binary, check, layout, structByteLength } from "#src/mod.ts"
+import { binary, check, layout, structByteLength, alloc, view } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const le = binary({ endian: "little" })
 
 const Bgr = le.struct({ b: le.u8, g: le.u8, r: le.u8 })
 
-class Bitmap extends le.obj((d) => {
+const Bitmap = le.obj((d) => {
   const pixel_offset = d.static(d.u32) // where the pixels start, from the start of the file
   const width = d.static(d.i32)
   const height = d.static(d.i32) // positive: the rows run from the bottom up
@@ -59,7 +59,7 @@ class Bitmap extends le.obj((d) => {
       ),
     },
   }
-}) {}
+})
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
 function bitmapBytes(rows: number[][][], { headerSize = 40 } = {}): Uint8Array {
@@ -95,7 +95,7 @@ const pixels = [
 
 describe("BMP", () => {
   test("reads the headers", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
+    const bmp = view(Bitmap, bitmapBytes(pixels))
     expect(check(bmp.file, "magic").ok).toBe(true)
     expect(bmp.file.file_size).toBe(78)
     expect(bmp.info.width).toBe(3)
@@ -105,7 +105,7 @@ describe("BMP", () => {
   })
 
   test("reads the pixels row by row; each row of 9 bytes is padded to 12", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
+    const bmp = view(Bitmap, bitmapBytes(pixels))
     expect(bmp.rows.length).toBe(2)
     const top = bmp.rows.item(1)
     expect(top.pixels.length).toBe(3)
@@ -119,13 +119,14 @@ describe("BMP", () => {
 
   test("edits pixels in place", () => {
     const bytes = bitmapBytes(pixels)
-    const bmp = new Bitmap(bytes)
+    const bmp = view(Bitmap, bytes)
     bmp.rows.item(1).pixels.item(2).r = 255
     expect(bytes[54 + 12 + 8]).toBe(255)
   })
 
   test("a width of 2 pixels, 6 bytes, is padded to 8", () => {
-    const bmp = new Bitmap(
+    const bmp = view(
+      Bitmap,
       bitmapBytes([
         [
           [1, 2, 3],
@@ -142,7 +143,7 @@ describe("BMP", () => {
   })
 
   test("a newer, longer info header reads as its first 40 bytes; the pixels start after it", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels, { headerSize: 124 })) // BITMAPV5HEADER
+    const bmp = view(Bitmap, bitmapBytes(pixels, { headerSize: 124 })) // BITMAPV5HEADER
     expect(bmp.info.header_size).toBe(124)
     expect(bmp.rows.item(0).pixels.item(0).b).toBe(1)
     expect(structByteLength(bmp)).toBe(14 + 124 + 2 * 12)
@@ -150,7 +151,7 @@ describe("BMP", () => {
 
   test("alloc makes an image of the size given, and writes the constants", () => {
     // the params are named in the outermost struct, wherever their fields are placed
-    const bmp = Bitmap.alloc({ pixel_offset: 54, width: 2, height: 2, bits_per_pixel: 24 })
+    const bmp = alloc(Bitmap, { pixel_offset: 54, width: 2, height: 2, bits_per_pixel: 24 })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)
@@ -170,7 +171,7 @@ describe("BMP", () => {
   })
 
   test("fields the layout reads are read-only, in the nested struct too", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
+    const bmp = view(Bitmap, bitmapBytes(pixels))
     // @ts-expect-error read-only: the rows' width and stride read it
     expect(() => (bmp.info.width = 5)).toThrow(TypeError)
     bmp.info.x_pixels_per_meter = 2835

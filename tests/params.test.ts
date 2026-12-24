@@ -8,7 +8,7 @@
  *   - `d.space`: the space the struct is given, which the bytes give a view and `alloc` needs `alloc`
  *     takes params only; fields' values are set on the view it gives.
  */
-import { binary, check, layout, structByteLength } from "#src/mod.ts"
+import { binary, check, layout, structByteLength, alloc, view } from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const be = binary({ endian: "big" })
@@ -20,7 +20,7 @@ const Frame = le.obj((d) => {
   return { params: { channels }, fields: { samples: d.array(le.i16, { length: channels }) } }
 })
 
-class Ipv4 extends be.obj((d) => {
+const Ipv4 = be.obj((d) => {
   const version_ihl = d.static(d.u8)
   const total_length = d.static(d.u16)
   return {
@@ -34,14 +34,14 @@ class Ipv4 extends be.obj((d) => {
       payload: d.bytes(),
     },
   }
-}) {}
+})
 
 describe("d.param(): a value from where the struct is used", () => {
   test("a view and alloc both need it", () => {
-    expect(new Frame(new Uint8Array(4), { channels: 2 }).samples.length).toBe(2)
-    expect(Frame.alloc({ channels: 3 }).samples.length).toBe(3)
+    expect(view(Frame, new Uint8Array(4), { channels: 2 }).samples.length).toBe(2)
+    expect(alloc(Frame, { channels: 3 }).samples.length).toBe(3)
     // @ts-expect-error needs channels
-    expect(() => new Frame(new Uint8Array(4))).toThrow(/needs the param channels/)
+    expect(() => view(Frame, new Uint8Array(4))).toThrow(/needs the param channels/)
     expect(Frame[layout].params).toEqual({ channels: { kind: "param", name: "channels" } })
   })
 
@@ -54,14 +54,14 @@ describe("d.param(): a value from where the struct is used", () => {
         fields: { channels, n, frames: d.array(d.bind(Frame, { channels }), { length: n }) },
       }
     })
-    const w = Wave.alloc({ channels: 2, n: 3 })
+    const w = alloc(Wave, { channels: 2, n: 3 })
     expect(structByteLength(w)).toBe(4 + 12)
     w.frames.item(2).samples.setItem(1, 7)
     const bytes = new Uint8Array([2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0])
-    expect(new Wave(bytes).frames.item(2).samples.item(1)).toBe(7)
+    expect(view(Wave, bytes).frames.item(2).samples.item(1)).toBe(7)
   })
 
-  test("a struct class that takes one is placed with d.bind", () => {
+  test("a layout that takes one is placed with d.bind", () => {
     expect(() => le.struct({ frame: Frame })).toThrow(/place it with d.bind/)
     expect(() =>
       le.obj((d) => ({
@@ -80,7 +80,7 @@ describe("d.param(): a value from where the struct is used", () => {
 
 describe("read-only fields: read from the bytes, given to alloc", () => {
   test("alloc writes them, and a view rejects them", () => {
-    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 30 })
+    const ip = alloc(Ipv4, { version_ihl: 0x45, total_length: 30 })
     expect([ip.version_ihl, ip.total_length, ip.options.length, ip.payload.length]).toEqual([
       0x45, 30, 16, 10,
     ])
@@ -89,11 +89,13 @@ describe("read-only fields: read from the bytes, given to alloc", () => {
       total_length: "total_length",
     })
     // @ts-expect-error read from the bytes
-    expect(() => new Ipv4(new Uint8Array(20), { total_length: 20 })).toThrow(/only alloc takes it/)
+    expect(() => view(Ipv4, new Uint8Array(20), { total_length: 20 })).toThrow(
+      /only alloc takes it/,
+    )
   })
 
   test("a value the field cannot hold is a RangeError", () => {
-    expect(() => Ipv4.alloc({ version_ihl: 0x45, total_length: 70000 })).toThrow(RangeError)
+    expect(() => alloc(Ipv4, { version_ihl: 0x45, total_length: 70000 })).toThrow(RangeError)
   })
 
   test("a writable field or a constant is no param", () => {
@@ -107,16 +109,16 @@ describe("read-only fields: read from the bytes, given to alloc", () => {
     expect(k).toThrow(/a constant/)
   })
 
-  test("a struct class member's field params: alloc takes them under the member's name", () => {
+  test("a layout member's field params: alloc takes them under the member's name", () => {
     const Outer = be.obj((d) => {
       const kind = d.const(d.u8, 9)
       return { fields: { kind, packet: Ipv4 } }
     })
-    const o = Outer.alloc({ packet: { version_ihl: 0x45, total_length: 20 } })
+    const o = alloc(Outer, { packet: { version_ihl: 0x45, total_length: 20 } })
     expect([o.kind, o.packet.total_length, structByteLength(o)]).toEqual([9, 20, 21])
     expect(check(o)).toEqual([])
     // @ts-expect-error packet's params
-    expect(() => Outer.alloc()).toThrow(/packet/)
+    expect(() => alloc(Outer)).toThrow(/packet/)
   })
 })
 
@@ -127,8 +129,8 @@ describe("d.space: the space the struct is given", () => {
   }))
 
   test("the bytes give a view its space, and alloc takes it", () => {
-    expect(new Rest(new Uint8Array(3)).rest.length).toBe(2)
-    expect(Rest.alloc({ size: 5 }).rest.length).toBe(4)
+    expect(view(Rest, new Uint8Array(3)).rest.length).toBe(2)
+    expect(alloc(Rest, { size: 5 }).rest.length).toBe(4)
   })
 
   test("a struct that fits its space must list it", () => {

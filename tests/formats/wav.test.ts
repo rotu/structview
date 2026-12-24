@@ -1,12 +1,22 @@
 /**
  * @file A canonical 16-bit PCM WAV file: the RIFF header, the `fmt ` chunk, then the `data` chunk,
  *   whose frames hold one sample per channel. A frame's number of samples comes from the `fmt `
- *   chunk, so a frame is a struct class with a param, the number of channels, which the file binds
- *   to its field (`d.bind`). The data chunk's size is the frames' size in bytes, and the RIFF size
- *   follows from it: a derived field, which `update` writes once the rest is filled in. Files with
- *   other chunks need a sequence of chunks, which this layout does not read.
+ *   chunk, so a frame is a layout with a param, the number of channels, which the file binds to its
+ *   field (`d.bind`). The data chunk's size is the frames' size in bytes, and the RIFF size follows
+ *   from it: a derived field, which `update` writes once the rest is filled in. Files with other
+ *   chunks need a sequence of chunks, which this layout does not read.
  */
-import { binary, check, layout, update, layoutOf, structByteLength, structBytes } from "#src/mod.ts"
+import {
+  binary,
+  check,
+  layout,
+  update,
+  layoutOf,
+  structByteLength,
+  structBytes,
+  alloc,
+  view,
+} from "#src/mod.ts"
 import { describe, expect, test } from "vitest"
 
 const le = binary({ endian: "little" })
@@ -17,7 +27,7 @@ const Frame = le.obj((d) => {
   return { params: { channels }, fields: { samples: d.array(le.i16, { length: channels }) } }
 })
 
-class Wave extends le.obj((d) => {
+const Wave = le.obj((d) => {
   const channels = d.static(d.u16)
   const block_align = d.static(d.u16) // bytes per frame
   const data_size = d.static(d.u32) // the frames' size in bytes
@@ -53,7 +63,7 @@ class Wave extends le.obj((d) => {
       frames,
     },
   }
-}) {}
+})
 
 /** A WAV file of the given frames, each an array of one sample per channel */
 function waveBytes(frames: number[][]): Uint8Array {
@@ -86,7 +96,7 @@ const stereo = [
 
 describe("WAV", () => {
   test("reads the format and the frames, each with a sample for each channel", () => {
-    const wav = new Wave(waveBytes(stereo))
+    const wav = view(Wave, waveBytes(stereo))
     expect(check(wav)).toEqual([])
     expect(check(wav, "riff_size")).toEqual({ actual: 48, expected: 48, ok: true })
     expect(wav.format.channels).toBe(2)
@@ -97,19 +107,19 @@ describe("WAV", () => {
   })
 
   test("reads a mono file with the same type", () => {
-    const wav = new Wave(waveBytes([[5], [6], [7], [8]]))
+    const wav = view(Wave, waveBytes([[5], [6], [7], [8]]))
     expect(wav.frames.length).toBe(4)
     expect(wav.frames.item(3).samples.item(0)).toBe(8)
   })
 
   test("edits samples in place", () => {
     const bytes = waveBytes(stereo)
-    new Wave(bytes).frames.item(2).samples.setItem(1, 1000)
+    view(Wave, bytes).frames.item(2).samples.setItem(1, 1000)
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
   })
 
   test("alloc makes a file from the channels, the bytes per frame, and the data's size", () => {
-    const wav = Wave.alloc({ channels: 2, block_align: 4, data_size: 12 })
+    const wav = alloc(Wave, { channels: 2, block_align: 4, data_size: 12 })
     expect(structByteLength(wav)).toBe(44 + 12)
     expect([wav.format.channels, wav.format.block_align, wav.data_size]).toEqual([2, 4, 12])
     expect(wav.frames.length).toBe(3)
@@ -121,24 +131,24 @@ describe("WAV", () => {
     expect(check(wav)).toEqual(["riff_size"]) // the constants are written; riff_size is not yet
     expect(update(wav).riff_size).toBe(48)
     expect(check(wav)).toEqual([])
-    const again = new Wave(structBytes(wav))
+    const again = view(Wave, structBytes(wav))
     expect([...again.frames.item(2).samples]).toEqual([5, 6])
   })
 
-  test("a frame is a struct class of its own, given its number of channels", () => {
-    const f = new Frame(new Int16Array([3, -3]), { channels: 2 })
+  test("a frame is a layout of its own, given its number of channels", () => {
+    const f = view(Frame, new Int16Array([3, -3]), { channels: 2 })
     expect([...f.samples]).toEqual([3, -3])
     expect(Frame[layout].byteLength).toBeUndefined()
     expect(Frame[layout].params).toEqual({ channels: { kind: "param", name: "channels" } })
-    expect(structByteLength(Frame.alloc({ channels: 3 }))).toBe(6)
+    expect(structByteLength(alloc(Frame, { channels: 3 }))).toBe(6)
     // @ts-expect-error a view takes its params from where it is used
-    expect(() => new Frame(new Int16Array([3, -3]))).toThrow(/needs the param channels/)
+    expect(() => view(Frame, new Int16Array([3, -3]))).toThrow(/needs the param channels/)
   })
 
   test("a RIFF size that does not match is reported, and update writes it", () => {
     const bytes = waveBytes(stereo)
     bytes[4] = 0
-    const wav = new Wave(bytes)
+    const wav = view(Wave, bytes)
     expect(check(wav, "riff_size").ok).toBe(false)
     update(wav, "riff_size")
     expect(wav.riff_size).toBe(48)

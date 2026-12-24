@@ -4,7 +4,7 @@
  *   the rules for any size hold: its fields are read-only, placed before what they size, and in
  *   params. Realistic uses are in tests/formats/.
  */
-import { binary, layout, layoutOf, structByteLength } from "#src/mod.ts"
+import { binary, layout, layoutOf, structByteLength, alloc, view } from "#src/mod.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
 const le = binary({ endian: "little" })
@@ -23,7 +23,7 @@ describe("calcs", () => {
         },
       }
     })
-    const s = new S(new Uint8Array([2, 3, 1, 2, 3, 4, 5, 6]))
+    const s = view(S, new Uint8Array([2, 3, 1, 2, 3, 4, 5, 6]))
     expect([...s.cells]).toEqual([1, 2, 3, 4, 5, 6])
     expect(structByteLength(s)).toBe(2 + 6)
   })
@@ -58,7 +58,7 @@ describe("calcs", () => {
         fields: { count, records: d.bytes({ length: d.calc([count], (n) => n * RECORD_SIZE) }) },
       }
     })
-    expect(structByteLength(new Table(new Uint8Array(2 + 36).fill(3, 0, 1)))).toBe(2 + 36)
+    expect(structByteLength(view(Table, new Uint8Array(2 + 36).fill(3, 0, 1)))).toBe(2 + 36)
   })
 
   test("a calc made once can be read by several members, and by other calcs", () => {
@@ -74,7 +74,7 @@ describe("calcs", () => {
         },
       }
     })
-    expect(structByteLength(new S(new Uint8Array(6).fill(1, 0, 1)))).toBe(1 + 2 + 3)
+    expect(structByteLength(view(S, new Uint8Array(6).fill(1, 0, 1)))).toBe(1 + 2 + 3)
   })
 
   test("a calc reads params too", () => {
@@ -85,8 +85,8 @@ describe("calcs", () => {
         fields: { data: d.bytes({ length: d.calc([n], (x) => x * 2) }) },
       }
     })
-    expect(new S(new Uint8Array(4), { n: 2 }).data.length).toBe(4)
-    expect(S.alloc({ n: 3 }).data.length).toBe(6)
+    expect(view(S, new Uint8Array(4), { n: 2 }).data.length).toBe(4)
+    expect(alloc(S, { n: 3 }).data.length).toBe(6)
   })
 })
 
@@ -96,12 +96,12 @@ describe("when the view is made", () => {
       const n = d.static(d.u8)
       return { params: { n }, fields: { n, data: d.bytes({ length: d.calc([n], (x) => x - 4) }) } }
     })
-    expect(() => new S(new Uint8Array([2, 0, 0, 0]))).toThrow(RangeError)
+    expect(() => view(S, new Uint8Array([2, 0, 0, 0]))).toThrow(RangeError)
     const F = le.obj((d) => {
       const x = d.static(d.f32)
       return { params: { x }, fields: { x, data: d.bytes({ length: d.calc([x], (v) => v * 2) }) } }
     })
-    expect(() => new F(new Float32Array([1.25, 0, 0]))).toThrow(RangeError)
+    expect(() => view(F, new Float32Array([1.25, 0, 0]))).toThrow(RangeError)
   })
 })
 
@@ -111,7 +111,7 @@ describe("alloc", () => {
       const n = d.static(d.u8)
       return { params: { n }, fields: { n, data: d.bytes({ length: d.calc([n], (x) => x * 2) }) } }
     })
-    const s = S.alloc({ n: 2 })
+    const s = alloc(S, { n: 2 })
     expect(structByteLength(s)).toBe(1 + 4)
     expect(s.n).toBe(2)
   })

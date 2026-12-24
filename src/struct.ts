@@ -1,26 +1,28 @@
 /**
- * @file Struct classes from combinators, such as `binary({ endian: "little" }).obj(...)`: the
- *   members a scope makes, how a definition is checked and planned when its outermost struct is
- *   made, how a view resolves its layout from its bytes, `alloc`, `check` and `update`, and
- *   `layoutOf`. See docs/design/combinators.md. A definition is a tree of nodes: members, values
- *   (calcs and positions), spans. The members a scope makes (`d.u8()`, `d.bytes(...)`,
- *   `d.struct(...)`) have identity: each is placed once, where a struct's members name it, and the
- *   rest of the definition can read it. The members a namespace makes (`le.u8`, `le.bytes(...)`)
- *   are templates, placed as often as they are named. When the outermost struct is made, its tree
- *   is walked once, in order. That places every member, as an `Entry` in its struct's `StructPlan`,
- *   and compiles every value a size, an offset, a stride, or a constraint reads with one compiler
- *   (`value`), which checks what it may read and gives an `Expr`. An `Expr` runs as an `Evaluator`
- *   while a layout is resolved, or as a `Live` read of a view; its layout information is
- *   `valueInfo`. A definition lists its params (`readParams`): `d.param()` values from where it is
- *   used, read-only fields, and `d.space`; a value the layout reads must be one of them
- *   (`checkParams`). Each plan then gets a class and layout information. Making a view takes its
- *   context params (`takeParams`) and resolves its layout (`resolve`): one walk over the plan, in
- *   order, reads each static field, works out each member's offset and size, and keeps them in the
- *   view's frame (`STATE`), one for each struct in it. An array's items share one frame: their
- *   layout depends only on fields outside them. A struct class placed in another gets its context
- *   params from `d.bind`, as values of the outer struct's (`bindParams`). `alloc` is the same walk
- *   with the params given in place of the fields the bytes would give, in the space a `d.space`
- *   param gives or an open one; it then writes the field params and constants.
+ * @file Layouts from combinators, such as `binary({ endian: "little" }).obj(...)`, and what uses
+ *   them: the members a scope makes, how a definition is checked and planned when its outermost
+ *   struct is made, how a view resolves its layout from its bytes (`view`, `viewPrefix`), `alloc`,
+ *   `check` and `update`, and `layoutOf`. See docs/design/combinators.md. A layout is a frozen
+ *   value that stands for its plan (`layoutPlans`); nothing outside this file sees how views are
+ *   made. A definition is a tree of nodes: members, values (calcs and positions), spans. The
+ *   members a scope makes (`d.u8()`, `d.bytes(...)`, `d.struct(...)`) have identity: each is placed
+ *   once, where a struct's members name it, and the rest of the definition can read it. The members
+ *   a namespace makes (`le.u8`, `le.bytes(...)`) are templates, placed as often as they are named.
+ *   When the outermost struct is made, its tree is walked once, in order. That places every member,
+ *   as an `Entry` in its struct's `StructPlan`, and compiles every value a size, an offset, a
+ *   stride, or a constraint reads with one compiler (`value`), which checks what it may read and
+ *   gives an `Expr`. An `Expr` runs as an `Evaluator` while a layout is resolved, or as a `Live`
+ *   read of a view; its layout information is `valueInfo`. A definition lists its params
+ *   (`readParams`): `d.param()` values from where it is used, read-only fields, and `d.space`; a
+ *   value the layout reads must be one of them (`checkParams`). Each plan then gets layout
+ *   information, and a private class for its views. Making a view takes its context params
+ *   (`takeParams`) and resolves its layout (`resolve`): one walk over the plan, in order, reads
+ *   each static field, works out each member's offset and size, and keeps them in the view's frame
+ *   (`STATE`), one for each struct in it. An array's items share one frame: their layout depends
+ *   only on fields outside them. A layout placed in another gets its context params from `d.bind`,
+ *   as values of the outer struct's (`bindParams`). `alloc` is the same walk with the params given
+ *   in place of the fields the bytes would give, in the space a `d.space` param gives or an open
+ *   one; it then writes the field params and constants.
  */
 
 import { Struct } from "./core.ts"
@@ -45,7 +47,6 @@ import {
   type Codec,
   type FenceInfo,
   type MemberInfo,
-  type Members,
   type OptionalInfo,
   type ScalarInfo,
   type CalcInfo,
@@ -53,9 +54,14 @@ import {
   type PositionInfo,
   type SizeInfo,
   type StructInfo,
-  type StructOf,
+  type AllocParams,
+  type ArrayLayout,
+  type ParamArguments,
+  type StructLayout,
   type StructSource,
   type TypeInfo,
+  type View as ViewOf,
+  type ViewParams,
 } from "./layout.ts"
 import type { ScalarType } from "./types.ts"
 
@@ -150,7 +156,7 @@ interface ParamNode {
   readonly kind: "param"
   readonly root: Root
 }
-/** A struct class from a combinator with its params bound, `d.bind(Type, params)` */
+/** A layout with its params bound, `d.bind(Type, params)` */
 interface BindNode {
   readonly kind: "bind"
   readonly root: Root
@@ -222,8 +228,14 @@ function isScalarType(type: unknown): type is ScalarType<unknown> {
   )
 }
 
+/** A struct class: one from `defineStruct`, or another subclass of `Struct` */
 function isStructClass(type: unknown): type is abstract new (...args: never[]) => Struct {
   return typeof type === "function" && type.prototype instanceof Struct
+}
+
+/** A struct that can be a member: a layout from a combinator, or a struct class */
+function isStructType(type: unknown): type is object {
+  return planOf(type) !== undefined || isStructClass(type)
 }
 
 /** The scalar type of `d.u8` or `le.u8` */
@@ -273,10 +285,7 @@ function optionalNumber(value: unknown, name: string, min: 0 | 1): number | unde
 
 /** The size of an array's items, if they have a fixed one */
 function fixedItemSize(of: unknown): number | undefined {
-  if (isStructClass(of)) {
-    const info = classInfo(of)
-    return info.byteLength
-  }
+  if (isStructType(of)) return structInfo(of).byteLength
   if (isScalarType(of)) return checkInteger(of.BYTE_LENGTH, "BYTE_LENGTH", 1)
   if (typeof of === "function" && SCALAR_OF in of) return scalarOf(of, "of").BYTE_LENGTH
   return undefined
@@ -359,16 +368,16 @@ export function legacyArray(of: unknown, length: string, byteStride: number): An
 }
 
 function checkItemType(of: unknown): void {
-  if (isStructClass(of) || isScalarType(of)) return
+  if (isStructType(of) || isScalarType(of)) return
   if (typeof of === "function" && SCALAR_OF in of) return
   const node = nodeOf(of)
   if (node?.kind === "struct" || node?.kind === "bind") return
-  throw new TypeError("An array's items must be a scalar type, a struct class, or a struct")
+  throw new TypeError("An array's items must be a scalar type or a struct")
 }
 
 function checkContents(contents: unknown): void {
-  if (isStructClass(contents)) {
-    classInfo(contents)
+  if (isStructType(contents)) {
+    structInfo(contents)
     return
   }
   if (
@@ -379,7 +388,7 @@ function checkContents(contents: unknown): void {
   ) {
     return
   }
-  throw new TypeError("A fence's contents must be a struct class or a codec, such as binary.utf8")
+  throw new TypeError("A fence's contents must be a struct or a codec, such as binary.utf8")
 }
 
 /** The definition a node belongs to, if any: a template made of handles belongs to theirs */
@@ -409,7 +418,7 @@ export function as(
   }
   if (data.root !== undefined) return newNode(data) as AnyMember
   const regionInfo = (region as { readonly [layout]: BytesInfo })[layout]
-  const contentsSize = isStructClass(contents) ? classInfo(contents) : undefined
+  const contentsSize = isStructType(contents) ? structInfo(contents) : undefined
   if (contentsSize?.byteLength !== undefined && regionInfo.byteLength !== undefined) {
     checkFits(contentsSize.byteLength, regionInfo.byteLength, prefix)
   }
@@ -577,8 +586,8 @@ function scope(root: Root, data: StructNode, scalars: ScalarSet): object {
       space: data.space,
       param: () => newNode({ kind: "param", root }),
       bind(type: unknown, params: unknown) {
-        if (classPlanOf(type) === undefined) {
-          throw new TypeError("d.bind takes a struct class from a combinator, and its params")
+        if (planOf(type) === undefined) {
+          throw new TypeError("d.bind takes a layout, such as one from le.obj, and its params")
         }
         if (typeof params !== "object" || params === null || Array.isArray(params)) {
           throw new TypeError("d.bind takes the values of the params, by name")
@@ -736,7 +745,7 @@ interface StructPlan {
   params: ParamSpec[]
   /** The name of the param that is its space, if one is */
   spaceParam: string | undefined
-  /** Members whose own params `alloc` takes, under the member's name: struct classes, and structs */
+  /** Members whose own params `alloc` takes, under the member's name: layouts, and structs in it */
   nested: Entry[]
   /** Whether `alloc` takes params for it as a member: its fields among its params, or nested ones */
   takesParams: boolean
@@ -748,6 +757,11 @@ interface StructPlan {
   needsValues: boolean
   /** Its constraints, in order */
   constraints: Entry[]
+  /**
+   * What its views are instances of. Private: a view is made by `Maker`, one per struct so that V8
+   * knows the shape and accessors of the views in code that handles one struct
+   * (docs/performance.md)
+   */
   Class: abstract new (...args: never[]) => Struct
   Maker: ViewMaker<View>
   info: StructInfo
@@ -765,7 +779,8 @@ interface ParamSpec {
 
 /**
  * What reads a member's bytes: a scalar type; bytes; an array; a codec, over a region; or a struct,
- * over its own size or a region (a scope's struct, a struct class, or a fence holding one)
+ * over its own size or a region (a scope's struct, a layout, a struct class, or a fence holding
+ * one)
  */
 type EntryKind = "scalar" | "bytes" | "array" | "codec" | "struct"
 
@@ -804,7 +819,7 @@ interface Entry {
    * made, its items' plan
    */
   child: StructPlan | undefined
-  /** Whether `child` is another definition's: a struct class from a combinator */
+  /** Whether `child` is another definition's: a layout */
   separate: boolean
   /** For a struct member: makes its views */
   Maker: ViewMaker<View> | undefined
@@ -832,8 +847,8 @@ interface Entry {
   /** For a class from defineStruct, as a member or a fence's contents: its layout information */
   legacy: StructInfo | undefined
   /**
-   * For a struct class from a combinator, as a member or an array's items: the values of the params
-   * it takes from where it is used (`d.bind`), by the param's handle, as given, then checked
+   * For a layout, as a member or an array's items: the values of the params it takes from where it
+   * is used (`d.bind`), by the param's handle, as given, then checked
    */
   bindings: (readonly [handle: object, name: string, input: Input])[]
   binds: (readonly [handle: object, run: Evaluator])[]
@@ -866,28 +881,20 @@ interface ArrayPlan {
   constMaker: ViewMaker<unknown> | undefined
 }
 
-/** Plans of struct classes from a combinator, by class */
-const classPlans = new WeakMap<object, StructPlan>()
+/** The plan of each layout, by the value a combinator gave for it */
+const layoutPlans = new WeakMap<object, StructPlan>()
 /** Plans of every struct from a combinator, by the prototype of its views */
 const viewPlans = new WeakMap<object, StructPlan>()
 
-/** The plan of a struct class from a combinator, or of a class that extends one */
-function classPlanOf(type: unknown): StructPlan | undefined {
-  for (let t = type; typeof t === "function"; t = Object.getPrototypeOf(t)) {
-    const plan = classPlans.get(t)
-    if (plan) return plan
-  }
-  return undefined
+/** The plan of a layout, or `undefined` for anything else */
+function planOf(type: unknown): StructPlan | undefined {
+  return typeof type === "object" && type !== null ? layoutPlans.get(type) : undefined
 }
 
 /** The plan of the struct a view is a view of */
 function viewPlanOf(view: unknown): StructPlan | undefined {
   if (typeof view !== "object" || view === null) return undefined
-  for (let p = Object.getPrototypeOf(view) as object | null; p; p = Object.getPrototypeOf(p)) {
-    const plan = viewPlans.get(p)
-    if (plan) return plan
-  }
-  return undefined
+  return viewPlans.get(Object.getPrototypeOf(view) as object)
 }
 
 /** Whether a name is like an array index, which JavaScript lists before the other keys */
@@ -896,20 +903,19 @@ function isIndexLike(name: string): boolean {
 }
 
 /**
- * The struct class of a definition: walk it, check it, and plan it
+ * The layout of a definition: walk it, check it, and plan it
  *
  * @param union Whether the outermost struct is a union
  * @param obj Whether `arg` is an obj's function, which returns a definition, not members
  */
-export function structClass(
+export function structLayout(
   arg: unknown,
   union: boolean,
   scalars: ScalarSet,
   obj: boolean,
-): StructOf<Members> {
+): object {
   const root: Root = {}
-  const handle = structNode(root, arg, union, scalars, obj)
-  return new Definition(root).finish(handle) as unknown as StructOf<Members>
+  return new Definition(root).finish(structNode(root, arg, union, scalars, obj))
 }
 
 /** A definition being planned, from its outermost struct */
@@ -928,7 +934,7 @@ class Definition {
   readonly wrappers: [object, Entry][] = []
   /** Bytes regions of fences, for their layout information */
   readonly regions: [object, Entry][] = []
-  /** Struct classes with their params bound, for their layout information */
+  /** Layouts with their params bound, for their layout information */
   readonly binds: [object, StructPlan][] = []
   /** The names of the params listed, by `d.param()` handle */
   readonly paramNames = new Map<object, string>()
@@ -940,7 +946,7 @@ class Definition {
     this.root = root
   }
 
-  finish(handle: object): unknown {
+  finish(handle: object): object {
     const data = nodes.get(handle) as StructNode
     const root = this.place(handle, data, undefined, "", [], [], false)
     for (const sp of this.plans) this.readParams(sp, (nodes.get(sp.handle) as StructNode).params)
@@ -948,9 +954,12 @@ class Definition {
     for (const sp of this.plans) this.readConstraints(sp)
     for (const sp of this.plans.toReversed()) this.shape(sp)
     for (const sp of this.plans) this.checkParams(sp)
-    for (const sp of this.plans.toReversed()) this.build(sp, sp === root)
+    for (const sp of this.plans.toReversed()) this.build(sp)
     this.describeHandles()
-    return this.plans[0]!.Class
+    // A value of its own, not the handle: a layout can be placed in any struct, any number of times
+    const type = Object.freeze({ [layout]: root.info })
+    layoutPlans.set(type, root)
+    return type
   }
 
   claim(value: unknown, where: string): void {
@@ -1108,16 +1117,14 @@ class Definition {
     }
     let entry: Entry
     if (node === undefined) {
-      if (isStructClass(value)) {
+      if (isStructType(value)) {
         entry = { ...base, kind: "struct" } as Entry
-        this.classMember(entry, value, undefined, undefined)
+        this.structMember(entry, value, undefined, undefined)
       } else if (isScalarType(value)) {
         entry = { ...base, kind: "scalar", role: "field", scalar: value } as Entry
         entry.fixedSize = checkInteger(value.BYTE_LENGTH, "BYTE_LENGTH", 1)
       } else {
-        throw new TypeError(
-          `${where} must be a type, such as le.u16, le.bytes(...), or a struct class`,
-        )
+        throw new TypeError(`${where} must be a type, such as le.u16, le.bytes(...), or a struct`)
       }
     } else {
       switch (node.kind) {
@@ -1157,11 +1164,11 @@ class Definition {
               sp.items,
               true,
             )
-          } else if (ofNode?.kind === "bind" || classPlanOf(of) !== undefined) {
-            // Items of a struct class from a combinator: its plan, for a frame its items share
+          } else if (ofNode?.kind === "bind" || planOf(of) !== undefined) {
+            // Items of a layout: its plan, for a frame its items share
             const bind = ofNode?.kind === "bind" ? ofNode : undefined
             if (bind !== undefined) this.claim(of, `The items of ${where}`)
-            const plan = classPlanOf(bind === undefined ? of : bind.type)!
+            const plan = planOf(bind === undefined ? of : bind.type)!
             if (plan.fitsSpace || plan.params.some((p) => p.kind !== "context")) {
               throw new TypeError(
                 `The items of ${where} must have a fixed size: this struct's size depends on its bytes or its space`,
@@ -1187,13 +1194,13 @@ class Definition {
           break
         }
         case "fence": {
-          const holdsStruct = isStructClass(node.contents)
+          const holdsStruct = isStructType(node.contents)
           entry = { ...base, kind: holdsStruct ? "struct" : "codec", prefix: node.prefix } as Entry
           this.claim(node.region, `The region of ${where}`)
           entry.region = true
           entry.sizeInput = (nodes.get(node.region) as BytesNode).length
           this.regions.push([node.region, entry])
-          if (holdsStruct) this.classMember(entry, node.contents as object, undefined, undefined)
+          if (holdsStruct) this.structMember(entry, node.contents as object, undefined, undefined)
           else entry.codec = node.contents as Codec<unknown>
           break
         }
@@ -1203,7 +1210,7 @@ class Definition {
           break
         case "bind":
           entry = { ...base, kind: "struct" } as Entry
-          this.classMember(entry, node.type, value as object, node.params)
+          this.structMember(entry, node.type, value as object, node.params)
           break
         default:
           throw new TypeError(`${where} is a ${node.kind}, not a member`)
@@ -1216,19 +1223,19 @@ class Definition {
   }
 
   /**
-   * A struct class as a member, or as a fence's contents
+   * A layout or a struct class as a member, or as a fence's contents
    *
    * @param bound What `d.bind` gives its params, if it is bound, and the bind's handle
    */
-  classMember(
+  structMember(
     entry: Entry,
     type: object,
     handle: object | undefined,
     bound: { readonly [name: string]: Input } | undefined,
   ): void {
-    const plan = classPlanOf(type)
-    entry.Maker = viewMaker<View>(type as { readonly prototype: unknown })
+    const plan = planOf(type)
     if (plan !== undefined) {
+      entry.Maker = plan.Maker
       entry.child = plan
       entry.separate = true
       if (entry.region && plan.params.some((p) => p.kind === "context")) {
@@ -1238,13 +1245,14 @@ class Definition {
       return
     }
     // A class from defineStruct, or with a static BYTE_LENGTH: of a fixed size, or the rest
+    entry.Maker = viewMaker<View>(type as { readonly prototype: unknown })
     entry.legacy = classInfo(type)
   }
 
   /**
-   * Check that a struct class's params from where it is used (`d.param()`) are given, by `d.bind`:
-   * every one, and nothing else. Its fields among its params are read from its bytes, and `alloc`
-   * takes them under the member's name; its space is where it is placed.
+   * Check that a layout's params from where it is used (`d.param()`) are given, by `d.bind`: every
+   * one, and nothing else. Its fields among its params are read from its bytes, and `alloc` takes
+   * them under the member's name; its space is where it is placed.
    */
   bindParams(
     e: Entry,
@@ -1738,7 +1746,7 @@ class Definition {
     sp.minSize = minSize
     sp.spaceSized = sp.byteLengthInput === undefined && (sp.readsSpace || hasRest)
     sp.fitsSpace = sp.byteLengthInput === undefined && (sp.readsSpace || fits)
-    // Members whose params alloc takes: struct classes and structs, not arrays' items
+    // Members whose params alloc takes: layouts and structs in it, not arrays' items
     sp.nested = sp.entries.filter(
       (e) => e.kind === "struct" && e.child !== undefined && e.child.takesParams,
     )
@@ -1851,10 +1859,10 @@ class Definition {
   }
 
   // -------------------------------------------------------------------------------------------
-  // Classes and layout information
+  // How views are made, and layout information
 
-  build(sp: StructPlan, outermost: boolean): void {
-    const Class = outermost ? rootClass(sp) : class extends Struct {}
+  build(sp: StructPlan): void {
+    const Class = class extends Struct {}
     sp.Class = Class
     sp.Maker = viewMaker<View>(Class)
     for (const e of sp.entries) {
@@ -1891,10 +1899,6 @@ class Definition {
       alignment: 1,
     })
     viewPlans.set(Class.prototype, sp)
-    if (outermost) {
-      Object.defineProperty(Class, layout, { value: sp.info })
-      classPlans.set(Class, sp)
-    }
   }
 
   memberInfo(e: Entry): MemberInfo {
@@ -2219,12 +2223,12 @@ function collectReads(
 // Params
 
 /**
- * Take the params of a struct class's view, or of `alloc`, from `given`: those it takes where it is
- * used (`d.param()`), and for `alloc`, its fields among them and its space. They are kept by handle
- * in `ctx`, which resolving its layout reads. Returns its space for `alloc`: the param that is its
+ * Take the params of a view, or of `alloc`, from `given`: those it takes where it is used
+ * (`d.param()`), and for `alloc`, its fields among them and its space. They are kept by handle in
+ * `ctx`, which resolving its layout reads. Returns its space for `alloc`: the param that is its
  * space, else an open one (`Infinity`).
  *
- * @param member For a struct class placed in another: the values its params are bound to, which its
+ * @param member For a layout placed in another: the values its params are bound to, which its
  *   params from where it is used come from, and its place gives its space
  */
 function takeParams(
@@ -2492,7 +2496,7 @@ function memberSize(
       const exact = e.region && !e.prefix
       const own = memberParams(e, plan, ctx, params)
       const child = e.separate
-        ? resolveClass(plan, e, ctx, frame, at, size ?? room, exact, own)
+        ? resolveMember(plan, e, ctx, frame, at, size ?? room, exact, own)
         : resolve(plan, ctx, at, size ?? room, exact, own)
       frame.children[i] = child
       return size ?? child?.size ?? plan.fixedSize!
@@ -2549,11 +2553,11 @@ function restSize(e: Entry, room: number): number {
 }
 
 /**
- * The frame of a struct class's view, as a member or a fence's contents, or `undefined` for one of
- * a fixed layout and no frame. Its params come from where it is: those from where it is used are
+ * The frame of a layout's view, as a member or a fence's contents, or `undefined` for one of a
+ * fixed layout and no frame. Its params come from where it is: those from where it is used are
  * bound (`d.bind`), and for `alloc`, its fields among them are given under the member's name.
  */
-function resolveClass(
+function resolveMember(
   plan: StructPlan,
   e: Entry,
   ctx: Ctx,
@@ -2569,12 +2573,12 @@ function resolveClass(
     if (exact && size !== space) throwLeftOver(size, space)
     return undefined
   }
-  const child = classCtx(plan, e, ctx, frame, own, false)
+  const child = memberCtx(plan, e, ctx, frame, own, false)
   return resolve(plan, child, at, space, exact, own)
 }
 
-/** The walk of a struct class placed in another: its own, with its params */
-function classCtx(
+/** The walk of a layout placed in another: its own, with its params */
+function memberCtx(
   plan: StructPlan,
   e: Entry,
   ctx: Ctx,
@@ -2596,7 +2600,7 @@ function arraySize(e: Entry, frame: Frame, ctx: Ctx, room: number): number {
   const child = e.child
   if (child !== undefined && child.needsState) {
     const itemCtx = e.separate
-      ? classCtx(child, e, ctx, frame, undefined, true)
+      ? memberCtx(child, e, ctx, frame, undefined, true)
       : { ...ctx, item: true }
     itemFrame = resolve(child, itemCtx, Number.NaN, Infinity, false, undefined)
     itemSize = itemFrame.size
@@ -2664,12 +2668,12 @@ function throwTooShort(what: string, needed: number, available: number): never {
 
 function throwLeftOver(size: number, space: number): never {
   throw new RangeError(
-    `The struct is ${size} bytes, but it is given ${space}: ${space - size} are left over. Read it with prefix to view the start of the bytes.`,
+    `The struct is ${size} bytes, but it is given ${space}: ${space - size} are left over. Use viewPrefix to view the start of the bytes.`,
   )
 }
 
 // ---------------------------------------------------------------------------------------------
-// Struct classes
+// Views
 
 /** The `{ buffer, byteOffset, byteLength }` of a struct's source, for the `Struct` constructor */
 function regionOf(source: StructSource): {
@@ -2684,59 +2688,150 @@ function regionOf(source: StructSource): {
 }
 
 /**
- * Resolve the layout of a new view of the outermost struct, and keep it on the view
+ * A view of a struct, its layout resolved from its bytes
  *
+ * @param exact Whether the struct must fill `source`
  * @param params The params it takes where it is used, by name
  */
-function initView(sp: StructPlan, view: View, exact: boolean, params: unknown): void {
-  const space = byteLengthOf(view)
-  if (!sp.needsState) {
-    if (params !== undefined || sp.params.length > 0) {
-      takeParams(sp, newCtx(undefined), params, false, undefined, "")
-    }
-    const size = sp.fixedSize!
-    if (size > space) throwTooShort("The struct", size, space)
-    if (exact && size !== space) throwLeftOver(size, space)
-    view[LENGTH] = size
-    return
-  }
-  const ctx = newCtx(view[DATAVIEW])
+function makeView(sp: StructPlan, source: StructSource, exact: boolean, params: unknown): View {
+  const region = new Struct(regionOf(source)) as unknown as View
+  const dv = region[DATAVIEW]
+  const start = region[OFFSET]
+  const space = byteLengthOf(region)
+  const ctx = newCtx(dv)
   if (params !== undefined || sp.params.length > 0) {
     takeParams(sp, ctx, params, false, undefined, "")
   }
-  const frame = resolve(sp, ctx, view[OFFSET], space, exact, undefined)
-  view[LENGTH] = frame.size
-  view[STATE] = frame
+  if (!sp.needsState) {
+    const size = sp.fixedSize!
+    if (size > space) throwTooShort("The struct", size, space)
+    if (exact && size !== space) throwLeftOver(size, space)
+    return new sp.Maker(dv, start, size)
+  }
+  const frame = resolve(sp, ctx, start, space, exact, undefined)
+  const made = new sp.Maker(dv, start, frame.size)
+  made[STATE] = frame
+  return made
 }
 
-/** The class of the outermost struct of a definition */
-function rootClass(sp: StructPlan): abstract new (...args: never[]) => Struct {
-  return class extends Struct {
-    constructor(source: StructSource, params?: unknown) {
-      super(regionOf(source))
-      initView(sp, this as unknown as View, true, params)
-    }
-
-    static prefix(source: StructSource, params?: unknown): unknown {
-      const region = new Struct(regionOf(source)) as unknown as View
-      const view = new (viewMaker<View>(this))(region[DATAVIEW], region[OFFSET], region[LENGTH])
-      initView(sp, view, false, params)
-      return view
-    }
-
-    static override alloc(...args: unknown[]): never {
-      const params = args[0]
-      const ctx = newCtx(undefined)
-      const space = takeParams(sp, ctx, params, true, undefined, "")
-      const frame = resolve(sp, ctx, 0, space, space !== Infinity, params as Params | undefined)
-      const buffer = new ArrayBuffer(frame.size)
-      writeLayout(sp, frame, new DataView(buffer), 0)
-      const New = this as unknown as new (source: StructSource, params?: unknown) => object
-      const view = new New(buffer, viewParams(sp, params))
-      if (hasConstants(sp)) writeConstants(view as View, sp)
-      return view as never
-    }
+/** The plan of the layout of a struct, for `alloc` and the like */
+function structPlanOf(type: unknown): StructPlan {
+  const plan = planOf(type)
+  if (plan === undefined) {
+    throw new TypeError(
+      isStructClass(type)
+        ? "Expected a layout, such as one from le.struct: a struct class makes its own views, with new"
+        : "Expected a layout of a struct, such as one from le.struct or le.obj",
+    )
   }
+  return plan
+}
+
+/** The member that a layout of bytes that are all one array is planned as */
+const ITEMS = "items"
+/** For an array's layout, a struct that holds it alone */
+const arrayPlans = new WeakMap<object, StructPlan>()
+
+/** The plan of a struct that holds only an array, for a view of the array */
+function arrayPlanOf(type: unknown): StructPlan | undefined {
+  const node = nodeOf(type)
+  if (node?.kind !== "array" || node.root !== undefined) return undefined
+  let plan = arrayPlans.get(type as object)
+  if (plan === undefined) {
+    // Without a length, it takes the rest of the space, so the struct's size is its space
+    const holder = (d: { readonly space: unknown }) => ({
+      params: { size: d.space },
+      fields: { [ITEMS]: type },
+    })
+    plan = structPlanOf(structLayout(holder, false, {}, true))
+    arrayPlans.set(type as object, plan)
+  }
+  return plan
+}
+
+function viewOf(type: unknown, source: StructSource, exact: boolean, params: unknown): unknown {
+  const array = arrayPlanOf(type)
+  if (array === undefined) return makeView(structPlanOf(type), source, exact, params)
+  const holder = makeView(array, source, exact, params)
+  const items = (holder as unknown as { readonly [ITEMS]: Struct })[ITEMS]
+  const { byteStride } = layoutOf(type as AnyMember) as ArrayInfo
+  const left = byteLengthOf(items as unknown as StructInternals) % (byteStride as number)
+  if (exact && left !== 0) {
+    throw new RangeError(
+      `The bytes are not a whole number of items of ${byteStride as number} bytes: ${left} are left over`,
+    )
+  }
+  return items
+}
+
+/**
+ * A live view of a struct over `source`: a buffer, or a region of one such as a `Uint8Array`. Its
+ * layout is resolved now, and fixed from then on. The struct must fill the source exactly: use
+ * `viewPrefix` to view the start of a longer one. An array's layout views bytes that are all
+ * items.
+ *
+ * @example
+ *   const Point = le.struct({ x: le.f32, y: le.f32 })
+ *   const p = view(Point, buffer)
+ *   p.x += 1
+ *   const points = view(le.array(Point), manyPoints)
+ *
+ * @param type The layout, such as one from `le.struct` or `le.obj`
+ * @param params The params the struct takes where it is used (`d.param()`), by name
+ * @throws {RangeError} If the source is too short for the struct or longer than it, or a size or an
+ *   offset read from it is not a non-negative integer
+ */
+export function view<L extends StructLayout | ArrayLayout>(
+  type: L,
+  source: StructSource,
+  ...params: ParamArguments<ViewParams<L>>
+): ViewOf<L>
+export function view(type: unknown, source: StructSource, params?: unknown): unknown {
+  return viewOf(type, source, true, params)
+}
+
+/**
+ * A live view of the struct at the start of `source`, which may hold more: the bytes past the
+ * struct are not part of it, and `structByteLength(view)` is where they start. For records one
+ * after another, and a struct followed by padding.
+ *
+ * @throws {RangeError} If the source is too short for the struct, or a size or an offset read from
+ *   it is not a non-negative integer
+ */
+export function viewPrefix<L extends StructLayout | ArrayLayout>(
+  type: L,
+  source: StructSource,
+  ...params: ParamArguments<ViewParams<L>>
+): ViewOf<L>
+export function viewPrefix(type: unknown, source: StructSource, params?: unknown): unknown {
+  return viewOf(type, source, false, params)
+}
+
+/**
+ * A view of a struct in a new buffer, of the layout its params give: every param, whether it is
+ * taken from where the struct is used (`d.param()`), a field (written), or its space, and under the
+ * name of a member that takes params, that member's. Constants (`d.const`) are written too; fields
+ * whose value follows from others (`d.expect`, `d.checksum`) are not: `update(view)` writes them
+ * once the rest is filled in. Every other member is zero, to be set on the view.
+ *
+ * @throws {TypeError} If a param is missing, or is not one the struct takes
+ * @throws {RangeError} If a field cannot hold the value of its param, or the layout does not fit
+ *   the space given
+ */
+export function alloc<L extends StructLayout>(
+  type: L,
+  ...params: ParamArguments<AllocParams<L>>
+): ViewOf<L>
+export function alloc(type: unknown, params?: unknown): unknown {
+  const sp = structPlanOf(type)
+  const ctx = newCtx(undefined)
+  const space = takeParams(sp, ctx, params, true, undefined, "")
+  const frame = resolve(sp, ctx, 0, space, space !== Infinity, params as Params | undefined)
+  const buffer = new ArrayBuffer(frame.size)
+  writeLayout(sp, frame, new DataView(buffer), 0)
+  const made = makeView(sp, buffer, true, viewParams(sp, params))
+  if (hasConstants(sp)) writeConstants(made, sp)
+  return made
 }
 
 /** Write a new struct's static fields and constants, as `alloc` worked them out */
@@ -2995,21 +3090,19 @@ function staticByteLength(type: object): number | undefined {
 }
 
 /**
- * The layout information of a struct class: its own from a combinator; for a class from
- * `defineStruct`, its registered information with the size `BYTE_LENGTH` gives if it declares one
+ * The layout information of a struct class: for one from `defineStruct`, its registered information
+ * with the size `BYTE_LENGTH` gives if it declares one
  *
  * @throws {TypeError} If it is neither, and declares no `BYTE_LENGTH`
  */
 function classInfo(type: object): StructInfo {
-  const plan = classPlanOf(type)
-  if (plan !== undefined) return plan.info
   let info = legacyInfos.get(type)
   if (info === undefined) {
     const base = registeredInfoOf(type)
     const declared = staticByteLength(type)
     if (base === undefined && declared === undefined) {
       throw new TypeError(
-        "A struct class as a member must be from a combinator or defineStruct, or have a static BYTE_LENGTH",
+        "A struct class as a member must be from defineStruct, or have a static BYTE_LENGTH",
       )
     }
     const byteLength = declared ?? base?.byteLength
@@ -3025,6 +3118,11 @@ function classInfo(type: object): StructInfo {
     legacyInfos.set(type, info)
   }
   return info
+}
+
+/** The layout information of a struct that can be a member: a layout, or a struct class */
+function structInfo(type: object): StructInfo {
+  return planOf(type)?.info ?? classInfo(type)
 }
 
 /**
@@ -3133,7 +3231,7 @@ export function layoutOf(type: AnyMember): TypeInfo {
     if (isScalarType(type)) return scalarInfo(type)
   }
   throw new TypeError(
-    "Expected a type, such as le.u16, le.bytes(...), or a struct class; a scope's member has layout information once its struct is made",
+    "Expected a type, such as le.u16, le.bytes(...), or a struct; a scope's member has layout information once its struct is made",
   )
 }
 
@@ -3183,7 +3281,7 @@ function isPresent(view: View, e: Entry): boolean {
 
 /** The plan of an array's items, if they are structs from a combinator */
 function itemPlanOf(e: Entry): StructPlan | undefined {
-  return e.child ?? classPlanOf(e.array!.itemKey)
+  return e.child
 }
 
 /**

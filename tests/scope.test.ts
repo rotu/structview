@@ -17,12 +17,16 @@ import {
   type ArrayInfo,
   type Scope,
   type Value,
+  type View,
+  alloc,
+  view,
+  viewPrefix,
 } from "#src/mod.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
 const le = binary({ endian: "little" })
 
-class SpriteSheet extends le.obj((d) => {
+const SpriteSheet = le.obj((d) => {
   const tile_width = d.static(d.u8)
   const tile_height = d.static(d.u8)
   const count = d.static(d.u16)
@@ -33,11 +37,11 @@ class SpriteSheet extends le.obj((d) => {
     params: { tile_width, tile_height, count },
     fields: { tile_width, tile_height, count, tiles: d.array(tile, { length: count }) },
   }
-}) {
-  /** The palette index of a pixel */
-  pixel(tile: number, x: number, y: number): number {
-    return this.tiles.item(tile).pixels[y * this.tile_width + x]!
-  }
+})
+
+/** The palette index of a pixel: what would be a method of a class takes a view */
+function pixel(sheet: View<typeof SpriteSheet>, tile: number, x: number, y: number): number {
+  return sheet.tiles.item(tile).pixels[y * sheet.tile_width + x]!
 }
 
 function sheetBytes(width: number, height: number, tiles: number[][]): Uint8Array {
@@ -45,8 +49,9 @@ function sheetBytes(width: number, height: number, tiles: number[][]): Uint8Arra
 }
 
 describe("an obj's scope", () => {
-  test("gives a class of the fields the callback returns, in their order", () => {
-    const sheet = new SpriteSheet(
+  test("gives a layout of the fields the callback returns, in their order", () => {
+    const sheet = view(
+      SpriteSheet,
       sheetBytes(2, 2, [
         [1, 2, 3, 4],
         [5, 6, 7, 8],
@@ -54,7 +59,7 @@ describe("an obj's scope", () => {
     )
     expect(sheet.count).toBe(2)
     expect([...sheet.tiles.item(1).pixels]).toEqual([5, 6, 7, 8])
-    expect(sheet.pixel(1, 0, 1)).toBe(7)
+    expect(pixel(sheet, 1, 0, 1)).toBe(7)
     expect(structByteLength(sheet)).toBe(4 + 8)
     expect(SpriteSheet[layout].members.map((m) => m.name)).toEqual([
       "tile_width",
@@ -75,13 +80,13 @@ describe("an obj's scope", () => {
       const n = d.static(d.u8)
       return { params: { n }, fields: { n, flags: d.u8(), data: d.bytes({ length: n }) } }
     })
-    const s = new S(new Uint8Array([1, 0, 9]))
+    const s = view(S, new Uint8Array([1, 0, 9]))
     expectTypeOf(s.n).toBeNumber()
     // @ts-expect-error read-only: the data's length reads it
     expect(() => (s.n = 2)).toThrow(TypeError)
     s.flags = 3
     expect(s.flags).toBe(3)
-    const t = S.alloc({ n: 5 })
+    const t = alloc(S, { n: 5 })
     expect([t.n, t.data.length]).toEqual([5, 5])
   })
 
@@ -99,18 +104,18 @@ describe("an obj's scope", () => {
       const count = d.static(d.u8)
       return { params: { count }, fields: { count, items: d.array(le.u16, { length: count }) } }
     })
-    expect(structByteLength(ByCount.alloc({ count: 3 }))).toBe(1 + 6)
+    expect(structByteLength(alloc(ByCount, { count: 3 }))).toBe(1 + 6)
     const BySize = le.obj((d) => {
       const size = d.static(d.u8)
       return { params: { size }, fields: { size, items: d.array(le.u16, { byteLength: size }) } }
     })
-    expect(BySize.alloc({ size: 6 }).items.length).toBe(3)
+    expect(alloc(BySize, { size: 6 }).items.length).toBe(3)
     // 5 bytes is not a whole number of items
-    expect(() => new BySize(new Uint8Array([5, 0, 0, 0, 0, 0]))).toThrow(RangeError)
+    expect(() => view(BySize, new Uint8Array([5, 0, 0, 0, 0, 0]))).toThrow(RangeError)
   })
 
   test("a static field is read-only; sizes read only read-only fields", () => {
-    const sheet = new SpriteSheet(sheetBytes(1, 1, [[1]]))
+    const sheet = view(SpriteSheet, sheetBytes(1, 1, [[1]]))
     // @ts-expect-error read-only: the tiles' size reads it
     expect(() => (sheet.tile_width = 2)).toThrow(TypeError)
     expect(() =>
@@ -135,23 +140,22 @@ describe("an obj's scope", () => {
         },
       }
     })
-    const s = S.alloc()
+    const s = alloc(S)
     s.size = 4
     expect(update(s, "total")).toBe(6)
   })
 
-  test("alloc needs every param and takes nothing else, and makes a subclass's instance", () => {
-    const sheet = SpriteSheet.alloc({ tile_width: 8, tile_height: 8, count: 3 })
-    expect(sheet).toBeInstanceOf(SpriteSheet)
+  test("alloc needs every param and takes nothing else", () => {
+    const sheet = alloc(SpriteSheet, { tile_width: 8, tile_height: 8, count: 3 })
     expect(structByteLength(sheet)).toBe(4 + 3 * 64)
     expect([sheet.tile_width, sheet.tile_height, sheet.count]).toEqual([8, 8, 3])
     // @ts-expect-error count is a param
-    expect(() => SpriteSheet.alloc({ tile_width: 8, tile_height: 8 })).toThrow(
+    expect(() => alloc(SpriteSheet, { tile_width: 8, tile_height: 8 })).toThrow(
       /alloc needs the param count/,
     )
     expect(() =>
       // @ts-expect-error values are set on the view, after alloc
-      SpriteSheet.alloc({ tile_width: 2, tile_height: 2, count: 0, tiles: [] }),
+      alloc(SpriteSheet, { tile_width: 2, tile_height: 2, count: 0, tiles: [] }),
     ).toThrow(/tiles is not a param alloc takes/)
   })
 
@@ -174,7 +178,7 @@ describe("an obj's scope", () => {
         },
       }
     })
-    const atlas = new Atlas(new Uint8Array([1, 2, 3, 0xa, 1, 2, 3, 4, 5, 6]))
+    const atlas = view(Atlas, new Uint8Array([1, 2, 3, 0xa, 1, 2, 3, 4, 5, 6]))
     expect([...atlas.icon.pixels]).toEqual([0xa])
     expect(atlas.sprite.pixels.length).toBe(6)
   })
@@ -195,14 +199,14 @@ describe("an obj's scope", () => {
       })
       return { params: { scale }, fields: { scale, entry } }
     })
-    const s = new S(new Uint8Array([2, 1, 0x41, 7, 8]))
+    const s = view(S, new Uint8Array([2, 1, 0x41, 7, 8]))
     expect([...s.entry.name]).toEqual([0x41])
     expect([...s.entry.data]).toEqual([7, 8])
     // alloc takes the inner obj's params under its name
-    const t = S.alloc({ scale: 2, entry: { name_length: 3 } })
+    const t = alloc(S, { scale: 2, entry: { name_length: 3 } })
     expect([structByteLength(t), t.entry.name_length]).toEqual([1 + 1 + 3 + 2, 3])
     // @ts-expect-error entry's params
-    expect(() => S.alloc({ scale: 2 })).toThrow(/entry/)
+    expect(() => alloc(S, { scale: 2 })).toThrow(/entry/)
   })
 
   test("an obj in a scope lists only fields in it", () => {
@@ -239,12 +243,12 @@ describe("positions, and the struct's size", () => {
   const fileBytes = new Uint8Array([8, 0, 0x61, 0x62, 0x63, 0x64, 0xff, 0xff, 1, 0, 2, 0, 0x2a])
 
   test("abs places a member at an offset in the struct, and the next member follows it", () => {
-    const f = new File(fileBytes)
+    const f = view(File, fileBytes)
     expect([...f.name]).toEqual([0x61, 0x62, 0x63, 0x64])
     expect([...f.table]).toEqual([1, 2]) // the two bytes before it are not read
     expect(f.flags).toBe(0x2a)
     expect(structByteLength(f)).toBe(13)
-    expect(structByteLength(File.alloc({ table_offset: 7 }))).toBe(12)
+    expect(structByteLength(alloc(File, { table_offset: 7 }))).toBe(12)
   })
 
   test("rel places a member after a gap, and the next member follows it", () => {
@@ -252,7 +256,7 @@ describe("positions, and the struct's size", () => {
     const S = le.obj((d) => ({ fields: { kind: d.u8(), value: d.rel(2, d.u16), flags: d.u8() } }))
     expect(S[layout].members.map((m) => m.byteOffset)).toEqual([0, 3, 5])
     expect(S[layout].byteLength).toBe(6)
-    const s = new S(new Uint8Array([1, 0xff, 0xff, 7, 0, 9]))
+    const s = view(S, new Uint8Array([1, 0xff, 0xff, 7, 0, 9]))
     expect([s.value, s.flags]).toEqual([7, 9])
   })
 
@@ -260,7 +264,7 @@ describe("positions, and the struct's size", () => {
     const S = le.obj((d) => ({
       fields: { x: d.abs(0, d.u16), y: d.abs(2, d.u16), both: d.abs(0, d.u32) },
     }))
-    const s = new S(new Uint8Array([1, 0, 2, 0]))
+    const s = view(S, new Uint8Array([1, 0, 2, 0]))
     expect([s.x, s.y, s.both]).toEqual([1, 2, 0x00020001])
     expect(S[layout].byteLength).toBe(4)
   })
@@ -271,9 +275,9 @@ describe("positions, and the struct's size", () => {
       fields: { id: d.u32(), scale: d.abs(16, d.f32) },
     }))
     expect(Register[layout].byteLength).toBe(32)
-    expect(structByteLength(new Register(new Uint8Array(32)))).toBe(32)
-    expect(() => new Register(new Uint8Array(20))).toThrow(RangeError)
-    expect(() => new Register(new Uint8Array(40))).toThrow(RangeError)
+    expect(structByteLength(view(Register, new Uint8Array(32)))).toBe(32)
+    expect(() => view(Register, new Uint8Array(20))).toThrow(RangeError)
+    expect(() => view(Register, new Uint8Array(40))).toThrow(RangeError)
   })
 
   test("a struct's size from a field: a member that takes the rest takes the rest of the struct", () => {
@@ -283,12 +287,12 @@ describe("positions, and the struct's size", () => {
     })
     // two chunks, one after the other: each read by prefix
     const bytes = new Uint8Array([4, 1, 9, 8, 3, 2, 7])
-    const first = Chunk.prefix(bytes)
+    const first = viewPrefix(Chunk, bytes)
     expect([...first.body]).toEqual([9, 8])
     expect(structByteLength(first)).toBe(4)
-    const second = Chunk.prefix(bytes.subarray(structByteLength(first)))
+    const second = viewPrefix(Chunk, bytes.subarray(structByteLength(first)))
     expect([second.kind, ...second.body]).toEqual([2, 7])
-    expect(Chunk.alloc({ size: 6 }).body.length).toBe(4)
+    expect(alloc(Chunk, { size: 6 }).body.length).toBe(4)
   })
 
   test("an optional member is there if the struct's size covers it", () => {
@@ -300,9 +304,9 @@ describe("positions, and the struct's size", () => {
         fields: { size, pitch: d.i16(), heave: le.optional(le.i16) },
       }
     })
-    expect(new Report(new Uint8Array([3, 1, 0])).heave).toBeUndefined()
-    expect(new Report(new Uint8Array([5, 1, 0, 2, 0])).heave).toBe(2)
-    expect(Report.alloc({ size: 5 }).heave).toBe(0)
+    expect(view(Report, new Uint8Array([3, 1, 0])).heave).toBeUndefined()
+    expect(view(Report, new Uint8Array([5, 1, 0, 2, 0])).heave).toBe(2)
+    expect(alloc(Report, { size: 5 }).heave).toBe(0)
   })
 
   test("d.space is the space the struct is given: a param, which the bytes give a view", () => {
@@ -314,17 +318,17 @@ describe("positions, and the struct's size", () => {
         fields: { front: d.bytes({ length: half }), back: d.bytes({ length: half }) },
       }
     })
-    const h = new Halves(new Uint8Array([1, 2, 3, 4]))
+    const h = view(Halves, new Uint8Array([1, 2, 3, 4]))
     expect([[...h.front], [...h.back]]).toEqual([
       [1, 2],
       [3, 4],
     ])
-    expect(() => new Halves(new Uint8Array(3))).toThrow(RangeError) // 1.5 bytes is not a size
+    expect(() => view(Halves, new Uint8Array(3))).toThrow(RangeError) // 1.5 bytes is not a size
     expect(Halves[layout].byteLength).toBeUndefined()
     expect(Halves[layout].params).toEqual({ size: { kind: "space", of: "" } })
-    expect(structByteLength(Halves.alloc({ size: 6 }))).toBe(6)
+    expect(structByteLength(alloc(Halves, { size: 6 }))).toBe(6)
     // @ts-expect-error the bytes give it
-    expect(() => new Halves(new Uint8Array(4), { size: 4 })).toThrow(/only alloc takes it/)
+    expect(() => view(Halves, new Uint8Array(4), { size: 4 })).toThrow(/only alloc takes it/)
   })
 
   test("a struct whose layout depends on its space lists d.space in its params", () => {
@@ -347,9 +351,9 @@ describe("positions, and the struct's size", () => {
       }
     })
     const bytes = new Uint8Array([3, 5, 6, 0xff]) // a point, then a byte it does not know
-    expect(() => new Exact(bytes)).toThrow(RangeError)
-    expect(new Prefix(bytes).point.y).toBe(6)
-    expect(structByteLength(new Prefix(bytes))).toBe(4) // the region is the outer struct's
+    expect(() => view(Exact, bytes)).toThrow(RangeError)
+    expect(view(Prefix, bytes).point.y).toBe(6)
+    expect(structByteLength(view(Prefix, bytes))).toBe(4) // the region is the outer struct's
   })
 
   test("members must fit in the struct's size", () => {
@@ -360,8 +364,8 @@ describe("positions, and the struct's size", () => {
       const size = d.static(d.u8)
       return { params: { size }, byteLength: size, fields: { size, kind: d.u8(), body: d.bytes() } }
     })
-    expect(() => new Chunk(new Uint8Array([1, 0, 0]))).toThrow(RangeError)
-    expect(() => Chunk.alloc({ size: 1 })).toThrow(RangeError)
+    expect(() => view(Chunk, new Uint8Array([1, 0, 0]))).toThrow(RangeError)
+    expect(() => alloc(Chunk, { size: 1 })).toThrow(RangeError)
   })
 
   test("an offset reads only read-only fields, and must not be negative", () => {
@@ -385,7 +389,7 @@ describe("positions, and the struct's size", () => {
         },
       }
     })
-    expect(() => new S(new Uint8Array(8))).toThrow(RangeError)
+    expect(() => view(S, new Uint8Array(8))).toThrow(RangeError)
   })
 
   test("layout information gives the offsets as written", () => {
@@ -417,7 +421,7 @@ describe("positions, and the struct's size", () => {
         },
       }
     })
-    const c = new Chunk(new Uint8Array([2, 0x61, 0x62, 0x63, 7, 8, 4, 0]))
+    const c = view(Chunk, new Uint8Array([2, 0x61, 0x62, 0x63, 7, 8, 4, 0]))
     expect([...c.body]).toEqual([7, 8])
     expect(c.padding.length).toBe(1)
     expect(check(c, "body_at")).toEqual({ actual: 4, expected: 4, ok: true })
@@ -453,11 +457,11 @@ describe("positions, and the struct's size", () => {
       )
       return { params: { size: d.space }, fields: { kind, sum, body } }
     })
-    const f = new Frame(new Uint8Array([1, 2, 3, 4, 10]))
+    const f = view(Frame, new Uint8Array([1, 2, 3, 4, 10]))
     expect([f.kind, ...f.body, f.sum]).toEqual([1, 2, 3, 4, 10])
     expect(check(f)).toEqual([])
     expect(Frame[layout].members[1]).toMatchObject({ end: { kind: "space", of: "" } })
-    const g = update(Frame.alloc({ size: 4 }))
+    const g = update(alloc(Frame, { size: 4 }))
     expect([g.body.length, g.sum]).toEqual([2, 0])
     const Register = le.obj((d) => ({ fields: { id: d.u8(), last: d.abs({ end: 16 }, d.u32) } }))
     expect(Register[layout].members[1]!.byteOffset).toBe(12)
@@ -476,8 +480,8 @@ describe("positions, and the struct's size", () => {
       const end = d.static(d.u8)
       return { params: { end }, fields: { end, x: d.abs({ end }, d.u16) } }
     })
-    expect(new S(new Uint8Array([3, 7, 0])).x).toBe(7)
-    expect(() => S.prefix(new Uint8Array([1, 0, 0]))).toThrow(RangeError)
+    expect(view(S, new Uint8Array([3, 7, 0])).x).toBe(7)
+    expect(() => viewPrefix(S, new Uint8Array([1, 0, 0]))).toThrow(RangeError)
   })
 
   test("a position is read in the member's own struct, after the member is placed", () => {
@@ -516,7 +520,7 @@ describe("constraints", () => {
 
   /** A message holding `body`, its constraints not yet written */
   function message(body: number[]) {
-    const m = Message.alloc({ length: body.length })
+    const m = alloc(Message, { length: body.length })
     m.body.set(body)
     return m
   }
@@ -561,7 +565,7 @@ describe("constraints", () => {
         },
       }
     })
-    const f = Frame.alloc()
+    const f = alloc(Frame)
     f.header.kind = 3
     f.body.set([1, 2])
     update(f)
@@ -584,7 +588,7 @@ describe("constraints", () => {
         },
       }
     })
-    const s = S.alloc()
+    const s = alloc(S)
     s.a = 3
     s.b = 2
     expect(update(s, "sum")).toBe(5)
@@ -616,7 +620,7 @@ describe("constraints", () => {
         },
       }
     })
-    const s = update(S.alloc({ n: 3 }))
+    const s = update(alloc(S, { n: 3 }))
     expect([s.by_positions, s.by_offsets, s.by_a_field, s.by_calcs]).toEqual([4, 3, 2, 3])
   })
 
@@ -642,11 +646,11 @@ describe("constraints", () => {
     const S = le.obj((d) => ({
       fields: { a: d.u8(), sum: d.checksum(d.u8, sum8, d.span(0, 3)) },
     }))
-    expect(() => check(new S(new Uint8Array(2)))).toThrow(RangeError)
+    expect(() => check(view(S, new Uint8Array(2)))).toThrow(RangeError)
     const T = le.obj((d) => ({
       fields: { a: d.u8(), sum: d.checksum(d.u8, sum8, d.span(2, 1)) },
     }))
-    expect(() => check(new T(new Uint8Array(2)))).toThrow(RangeError)
+    expect(() => check(view(T, new Uint8Array(2)))).toThrow(RangeError)
   })
 
   test("expect makes a field whose value follows from others", () => {
@@ -664,7 +668,7 @@ describe("constraints", () => {
         },
       }
     })
-    const s = update(S.alloc({ size: 3 }))
+    const s = update(alloc(S, { size: 3 }))
     expect(s.total).toBe(5)
     expect(check(s, "total").ok).toBe(true)
   })
@@ -678,8 +682,8 @@ describe("constraints", () => {
       const a = d.u8()
       return { fields: { a, sum: d.expect(d.u8, d.calc([d.span(d.offset(a), d.end(a))], sum8)) } }
     })
-    const a = A.alloc()
-    const b = B.alloc()
+    const a = alloc(A)
+    const b = alloc(B)
     a.a = b.a = 9
     expect(update(a).sum).toBe(update(b).sum)
   })
@@ -699,7 +703,7 @@ describe("constraints", () => {
         ),
       },
     }))
-    check(new S(new Uint8Array([5, 9])), "sum")
+    check(view(S, new Uint8Array([5, 9])), "sum")
     expect(seen).toEqual([5, 9])
   })
 })
@@ -730,13 +734,13 @@ describe("array items", () => {
 
   /** A log of records holding `values`, its constraints not yet written */
   function log(values: number[]) {
-    const l = Log.alloc({ count: values.length })
+    const l = alloc(Log, { count: values.length })
     values.forEach((value, i) => (l.records.item(i).value = value))
     return l
   }
 
   test("alloc writes the constants of every item", () => {
-    const l = Log.alloc({ count: 3 })
+    const l = alloc(Log, { count: 3 })
     expect([...l.records].map((r) => r.tag)).toEqual([0xaa, 0xaa, 0xaa])
     expect(check(l)).toEqual(["records.0.sum", "records.1.sum", "records.2.sum", "total"])
   })
@@ -749,7 +753,7 @@ describe("array items", () => {
       [0xaa, 2],
     ])
     // @ts-expect-error alloc takes no values
-    expect(() => Log.alloc({ count: 1, records: [{ value: 1 }] })).toThrow(TypeError)
+    expect(() => alloc(Log, { count: 1, records: [{ value: 1 }] })).toThrow(TypeError)
   })
 
   test("update writes every item's constraints before a checksum over the array", () => {
@@ -773,7 +777,7 @@ describe("array items", () => {
       })
       return { params: { size }, fields: { size, tiles: d.array(tile, { length: 2 }) } }
     })
-    const sheet = Sheet.alloc({ size: 2 })
+    const sheet = alloc(Sheet, { size: 2 })
     sheet.tiles.item(0).pixels.set([1, 2])
     expect([...sheet.tiles].map((t) => [t.id, ...t.pixels])).toEqual([
       [7, 1, 2],
@@ -793,7 +797,7 @@ describe("array items", () => {
       }))
       return { params: { version }, fields: { version, entries: d.array(entry, { length: 2 }) } }
     })
-    const s = S.alloc({ version: 3 })
+    const s = alloc(S, { version: 3 })
     expect(check(s)).toEqual(["entries.0.version", "entries.1.version"])
     update(s)
     expect([...s.entries].map((e) => e.version)).toEqual([3, 3])
@@ -807,15 +811,15 @@ describe("array items", () => {
         fields: { n, samples: d.array(d.f32, { length: n }), tail: d.array(le.u8) },
       }
     })
-    const s = S.alloc({ n: 2, size: 2 + 8 + 3 })
+    const s = alloc(S, { n: 2, size: 2 + 8 + 3 })
     s.samples.set([0.5, 1.5])
     s.tail.set([1, 2, 3])
     expect([...s.samples]).toEqual([0.5, 1.5])
     expect([...s.tail]).toEqual([1, 2, 3])
     expect(structByteLength(s)).toBe(2 + 8 + 3)
-    expect(() => S.alloc({ n: 2, size: 9 })).toThrow(RangeError)
+    expect(() => alloc(S, { n: 2, size: 9 })).toThrow(RangeError)
     const Fixed = le.struct({ xy: le.array(le.u8, { length: 2 }) })
-    expect(Fixed.alloc().xy.length).toBe(2)
+    expect(alloc(Fixed).xy.length).toBe(2)
   })
 
   test("layout information gives the items' type, for a scope's scalar type too", () => {
@@ -829,7 +833,7 @@ describe("array items", () => {
     }
   })
 
-  test("a field in an array's item is not a param, and a class with field params is no item", () => {
+  test("a field in an array's item is not a param, and a layout with field params is no item", () => {
     expect(() =>
       le.obj((d) => {
         const kind = d.static(d.u8)
@@ -846,14 +850,14 @@ describe("array items", () => {
     )
     // without params, its static field is read-only, and alloc leaves it 0
     const Plain = le.obj((d) => ({ fields: { kind: d.static(d.u8), value: d.u16() } }))
-    const s = le.struct({ items: le.array(Plain, { length: 2 }) }).alloc()
+    const s = alloc(le.struct({ items: le.array(Plain, { length: 2 }) }))
     expect([...s.items].map((x) => x.kind)).toEqual([0, 0])
   })
 
   test("items in items, and structs in items, with their indices in the names", () => {
     const Page = le.struct({ head: Record, lines: le.array(Record, { length: 2 }) })
     const Book = le.struct({ pages: le.array(Page, { length: 2 }) })
-    const book = Book.alloc()
+    const book = alloc(Book)
     expect(book.pages.item(1).head.tag).toBe(0xaa)
     expect(book.pages.item(1).lines.item(1).tag).toBe(0xaa)
     const failing = check(book)

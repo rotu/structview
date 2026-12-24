@@ -20,14 +20,16 @@ export {
 } from "./arrays.ts"
 export * from "./fields.ts"
 export { binary, type Binary, type BinaryFactory, type BinaryOptions } from "./binary.ts"
-export { check, layoutOf, update } from "./struct.ts"
+export { alloc, check, layoutOf, update, view, viewPrefix } from "./struct.ts"
 export {
   layout,
   type AccessOf,
   type AnyMember,
-  type AnyStructClass,
+  type AllocParams,
+  type AnyStruct,
   type ArrayInfo,
   type ArrayItem,
+  type ArrayLayout,
   type ArrayMember,
   type ArrayOfItem,
   type ArrayOptions,
@@ -81,12 +83,14 @@ export {
   type StructInfo,
   type StructInstance,
   type StructOf,
+  type StructLayout,
   type StructSource,
-  type StructType,
   type TypeInfo,
   type TypeInfoBase,
   type Value,
   type ValueOf,
+  type View,
+  type ViewParams,
   type WritableField,
 } from "./layout.ts"
 
