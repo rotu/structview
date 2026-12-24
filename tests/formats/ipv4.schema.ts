@@ -37,9 +37,9 @@ export const ipv4 = {
 /** The hooks that `ipv4` names */
 export const ipv4Hooks = {
   /** The low nibble of the first byte is the header's length in 32-bit words */
-  ipv4_header_size(vars: { readonly version_ihl: number; header_size: number }): void {
-    vars.header_size = (vars.version_ihl & 0xf) * 4
-  },
+  ipv4_header_size: (vars: { readonly version_ihl: number }): { header_size: number } => ({
+    header_size: (vars.version_ihl & 0xf) * 4,
+  }),
   /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
   ipv4_checksum(
     view: { readonly options: Uint8Array; readonly header_checksum: number },

@@ -22,7 +22,7 @@ export type Value =
 export type VarDeclaration =
   /**
    * The name of a field, or its path if it is in a struct written in place, `"info.width"`: what
-   * that field holds. Any other name is for the struct's `onLayout` hook to set.
+   * that field holds. Any other name is for the struct's `onLayout` hook to give.
    */
   | string
   /** A name for the size of the space the struct is given */
@@ -44,7 +44,7 @@ export interface StructExpression {
    * none of its own: it reads those of the struct it is in.
    */
   readonly vars?: readonly VarDeclaration[]
-  /** The environment's hook that sets the vars that are not fields */
+  /** The environment's hook that gives the vars that are not fields */
   readonly onLayout?: string
   /** The environment's hook that says what fields should hold once the rest are filled in */
   readonly onFinish?: string
@@ -149,10 +149,10 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
     ? {}
     : {
-        /** Sets the vars that are not fields, from those that are */
+        /** Gives the vars that are not fields, by name, from those that are */
         readonly [Name in HookName<T[keyof T], "onLayout">]: (
           vars: VarsFor<L, E, WithHook<T, "onLayout", Name>>,
-        ) => void
+        ) => GivenVars<WithHook<T, "onLayout", Name>>
       } & {
         /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
         readonly [Name in HookName<T[keyof T], "onFinish">]: (
@@ -170,7 +170,7 @@ export type EnvironmentFor<L, T> = { readonly types: T } & ([
   : {
       /**
        * The functions that structs name as their `onLayout` and `onFinish`. An `onLayout` hook runs
-       * each time a struct is read or made, so it must set the same values for the same fields.
+       * each time a struct is read or made, so it must give the same values for the same fields.
        */
       readonly hooks: HooksFor<L, { readonly types: T }>
     })
@@ -360,14 +360,17 @@ type FieldVars<L, E, F, V> = {
       : never
 }
 
-/** What the hook of the struct `D` is given: it sets the numbers that are not read-only */
+/** What the `onLayout` hook of the struct `D` is given: the fields among its vars, and its space */
 type VarsFor<L, E, D> = D extends { readonly fields: infer F }
   ? Flat<
-      FieldVars<L, E, F, VarsIn<D>> & { [K in UnsetVars<D>]: number } & {
+      FieldVars<L, E, F, VarsIn<D>> & {
         readonly [K in SpaceName<VarsIn<D>>]: number
       }
     >
   : never
+
+/** What the `onLayout` hook of the struct `D` gives: every var that no field does */
+type GivenVars<D> = D extends unknown ? { readonly [K in UnsetVars<D>]: number } : never
 
 /** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
 type FinishedFor<L, E, D> = D extends { readonly fields: infer F }

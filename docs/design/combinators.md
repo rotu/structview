@@ -77,14 +77,14 @@ The spelling is a sketch. What it settles:
 - **A field is a type that also says where it is,** with `"at"`, and `readonly` and `optional` if it needs them. Its size is its type's, or its place's, which it says with a `size`, or with `to`, where the place ends. Formats often store where something ends.
 - **A library is complete.** A type that it uses and does not declare is an error when it is bound.
 - **Fields are what the bytes hold, and a struct exposes them.** Something worked out from them, such as where a header ends, is not a field.
-- **A size or a position is a number, the name of a var, or where another field starts or ends.** A struct lists its **vars**, the numbers that its layout reads, all known before anything in it is placed. One with the name of a field is what that field holds; the rest are for the struct's `onLayout` [hook](#hooks) to set, as `tile_area` sets `area`. A name with no `{ ... }` around it is always a var.
+- **A size or a position is a number, the name of a var, or where another field starts or ends.** A struct lists its **vars**, the numbers that its layout reads, all known before anything in it is placed. One with the name of a field is what that field holds; the rest are for the struct's `onLayout` [hook](#hooks) to give, as `tile_area` gives `area`. A name with no `{ ... }` around it is always a var.
 - **A var that is a field** is named by its path if it is in a struct written in place, `"info.width"`. It says that it is `"readonly": true`, since the layout depends on it, and it always has the same place, since it is read first. A path never leaves the named struct, so a struct means the same wherever it is used, and two structs can use the same names.
 - **Fields are keyed by name,** as types are.
 - **Every field says where it starts,** counted from the start of the struct it is in. For one that always starts at the same place that is a number, which repeats what the sizes before it add up to, on purpose: a field added in the middle of a struct moves nothing after it, so a change to a format is seen in each field it moves. One that the bytes place says what it follows: `sum` starts at `{ "end": "tile" }`. A field that does not say is an error when the library is bound, and the message gives what puts it right after the one before.
 - **The order of the keys places nothing,** since JSON does not promise to keep it. A field is listed after those whose start or end it names, and it is an error if it is not. Fields that are placed by their order need another kind of type, whose fields are a list, which is [not decided](#not-decided-yet).
 - **Fields do not overlap,** which is what happens to one that should have moved and did not: an error when the library is bound. One that is where another is on purpose says so by its name, `{ "offset": "word" }`. A gap is not an error, since padding is one.
 - **A struct written in place has its own `size`,** as a named one does, and it can be more than its fields need. On a field whose type is a name, or an array, `size` is that of its place, which the type must fill.
-- **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each one it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and expectations.
+- **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each one it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and fixed values.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
 - **Types can be written in place.** `{ "at": 3, "type": "u8", "value": 0 }` is a constant used once, and needs no name. Nor does a struct used once, or an array. A type that needs something from the environment has a name, since that is how the environment finds it.
 - **There is no arithmetic in the data.** It is all in [hooks](#hooks), which a struct names. The data says which vars there are and what reads each. It does not say how one follows from another, or what a checksum covers, which a tool would need the hooks for. An expression language could be added later as another way to say it; it is not wanted now.
@@ -97,11 +97,12 @@ What data cannot say about a struct is in functions of the environment's, **hook
 
 |  | When it runs | What it does |
 | --- | --- | --- |
-| `onLayout` | when a struct is read or made, before anything in it is placed | sets the vars that are not fields |
+| `onLayout` | when a struct is read or made, before anything in it is placed | gives the vars that are not fields |
 | `onFinish` | when asked, by `check` or `update` | gives what fields should hold, now that the rest are filled in |
 
-- **An `onLayout` hook is given an object with a property for each var.** Those that are fields have what the fields hold, in the shape of the structs they are in (`vars.info.width`), and the others are `undefined` until it sets them. `alloc` runs the same hook as reading does, so there is one way from the fields to a layout.
-- **It sets what it is there to set, and nothing else.** Leaving one out is a `TypeError` when a struct is read or made, which TypeScript cannot see, and so is changing a field. It must set the same values each time it is given the same fields. A struct whose vars are all fields names no `onLayout`, and naming one is an error when the library is bound.
+- **An `onLayout` hook is given the vars that are fields, and the space if that is one,** in the shape of the structs they are in (`vars.info.width`). It gives an object with the others, by name: `{ area: 6 }`. `alloc` runs the same hook as reading does, so there is one way from the fields to a layout.
+- **It gives every var that is not a field, and nothing else.** Leaving one out is an error in TypeScript, and a `TypeError` when a struct is read or made. Giving a field, or a name that is not a var, is a `TypeError` then too, though TypeScript does not see it. It cannot change what it was given. It must give the same values each time for the same fields. A struct whose vars are all fields names no `onLayout`, and naming one is an error when the library is bound.
+- **Neither hook changes anything:** each gives values, and `bind`'s code decides what to do with them.
 - **An `onFinish` hook is given a view of the struct, and its bytes,** and gives an object with the values that fields should hold, by name: `{ sum: 153 }`. It can give those in structs written in place, but not in a struct with a name, which has hooks of its own. Fields it leaves out are not its concern.
 - **`undefined` says that a field is wrong, and that there is no telling what it should be:** `version` in a packet of an unknown version. `check` reports it, and `update` leaves it.
 
@@ -130,9 +131,7 @@ const environment = {
     bytes: { read: (dv, at, size) => new Uint8Array(dv.buffer, at, size) },
   },
   hooks: {
-    tile_area(vars) {
-      vars.area = vars.width * vars.height
-    },
+    tile_area: ({ width, height }) => ({ area: width * height }),
     packet_values: ({ version }, bytes) => ({
       sum: bytes.subarray(0, -2).reduce((sum, x) => (sum + x) & 0xffff, 0),
       version: 1 <= version && version <= 3 ? version : undefined,
@@ -175,9 +174,9 @@ export const ipv4 = {
 } as const
 
 export const ipv4Hooks = {
-  ipv4_header_size(vars: { readonly version_ihl: number; header_size: number }): void {
-    vars.header_size = (vars.version_ihl & 0xf) * 4
-  },
+  ipv4_header_size: (vars: { readonly version_ihl: number }): { header_size: number } => ({
+    header_size: (vars.version_ihl & 0xf) * 4,
+  }),
   // ipv4_checksum
 }
 ```
@@ -187,7 +186,7 @@ const { Ipv4 } = bind(ipv4, { ...standard, hooks: ipv4Hooks })
 ```
 
 - **The file needs no imports.** It holds what belongs to the format, and not how a `u16be` is read, which is the program's choice when it binds the library. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are complete examples.
-- **`bind` checks the two against each other,** in TypeScript too: a hook that is missing, or that reads or sets a var there is not, is an error there.
+- **`bind` checks the two against each other,** in TypeScript too: a hook that is missing, or that reads or gives a var there is not, or leaves one out, is an error there.
 - **A basic type of the format's own goes there too,** such as the space-padded JSON in [`glb.schema.ts`](../../tests/formats/glb.schema.ts), as an export for the environment's `types`: `{ types: { ...standard.types, ...glbTypes }, hooks: glbHooks }`.
 
 ### Interpretations
@@ -249,7 +248,7 @@ update(p) // writes the checksum
 check(p) // [], or the paths of the fields that do not hold what they should: ["version", "sum"]
 ```
 
-- **`alloc` takes the fields that the layout reads, and TypeScript infers them** from the library: those among a struct's `vars`, in the shape of the structs they are in, and those of its members that need some, by the member's name. For an array it is a list, with what each item needs in order: `{ info: { count: 2 }, names: [{ n: 2 }, { n: 3 }] }`. What the `onLayout` hook sets is not given. A function that turns other arguments into these, such as the sizes of a packet's parts, is an ordinary one that a program or a schema file can add, as in `Ipv4.alloc(ipv4Vars({ options: 4, payload: 8 }))`.
+- **`alloc` takes the fields that the layout reads, and TypeScript infers them** from the library: those among a struct's `vars`, in the shape of the structs they are in, and those of its members that need some, by the member's name. For an array it is a list, with what each item needs in order: `{ info: { count: 2 }, names: [{ n: 2 }, { n: 3 }] }`. What the `onLayout` hook works out is not among them. A function that turns other arguments into these, such as the sizes of a packet's parts, is an ordinary one that a program or a schema file can add, as in `Ipv4.alloc(ipv4Vars({ options: 4, payload: 8 }))`.
 - **It works sizes out with the walk that reads them,** with those fields in place of the bytes that are not there yet. So making and reading a struct cannot disagree about where things are.
 - **A struct whose layout depends on its space names it,** as a var: `{ "space": "size" }` calls it `size`. That is one with a member that takes the rest, or an optional one, and no `size` of its own. `alloc` takes it, but not for a struct that is a member, whose place gives it. One left out is an error when the library is bound, and the message says what to add. This holds for a library that is only read, too.
 - **A value that does not fit is an error:** 300 in a `u8` is a `RangeError`, and so is a fixed value, when the library is bound. This is found by writing the value and reading it back, so a basic type's `read` must give back what its `write` was given.
@@ -267,7 +266,7 @@ What a struct reads as follows from the library's own type and the environment's
 - **Elsewhere the types are lost, not the library.** TypeScript widens the strings of an ordinary `.json` import, so a `"u16le"` is only a `string`, and knows nothing of JSON parsed at run time. Such a library can be bound and read, but its members have no types.
 - **A name that is not declared is a type error,** as well as an error when the library is bound.
 
-These were checked in throwaway prototypes: a round trip of IPv4 and BMP structs through JSON, inference through references between structs, hooks checked by the vars they read and set, a recursive struct written by hand, one library bound to two environments, WGSL as a third, and fixed values in place and by name.
+These were checked in throwaway prototypes: a round trip of IPv4 and BMP structs through JSON, inference through references between structs, hooks checked by the vars they read and give, a recursive struct written by hand, one library bound to two environments, WGSL as a third, and fixed values in place and by name.
 
 ## Sizes: inside-out and outside-in
 
@@ -294,7 +293,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Declaring types | A format is a **library**, written as plain data, with its functions beside it (see [Schema files](#schema-files)). There is no other way to declare one for now (see [Kept out](#kept-out-of-the-core-for-now)). |
 | Values as objects | **`decode(view)` and `encode(view, values)` are ordinary functions,** which copy values between a struct and a JavaScript object, recursively. They use a struct's properties and know nothing of layouts, so they work on any struct, one from `defineStruct` too, and are no part of the core. `encode` changes no layout: arrays and bytes keep their length, a read-only field must have the value it has, and it skips the fields that `update` writes. To keep a struct whose buffer will be reused, copying its bytes and viewing the copy does as well. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. It is made when a library is bound, and is not part of the API, so it can change. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. Generated classes are no faster in the first case and still slower than the lookup in the second (88 ns). These were measured on the code before libraries. It is what the `structView` interpretation does, and the core knows nothing of it. |
-| Vars | **A struct lists what its layout reads, by name,** so TypeScript infers the names and types, and what `alloc` takes follows from them. A var is a **field**, which is read from the bytes, and which `alloc` takes and writes; the struct's **space**, which comes from the bytes' size, and which `alloc` takes; or set by the struct's `onLayout` **hook** from the others. What a struct needs is never implicit: a size that reads a name not in the list is an error. A field that the layout does not read may be listed, so that `alloc` writes it. **`alloc` takes no other fields' values:** it makes the struct, writes those and the fixed values, and the caller fills in the rest on the view. So nothing needs to run a hook backwards. What members need comes under the member's name. |
+| Vars | **A struct lists what its layout reads, by name,** so TypeScript infers the names and types, and what `alloc` takes follows from them. A var is a **field**, which is read from the bytes, and which `alloc` takes and writes; the struct's **space**, which comes from the bytes' size, and which `alloc` takes; or given by the struct's `onLayout` **hook** from the others. What a struct needs is never implicit: a size that reads a name not in the list is an error. A field that the layout does not read may be listed, so that `alloc` writes it. **`alloc` takes no other fields' values:** it makes the struct, writes those and the fixed values, and the caller fills in the rest on the view. So nothing needs to run a hook backwards. What members need comes under the member's name. |
 | Context vars | Proposed, and not in the draft: a fourth kind of var, a value from where the struct is used, which reading and `alloc` both need. The field that uses the type gives it, as a number or one of the outer struct's vars. `alloc` does not take it. How it is spelled is not decided. |
 | Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which are the environment's to give, so that the core knows no language's rules; how is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to a library (see [Kaitai import](#kaitai-import)). |
 | Positions and sizes of structs | **Positions are values.** Every member's offset is a value, computed like a size. `"at"` gives it, from the struct's start: a number, a var, or a position. Every member has one. `{ "offset": "body" }` and `{ "end": "body" }` are where a member of the struct starts and ends, readable in the sizes and offsets of members listed after it. An `onLayout` hook cannot read them: it runs before anything is placed. An offset must not be negative. `"to"` is where a member's place ends, in place of its size, and must not be before its start. Members may overlap only where one says so by the other's name: a C `union` is a struct whose first member is at 0, and the others at `{ "offset": "first" }`. A struct covers every member. A struct's `"size"` sets its size instead, from a number or a var: its members must fit, bytes past them are not read, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. |
@@ -306,7 +305,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Alignment | Every type has an alignment (1 for most packed types). Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions, such as text or a struct of another layout. In a library that is a field with a `size`, and the type that reads it: `{ "type": "cstring", "size": 16 }` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. In C and WGSL a fence's size is constant; in a packed layout it may come from a field. Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. |
 | Regions | **One sizing primitive.** A region is a size (fixed, a var, or the rest of the space) and a way to read its bytes: as a basic type without a size of its own, as a struct (Kaitai's substream), or as an array's items. |
-| Variable sizes | **What a layout reads is known before it places anything.** A size is a number, a var, or a position. A var is a field with a fixed place, or set from such fields by the struct's `onLayout` **hook**, a function of the environment's. So `alloc`'s type says exactly which values it needs, and there is no separate length-field declaration. A length that comes after a part of variable size is in a struct of its own, with the part it gives the size of. The core has no operators and no expression language. |
+| Variable sizes | **What a layout reads is known before it places anything.** A size is a number, a var, or a position. A var is a field with a fixed place, or worked out from such fields by the struct's `onLayout` **hook**, a function of the environment's. So `alloc`'s type says exactly which values it needs, and there is no separate length-field declaration. A length that comes after a part of variable size is in a struct of its own, with the part it gives the size of. The core has no operators and no expression language. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Fields that set the layout | **Read-only** on the view, and in their types; they return the value resolved when it was made. A field among the vars must say `"readonly": true`, or it is an error when the library is bound, so that a field says for itself whether it can be written. Any other field of a basic type may say so too. A field that only an `onFinish` hook reads stays writable. |
 | Writing | **Alloc, edit, update**: give the values that set the layout and get a view, with its fixed values written; set the rest in place; then `update(view)` writes the values worked out from others, and the fixed ones again. |
@@ -445,7 +444,7 @@ Values are not type parameters: a var is a value resolved per view, and one layo
 | the size of a type given by its parent | the struct's `size`, or the region holding it |
 | `contents` | a fixed `value` |
 | `valid` | a fixed `value`, or an `onFinish` hook |
-| value instances | vars that an `onLayout` hook sets, if the layout reads them; else a getter on a class |
+| value instances | vars that an `onLayout` hook gives, if the layout reads them; else a getter on a class |
 | `switch-on`, `if` | tagged unions |
 | `_parent`, `_root` | the vars around a struct written in place, or context vars (below) |
 | `strz`, `str` with `encoding` | basic types without a size, one for each encoding |

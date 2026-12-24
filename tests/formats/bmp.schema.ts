@@ -70,9 +70,8 @@ export const bmpHooks = {
   /** The size of a row, which is padded to a multiple of 4 bytes */
   bmp_row_stride(vars: {
     readonly info: { readonly width: number; readonly bits_per_pixel: number }
-    row_stride: number
-  }): void {
+  }): { row_stride: number } {
     const { width, bits_per_pixel } = vars.info
-    vars.row_stride = Math.floor((width * bits_per_pixel + 31) / 32) * 4
+    return { row_stride: Math.floor((width * bits_per_pixel + 31) / 32) * 4 }
   },
 }

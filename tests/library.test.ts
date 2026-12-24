@@ -78,9 +78,9 @@ const environment = {
     ...standard.types,
   },
   hooks: {
-    count_tags(vars: { readonly info: { readonly width: number }; tag_count: number }): void {
-      vars.tag_count = vars.info.width * 2
-    },
+    count_tags: (vars: { readonly info: { readonly width: number } }): { tag_count: number } => ({
+      tag_count: vars.info.width * 2,
+    }),
     /** How many bytes come before the sum, and a version from 1 to 3 */
     packet_values: (
       { version, extra }: { readonly version: number; readonly extra: number | undefined },
@@ -654,19 +654,17 @@ describe("a hook", () => {
   } as const
   const { types } = standard
 
-  test("sets the vars that are not fields, from those that are", () => {
+  test("gives the vars that are not fields, from those that are", () => {
     const { S, Two } = bind(library, {
       types,
       hooks: {
         halve(vars) {
           expectTypeOf(vars).toEqualTypeOf<{
             readonly head: { readonly n: number }
-            half: number
             readonly size: number
           }>()
-          expect(vars.half).toBeUndefined()
-          expect(vars.size).toBe(5)
-          vars.half = Math.ceil(vars.head.n / 2)
+          expect({ ...vars, head: { ...vars.head } }).toEqual({ head: { n: 5 }, size: 5 })
+          return { half: Math.ceil(vars.head.n / 2) }
         },
       },
     })
@@ -680,7 +678,7 @@ describe("a hook", () => {
     expect([two.a.high.length, two.b]).toEqual([2, 0])
     // @ts-expect-error so it is not given
     expect(() => Two.alloc({ a: { head: { n: 5 }, size: 5 } })).toThrow(/its place gives it/)
-    // @ts-expect-error nor is what the hook sets
+    // @ts-expect-error nor is what the hook gives
     expect(() => S.alloc({ head: { n: 5 }, size: 5, half: 3 })).toThrow(/S does not take half/)
     // @ts-expect-error nor may what it needs be left out
     expect(() => S.alloc({ size: 5, head: {} })).toThrow(/S needs head.n/)
@@ -688,30 +686,36 @@ describe("a hook", () => {
     expect(() => S.alloc({ head: { n: 5 } })).toThrow(/S needs size/)
   })
 
-  test("must set what it is there to set, and nothing else", () => {
-    const read = (hook: (vars: any) => void) =>
-      bind(library, { types, hooks: { halve: (vars) => hook(vars) } }).S.read(
+  test("must give what it is there to give, and nothing else", () => {
+    const read = (given: unknown) =>
+      bind(library, { types, hooks: { halve: () => given as { half: number } } }).S.read(
         new Uint8Array([5, 1, 2, 3, 4]),
       )
-    expect(() => read(() => undefined)).toThrow(
-      /hook halve must set half of S to a number, but it is undefined/,
-    )
-    expect(() => read((vars) => (vars.half = -1))).toThrow(/half|non-negative/)
-    expect(() => read((vars) => (vars.half = 1.5))).toThrow(/1.5, which is not a non-negative/)
-    const greedy = (vars: any) => {
-      vars.half = 1
-      vars.head.n = 4
+    expect(() => read(undefined)).toThrow(/hook halve must give an object for S, not undefined/)
+    expect(() => read({})).toThrow(/hook halve must give a number for half of S, not undefined/)
+    expect(() => read({ half: "2" })).toThrow(/must give a number for half of S, not 2/)
+    expect(() => read({ half: -1 })).toThrow(/-1, which is not a non-negative integer/)
+    expect(() => read({ half: 1.5 })).toThrow(/1.5, which is not a non-negative/)
+    expect(() => read({ half: 1, head: { n: 4 } })).toThrow(/gives head, which is not a var of S/)
+    expect(() => read({ half: 1, size: 4 })).toThrow(/gives size, which is not a var of S/)
+    // @ts-expect-error leaving one out is a type error too
+    expect(() => bind(library, { types, hooks: { halve: () => ({}) } })).not.toThrow()
+  })
+
+  test("cannot change what it is given", () => {
+    const halve = (vars: { readonly head: { n: number } }) => {
+      vars.head.n = 2
+      return { half: 3 }
     }
-    expect(() => read(greedy)).toThrow(/hook halve changed head.n/)
+    const s = new (bind(library, { types, hooks: { halve } }).S)(new Uint8Array([5, 1, 2, 3, 4]))
+    expect([s.head.n, s.high.length]).toEqual([5, 2])
   })
 
   test("is named by the struct, and given by the environment", () => {
     // @ts-expect-error it is missing
     expect(() => bind(library, { types })).toThrow(/no hook halve, which S names/)
     const wrong = {
-      halve(vars: { readonly nope: number; half: number }) {
-        vars.half = vars.nope
-      },
+      halve: (vars: { readonly nope: number }) => ({ half: vars.nope }),
     }
     // @ts-expect-error it reads a var there is not
     expect(() => bind(library, { types, hooks: wrong })).not.toThrow()

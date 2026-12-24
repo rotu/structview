@@ -105,7 +105,7 @@ export interface StructPlan {
   /** Whether paths start from it: it has a name, or is an item of an array */
   readonly root: boolean
   readonly vars: readonly Var[]
-  /** Sets the vars that no field gives */
+  /** Gives the vars that no field does, from those that are known */
   readonly onLayout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
   readonly onFinish: Hook | undefined
@@ -496,18 +496,18 @@ class Planner {
     })
   }
 
-  /** The hook that sets the vars that are not fields, if there are any */
+  /** The hook that gives the vars that are not fields, if there are any */
   onLayout(type: StructExpression, what: string, vars: readonly Var[]): Hook | undefined {
     const unset = vars.filter((v) => v.from === "hook").map((v) => v.path)
     if (unset.length === 0) {
       if (type.onLayout === undefined) return undefined
       throw new TypeError(
-        `${what} names an onLayout hook, ${type.onLayout}, but has no vars for it to set`,
+        `${what} names an onLayout hook, ${type.onLayout}, but has no vars for it to give`,
       )
     }
     if (type.onLayout !== undefined) return this.hook(type.onLayout, what)
     throw new TypeError(
-      `${what} has the vars ${unset.join(", ")}, which are not fields in it, so it must name a hook to set them: "onLayout": name`,
+      `${what} has the vars ${unset.join(", ")}, which are not fields in it, so it must name a hook to give them: "onLayout": name`,
     )
   }
 
@@ -1000,25 +1000,36 @@ function settle(
   const { onLayout } = plan
   if (onLayout === undefined) return
   const vars = Object.create(null) as Record<string, unknown>
-  for (const { steps, slot } of plan.vars) {
+  for (const { steps, slot, from } of plan.vars) {
+    if (from === "hook") continue
     let struct = vars
     for (const step of steps.slice(0, -1)) {
       struct = (struct[step] ??= Object.create(null)) as Record<string, unknown>
     }
     struct[steps.at(-1)!] = scope[slot]
   }
-  onLayout.run(vars)
-  for (const { path, steps, slot, from } of plan.vars) {
-    const value = valueAt(vars, steps)
-    if (from === "hook") {
-      if (typeof value !== "number") {
-        throw new TypeError(
-          `The hook ${onLayout.name} must set ${path} of ${plan.path} to a number, but it is ${String(value)}`,
-        )
-      }
-      scope[slot] = value
-    } else if (!Object.is(value, scope[slot])) {
-      throw new TypeError(`The hook ${onLayout.name} changed ${path}, which is not its to set`)
+  const given = onLayout.run(vars)
+  if (typeof given !== "object" || given === null) {
+    throw new TypeError(
+      `The hook ${onLayout.name} must give an object for ${plan.path}, not ${String(given)}`,
+    )
+  }
+  const values = given as Record<string, unknown>
+  for (const { path, slot, from } of plan.vars) {
+    if (from !== "hook") continue
+    const value = Object.hasOwn(values, path) ? values[path] : undefined
+    if (typeof value !== "number") {
+      throw new TypeError(
+        `The hook ${onLayout.name} must give a number for ${path} of ${plan.path}, not ${String(value)}`,
+      )
+    }
+    scope[slot] = value
+  }
+  for (const name of Object.keys(values)) {
+    if (!plan.vars.some((v) => v.path === name && v.from === "hook")) {
+      throw new TypeError(
+        `The hook ${onLayout.name} gives ${name}, which is not a var of ${plan.path} for it to give`,
+      )
     }
   }
 }
