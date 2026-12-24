@@ -8,13 +8,10 @@
 
 import { encodeExactly } from "./library-values.ts"
 import type {
-  Argument,
   ArrayExpression,
-  BaseDeclaration,
   BasicDeclaration,
   BasicType,
   Environment,
-  ExpectationType,
   FieldDeclaration,
   Library,
   NamedExpression,
@@ -30,26 +27,10 @@ type Scope = unknown[]
 /** Works a size or an offset out. `space` is the space its struct is given. */
 type Evaluate = (scope: Scope, space: number) => number
 
-/** What a value should be: one that is always the same, one worked out, or one that is accepted */
-export interface Expectation {
-  /** The value it always has, and its bytes, if its size is known */
-  readonly fixed?: { readonly value: unknown; readonly bytes: Uint8Array | undefined }
-  readonly value?: (...args: unknown[]) => unknown
-  /** What `value` takes */
-  readonly takes: readonly ("bytes" | "number")[]
-  readonly accepts?: (value: unknown) => boolean
-}
-
-/**
- * What `value` is given, from the bytes. `root` is the struct that paths start from: a named one,
- * or an item of an array.
- */
-export interface Given {
-  readonly get: (root: Frame) => unknown
-  /** The fields it reads */
-  readonly reads: readonly Entry[]
-  /** Which bytes it reads, from the start of the DataView */
-  readonly span: ((root: Frame) => readonly [from: number, to: number]) | undefined
+/** A value that is always the same, and its bytes, if its size is known */
+export interface FixedValue {
+  readonly value: unknown
+  readonly bytes: Uint8Array | undefined
 }
 
 /** A type that the environment reads and writes */
@@ -61,7 +42,8 @@ export interface BasicPlan {
   readonly minSize: number
   /** Whether it takes all the space it is given */
   readonly takesRest: boolean
-  readonly expects: readonly Expectation[]
+  /** What it always holds, if the library says */
+  readonly fixed: FixedValue | undefined
 }
 
 /** A member of a struct, placed */
@@ -74,8 +56,8 @@ export interface Entry {
   readonly steps: readonly number[]
   readonly plan: Plan
   readonly optional: boolean
-  /** Whether it is read-only because it says so */
-  readonly isStatic: boolean
+  /** Whether it says that it is read-only */
+  readonly isMarked: boolean
   readonly readOnly: boolean
   readonly offset: Evaluate
   readonly size: Evaluate | undefined
@@ -86,8 +68,6 @@ export interface Entry {
   slot: number | undefined
   startSlot: number | undefined
   endSlot: number | undefined
-  /** What the function that works out its value is given */
-  given: readonly Given[]
 }
 
 /** Something a struct's layout can read, known before anything in it is placed */
@@ -100,6 +80,12 @@ export interface Var {
   /** For a field, where it is from the start of the struct, and its size */
   readonly offset: number
   readonly size: number
+}
+
+/** A function of the environment's that a struct names */
+export interface Hook {
+  readonly name: string
+  readonly run: (...args: unknown[]) => unknown
 }
 
 export interface StructPlan {
@@ -120,12 +106,14 @@ export interface StructPlan {
   readonly root: boolean
   readonly vars: readonly Var[]
   /** Sets the vars that no field gives */
-  readonly hook: ((vars: object) => void) | undefined
+  readonly layout: Hook | undefined
+  /** Gives what fields should hold, from a view of the struct and its bytes */
+  readonly finish: Hook | undefined
   /** Whether where things are in it depends on the space it is given */
   readonly needsSpace: boolean
   /** Whether making it takes anything, for itself or for what is in it */
   readonly needsParams: boolean
-  /** Whether something in it is expected to have some value */
+  /** Whether something in it should have some value */
   readonly expects: boolean
 }
 
@@ -205,8 +193,6 @@ interface Names {
   /** The slot of each var */
   readonly vars: Map<string, number>
   slots: number
-  /** What to do once everything in the scope is placed */
-  readonly later: (() => void)[]
   /** Whether it is of an array's item written in place */
   readonly inItem: boolean
 }
@@ -235,14 +221,6 @@ class Planner {
 
   all(): Map<string, Plan> {
     for (const name of Object.keys(this.library.types)) this.named(name)
-    for (const name of Object.keys(this.environment.hooks ?? {})) {
-      const plan = this.plans.get(name)
-      if (plan !== undefined && !(plan.kind === "struct" && plan.hook !== undefined)) {
-        throw new TypeError(
-          `The environment has a hook for ${name}, which has no vars for it to set`,
-        )
-      }
-    }
     return this.plans
   }
 
@@ -258,9 +236,8 @@ class Planner {
       )
     }
     this.open.push(name)
-    const names: Names = { entries: new Map(), vars: new Map(), slots: 0, later: [], inItem: false }
+    const names: Names = { entries: new Map(), vars: new Map(), slots: 0, inItem: false }
     const plan = this.declared(this.library.types[name]!, name, names)
-    for (const step of names.later) step()
     finish(plan)
     this.open.pop()
     this.plans.set(name, plan)
@@ -279,7 +256,6 @@ class Planner {
     if (name === "struct" || name === "array") {
       throw new TypeError(`${name} is not a name the library can declare: it is a kind of type`)
     }
-    if ("base" in type) return this.withBase(type, name, names)
     if (type.type === undefined) return this.basic(type, name)
     return this.expression(type, name, names, "", [], false)
   }
@@ -302,7 +278,7 @@ class Planner {
     if (typeof type?.type !== "string") throw new TypeError(`${what} has no type`)
     const more = isField ? ["at", "to", "readonly", "optional"] : []
     if (isStruct(type)) {
-      checkOptions(what, type, ["type", "fields", "size", "vars", ...more])
+      checkOptions(what, type, ["type", "fields", "size", "vars", "layout", "finish", ...more])
       return this.struct(type, name, names, path, steps)
     }
     if (isArray(type)) {
@@ -310,7 +286,7 @@ class Planner {
       checkOptions(what, type, ["type", "of", "length", "stride", ...place, ...more])
       return this.array(type, name, names, path)
     }
-    checkOptions(what, type, ["type", "value", "size", ...(isField ? ["args"] : []), ...more])
+    checkOptions(what, type, ["type", "value", "size", ...more])
     let plan = this.named(type.type)
     if (type.size !== undefined) plan = withSize(plan, type.size, what, isField)
     return "value" in type ? withValue(plan, type, what) : plan
@@ -339,39 +315,7 @@ class Planner {
       fixedSize: type.size,
       minSize: type.size ?? 0,
       takesRest: type.size === undefined,
-      expects: [],
-    }
-  }
-
-  /** A type with an expectation that the environment gives. It is laid out and read as its base. */
-  withBase(type: BaseDeclaration, name: string, names: Names): Plan {
-    checkOptions(name, type, ["base", "args"])
-    const base = this.type(type.base, names, "")
-    const takes = type.args ?? []
-    const given = this.environment.types[name] as ExpectationType | undefined
-    const isWorkedOut = typeof given?.value === "function"
-    if (!isWorkedOut && typeof given?.accepts !== "function") {
-      throw new TypeError(`${name} has a base, so the environment must say what it expects`)
-    }
-    if (base.kind !== "basic") throwNotBasic(name, base)
-    if (0 < takes.length && !isWorkedOut) {
-      throw new TypeError(`${name} takes args, but nothing works its value out from them`)
-    }
-    for (const kind of takes) {
-      if (kind !== "bytes" && kind !== "number") {
-        throw new TypeError(`${name} takes ${String(kind)}, which is not "bytes" or "number"`)
-      }
-    }
-    if (isWorkedOut && base.expects.some(givesValue)) throwHasValue(name)
-    const expectation: Expectation = {
-      takes,
-      ...(isWorkedOut && { value: (...args) => given.value!(...args) }),
-      ...(typeof given?.accepts === "function" && { accepts: (value) => given.accepts!(value) }),
-    }
-    return {
-      ...base,
-      readOnly: base.readOnly || isWorkedOut,
-      expects: [...base.expects, expectation],
+      fixed: undefined,
     }
   }
 
@@ -382,7 +326,6 @@ class Planner {
       entries: new Map(names.entries),
       vars: names.vars,
       slots: names.slots,
-      later: names.later,
       inItem: true,
     }
     const before = inner.slots
@@ -390,9 +333,6 @@ class Planner {
     names.slots += inner.slots - before
     if (item.kind === "basic" && item.fixedSize === undefined) {
       throw new TypeError(`The items of ${what} must have a size`)
-    }
-    if (item.kind === "basic" && item.expects.some((x) => 0 < x.takes.length)) {
-      throw new TypeError(`The items of ${what} are of a type that takes args, which a field gives`)
     }
     const size = item.fixedSize
     if (size === 0) throw new TypeError(`The items of ${what} take no bytes`)
@@ -432,9 +372,10 @@ class Planner {
     const what = this.where(name, path)
     const prefix = path === "" ? "" : `${path}.`
     if (name !== undefined) declareVars(what, type, names)
-    else if (type.vars !== undefined) {
+    else if (type.vars !== undefined || type.layout !== undefined || type.finish !== undefined) {
+      const has = type.vars === undefined ? "names a hook" : "lists vars"
       throw new TypeError(
-        `${what} lists vars, but it has no name: ${names.inItem ? "give it one" : "they are among those of the struct it is in"}`,
+        `${what} ${has}, but it has no name: ${names.inItem ? "give it one" : "that is for the struct it is in"}`,
       )
     }
     const entries: Entry[] = []
@@ -484,10 +425,11 @@ class Planner {
       size,
       sizeAfter,
       vars,
-      hook: name === undefined ? undefined : this.hook(name, vars),
+      layout: this.layout(type, what, vars),
+      finish: this.hook(type.finish, what),
       needsSpace: readsSpace || vars.some((v) => v.from === "space"),
       needsParams: entries.some(takesParams),
-      expects: entries.some((e) => expectsSomething(e.plan)),
+      expects: type.finish !== undefined || entries.some((e) => expectsSomething(e.plan)),
       fixedSize: type.size === undefined ? extent : fixed,
       minSize: fixed ?? minSize,
       takesRest:
@@ -528,10 +470,10 @@ class Planner {
       }
       if (e.plan.kind !== "basic")
         throw new TypeError(`${what} has a var ${path}, which is not a value`)
-      if (e.plan.expects.some(givesValue)) {
-        throw new TypeError(`${what} has a var ${path}, but the type of that field gives its value`)
+      if (e.plan.fixed !== undefined) {
+        throw new TypeError(`${what} has a var ${path}, but that field always has one value`)
       }
-      if (!e.isStatic) {
+      if (!e.isMarked) {
         throw new TypeError(
           `${what} has a var ${path}, so that field must say that it is read-only: "readonly": true`,
         )
@@ -550,16 +492,28 @@ class Planner {
     })
   }
 
-  hook(name: string, vars: readonly Var[]): StructPlan["hook"] {
+  /** The hook that sets the vars that are not fields, if there are any */
+  layout(type: StructExpression, what: string, vars: readonly Var[]): Hook | undefined {
     const unset = vars.filter((v) => v.from === "hook").map((v) => v.path)
-    if (unset.length === 0) return undefined
-    const { hooks } = this.environment
-    if (typeof hooks?.[name] !== "function") {
+    if (unset.length === 0) {
+      if (type.layout === undefined) return undefined
       throw new TypeError(
-        `The environment has no hook for ${name}, to set ${unset.join(", ")}: no field has that name`,
+        `${what} names a layout hook, ${type.layout}, but has no vars for it to set`,
       )
     }
-    return (given) => hooks[name]!(given)
+    if (type.layout !== undefined) return this.hook(type.layout, what)
+    throw new TypeError(
+      `${what} has the vars ${unset.join(", ")}, which are not fields in it, so it must name a hook to set them: "layout": name`,
+    )
+  }
+
+  hook(name: string | undefined, what: string): Hook | undefined {
+    if (name === undefined) return undefined
+    const { hooks } = this.environment
+    if (typeof hooks?.[name] !== "function") {
+      throw new TypeError(`The environment has no hook ${name}, which ${what} names`)
+    }
+    return { name, run: (...args) => hooks[name]!(...args) }
   }
 
   entry(
@@ -605,20 +559,14 @@ class Planner {
     if (after && after.size === undefined && after.plan.takesRest) {
       throw new TypeError(`${what} follows ${after.path}, which takes the rest of the space`)
     }
-    const takes = plan.kind === "basic" ? plan.expects.flatMap((x) => x.takes) : []
-    const args = ("args" in field && field.args) || []
-    if (args.length !== takes.length) {
-      throw new TypeError(`${what} gives its type ${args.length} args, not ${takes.length}`)
-    }
-    const entry: Entry = {
+    return {
       name,
       index,
       path,
       steps,
       plan,
       optional,
-      // One whose value is worked out is read-only anyway, and is no part of the layout
-      isStatic: isReadOnly && !(plan.kind === "basic" && plan.expects.some(givesValue)),
+      isMarked: isReadOnly,
       readOnly: isReadOnly || plan.kind !== "basic" || plan.readOnly,
       offset,
       size,
@@ -627,17 +575,7 @@ class Planner {
       slot: names.vars.get(path),
       startSlot: undefined,
       endSlot: undefined,
-      given: [],
     }
-    // They can read what is placed after it
-    if (0 < args.length) {
-      names.later.push(() => {
-        entry.given = args.map((arg, i) =>
-          this.given(arg, takes[i]!, names, `Argument ${i + 1} of ${what}`, own, outerSteps),
-        )
-      })
-    }
-    return entry
   }
 
   /** The size of a field's place, if it says, and that again if it is the same whatever the bytes */
@@ -667,87 +605,6 @@ class Planner {
       return [() => length, length]
     }
     return [(scope, space) => lengthOf(offset(scope, space), to(scope, space), what), undefined]
-  }
-
-  /**
-   * What a function that works a field's value out is given
-   *
-   * @param own The members of the struct the field is in
-   * @param steps How to get to that struct from the root
-   */
-  given(
-    arg: Argument,
-    kind: "bytes" | "number",
-    names: Names,
-    what: string,
-    own: ReadonlyMap<string, Entry>,
-    steps: readonly number[],
-  ): Given {
-    const reads: Entry[] = []
-    const number = (value: Value): ((root: Frame) => number) => {
-      if (typeof value === "number") return () => value
-      if (typeof value === "string") {
-        const slot = names.vars.get(value)
-        if (slot !== undefined) return (root) => numberOf(root.scope[slot], what)
-        if (names.inItem) {
-          throw new TypeError(
-            `${what} reads ${value} from an array's item written in place: give the item's type a name`,
-          )
-        }
-        const e = names.entries.get(value)
-        if (e?.plan.kind !== "basic") {
-          throw new TypeError(`${what} reads ${value}, which is not a field or a var`)
-        }
-        reads.push(e)
-        const { type } = e.plan
-        return (root) => {
-          const struct = structAt(root, e.steps.slice(0, -1))
-          const size = sizeIn(struct, e)
-          if (size < 0) throw new RangeError(`${what} reads ${value}, which is not there`)
-          return numberOf(type.read(struct.dataView, startIn(struct, e), size), what)
-        }
-      }
-      checkPosition(value, what)
-      const name = "end" in value ? value.end : value.offset
-      const e = own.get(name)
-      if (e === undefined)
-        throw new TypeError(`${what} reads where ${name} is: it has no such member`)
-      return (root) => {
-        const struct = structAt(root, steps)
-        const start = startIn(struct, e) - struct.byteOffset
-        return "end" in value ? start + Math.max(sizeIn(struct, e), 0) : start
-      }
-    }
-    if (kind === "number") {
-      if (typeof arg === "object" && "span" in arg) {
-        throw new TypeError(`${what} is a span, but its type takes a number`)
-      }
-      return { get: number(arg), reads, span: undefined }
-    }
-    if (typeof arg !== "object" || !("span" in arg)) {
-      throw new TypeError(`${what} is a number, but its type takes bytes: a span`)
-    }
-    const from = number(arg.span[0])
-    const to = number(arg.span[1])
-    const span = (root: Frame) => {
-      const { byteOffset, byteLength } = structAt(root, steps)
-      const [start, end] = [from(root), to(root)]
-      if (!(0 <= start && start <= end && end <= byteLength)) {
-        throw new RangeError(
-          `${what} is from ${start} to ${end}, in a struct of ${byteLength} bytes`,
-        )
-      }
-      return [byteOffset + start, byteOffset + end] as const
-    }
-    return {
-      get(root) {
-        const [start, end] = span(root)
-        const { buffer, byteOffset } = root.dataView
-        return new Uint8Array(buffer, byteOffset + start, end - start)
-      },
-      reads,
-      span,
-    }
   }
 
   /**
@@ -897,12 +754,8 @@ function checkOptions(what: string, type: object, takes: readonly string[]): voi
 
 function throwNotBasic(what: string, plan: StructPlan | ArrayPlan): never {
   throw new TypeError(
-    `${what} expects something of ${plan.kind === "struct" ? "a struct" : "an array"}, which is not supported yet`,
+    `${what} gives a value to ${plan.kind === "struct" ? "a struct" : "an array"}, which is not supported yet`,
   )
-}
-
-function throwHasValue(what: string): never {
-  throw new TypeError(`${what} gives a value, but its type does already`)
 }
 
 /** A type in a place of a given size */
@@ -923,12 +776,13 @@ function withSize(plan: Plan, size: Value, what: string, isField: boolean): Plan
 /** A type that always holds one value */
 function withValue(plan: Plan, type: NamedExpression, what: string): BasicPlan {
   if (plan.kind !== "basic") return throwNotBasic(what, plan)
-  if (plan.expects.some(givesValue)) throwHasValue(what)
+  if (plan.fixed !== undefined) {
+    throw new TypeError(`${what} gives a value, but its type does already`)
+  }
   const value = plan.type.parse === undefined ? type.value : plan.type.parse(type.value)
   const size = plan.fixedSize
   const bytes = size === undefined ? undefined : encodeExactly(plan.type, value, size, what)
-  const expectation: Expectation = { fixed: { value, bytes }, takes: [] }
-  return { ...plan, readOnly: true, expects: [...plan.expects, expectation] }
+  return { ...plan, readOnly: true, fixed: { value, bytes } }
 }
 
 /**
@@ -963,36 +817,19 @@ function checkOverlaps(
   }
 }
 
-const givesValue = (x: Expectation) => x.fixed !== undefined || x.value !== undefined
-
 function needsSpace(plan: Plan): boolean {
   return plan.kind === "basic" ? plan.takesRest : plan.needsSpace
 }
 
 function expectsSomething(plan: Plan): boolean {
-  return plan.kind === "basic" ? 0 < plan.expects.length : plan.expects
-}
-
-/** What a field always holds, if the library says */
-function fixedValue(e: Entry): Expectation["fixed"] {
-  if (e.plan.kind !== "basic") return undefined
-  return e.plan.expects.find((x) => x.fixed !== undefined)?.fixed
+  return plan.kind === "basic" ? plan.fixed !== undefined : plan.expects
 }
 
 /** A type without a size, in a place of a known one: a fixed value's bytes are then known */
 function withFixedSize(plan: BasicPlan, size: number, what: string): BasicPlan {
-  const bytes = (value: unknown) => encodeExactly(plan.type, value, size, what)
-  return {
-    ...plan,
-    fixedSize: size,
-    minSize: size,
-    takesRest: false,
-    expects: plan.expects.map((x) =>
-      x.fixed === undefined
-        ? x
-        : { ...x, fixed: { value: x.fixed.value, bytes: bytes(x.fixed.value) } },
-    ),
-  }
+  const value = plan.fixed?.value
+  const fixed = plan.fixed && { value, bytes: encodeExactly(plan.type, value, size, what) }
+  return { ...plan, fixedSize: size, minSize: size, takesRest: false, fixed }
 }
 
 /**
@@ -1156,7 +993,8 @@ function settle(
       }
     }
   }
-  if (plan.hook === undefined) return
+  const { layout } = plan
+  if (layout === undefined) return
   const vars = Object.create(null) as Record<string, unknown>
   for (const { steps, slot } of plan.vars) {
     let struct = vars
@@ -1165,18 +1003,18 @@ function settle(
     }
     struct[steps.at(-1)!] = scope[slot]
   }
-  plan.hook(vars)
+  layout.run(vars)
   for (const { path, steps, slot, from } of plan.vars) {
     const value = valueAt(vars, steps)
     if (from === "hook") {
       if (typeof value !== "number") {
         throw new TypeError(
-          `The hook of ${plan.path} must set ${path} to a number, but it is ${String(value)}`,
+          `The hook ${layout.name} must set ${path} of ${plan.path} to a number, but it is ${String(value)}`,
         )
       }
       scope[slot] = value
     } else if (!Object.is(value, scope[slot])) {
-      throw new TypeError(`The hook of ${plan.path} changed ${path}, which is not its to set`)
+      throw new TypeError(`The hook ${layout.name} changed ${path}, which is not its to set`)
     }
   }
 }
@@ -1293,7 +1131,8 @@ function fill(
   scope: Scope,
   { writes }: Filling,
 ): void {
-  const value = entry.slot === undefined ? fixedValue(entry)?.value : scope[entry.slot]
+  const value =
+    entry.slot === undefined ? (entry.plan as BasicPlan).fixed?.value : scope[entry.slot]
   if (value === undefined) return
   writes.push({ entry, type, start, size, value })
 }
@@ -1329,13 +1168,6 @@ export function memberFrame(struct: Frame, e: Entry): Frame {
       struct.scope,
     )
   )
-}
-
-/** The struct that is so many steps into another, each to one written in place */
-function structAt(root: Frame, steps: readonly number[]): Frame {
-  let struct = root
-  for (const i of steps) struct = memberFrame(struct, (struct.plan as StructPlan).entries[i]!)
-  return struct
 }
 
 /** Where item `index` of an array starts in the DataView */

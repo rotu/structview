@@ -18,20 +18,11 @@ export type Value =
   | { readonly offset: string }
   | { readonly end: string }
 
-/**
- * What a function that works out what a field should hold is given. Here a name can be that of any
- * field too, by its path from the start of the named struct it is in.
- */
-export type Argument =
-  | Value
-  /** Bytes of the struct the field is in, from one place in it to another */
-  | { readonly span: readonly [from: Value, to: Value] }
-
 /** A number that the layout of a struct can read */
 export type VarDeclaration =
   /**
    * The name of a field, or its path if it is in a struct written in place, `"info.width"`: what
-   * that field holds. Any other name is for the environment's hook to set.
+   * that field holds. Any other name is for the struct's `layout` hook to set.
    */
   | string
   /** A name for the size of the space the struct is given */
@@ -49,10 +40,14 @@ export interface StructExpression {
   readonly size?: Value
   /**
    * What sizes and positions in it can read, all known before anything is placed: fields, which
-   * `alloc` takes, and what the environment's hook works out from those. A struct written in place
-   * has none of its own: it reads those of the struct it is in.
+   * `alloc` takes, and what its `layout` hook works out from those. A struct written in place has
+   * none of its own: it reads those of the struct it is in.
    */
   readonly vars?: readonly VarDeclaration[]
+  /** The environment's hook that sets the vars that are not fields */
+  readonly layout?: string
+  /** The environment's hook that says what fields should hold once the rest are filled in */
+  readonly finish?: string
 }
 /** Items of one type, one after another */
 export interface ArrayExpression {
@@ -76,8 +71,6 @@ export interface NamedExpression {
    * the bytes.
    */
   readonly size?: Value
-  /** What the function that works out its type's expectation is given, for a field */
-  readonly args?: readonly Argument[]
   // So that TypeScript does not take a mistaken struct or array for one
   readonly fields?: never
   readonly of?: never
@@ -107,19 +100,10 @@ export interface BasicDeclaration {
   readonly type?: never
 }
 /**
- * A type with the bytes of another, `base`, and an expectation of what they hold that only the
- * environment can say
- */
-export interface BaseDeclaration {
-  readonly base: TypeRef
-  /** What the environment's function takes, if it works the value out: its fields give it */
-  readonly args?: readonly ("bytes" | "number")[]
-}
-/**
  * What a library says of a name: that the environment gives its meaning, or, with a `type`, what it
  * is made of, which needs nothing from the environment
  */
-export type TypeDeclaration = BasicDeclaration | BaseDeclaration | TypeExpression
+export type TypeDeclaration = BasicDeclaration | TypeExpression
 
 /** A format, as plain data */
 export interface Library {
@@ -143,44 +127,38 @@ export interface BasicType {
   parse?(value: unknown): unknown
 }
 
-/** What a type with a `base` should hold, where the library does not say */
-export interface ExpectationType {
-  /** The value it should have, from its `args`. A field of the type is read-only. */
-  value?(...args: any[]): unknown
-  /** Whether a value is one it may have */
-  accepts?(value: any): boolean
-}
-
-type GivenFor<Args extends readonly unknown[]> = {
-  [K in keyof Args]: Args[K] extends "bytes" ? Uint8Array : number
-}
-/** An expectation that takes arguments works out the value from them */
-type ExpectationFor<D> = D extends { readonly args: infer A extends readonly unknown[] }
-  ? ExpectationType & { value(...args: GivenFor<A>): unknown }
-  : ExpectationType
-
-/** The types an environment must have for the library `L`: its basic types, and expectations */
+/** The types an environment must have for the library `L`: its basic types */
 export type TypesFor<L> = L extends { readonly types: infer T }
   ? {
-      readonly [K in keyof T as T[K] extends { readonly type: unknown } ? never : K]: T[K] extends {
-        readonly base: unknown
-      }
-        ? ExpectationFor<T[K]>
-        : BasicType
+      readonly [K in keyof T as T[K] extends { readonly type: unknown } ? never : K]: BasicType
     }
   : unknown
 
-/**
- * The hooks it must have, with types that read as those of `E` do: one for each struct with vars to
- * set
- */
+type HookName<D, Kind extends string> = D extends {
+  readonly [K in Kind]: infer Name extends string
+}
+  ? Name
+  : never
+/** The structs of the types `T` that name a hook */
+type WithHook<T, Kind extends string, Name> = {
+  [K in keyof T]: Name extends HookName<T[K], Kind> ? T[K] : never
+}[keyof T]
+
+/** The hooks that the structs of the library `L` name, with types that read as those of `E` do */
 type HooksFor<L, E> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
     ? {}
     : {
-        readonly [K in keyof T as [UnsetVars<T[K]>] extends [never] ? never : K]: (
-          vars: VarsFor<L, E, T[K]>,
+        /** Sets the vars that are not fields, from those that are */
+        readonly [Name in HookName<T[keyof T], "layout">]: (
+          vars: VarsFor<L, E, WithHook<T, "layout", Name>>,
         ) => void
+      } & {
+        /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
+        readonly [Name in HookName<T[keyof T], "finish">]: (
+          view: Reads<L, E, WithHook<T, "finish", Name>, "view">,
+          bytes: Uint8Array,
+        ) => FinishedFor<L, E, WithHook<T, "finish", Name>>
       }
   : {}
 
@@ -191,16 +169,16 @@ export type EnvironmentFor<L, T> = { readonly types: T } & ([
   ? { readonly hooks?: object }
   : {
       /**
-       * By struct, what sets those of its `vars` that are not fields, from those that are. It runs
-       * each time a struct is read or made, so it must set the same values for the same fields.
+       * The functions that structs name as their `layout` and `finish`. A `layout` hook runs each
+       * time a struct is read or made, so it must set the same values for the same fields.
        */
       readonly hooks: HooksFor<L, { readonly types: T }>
     })
 
 /** An environment, whatever library it is for */
 export interface Environment {
-  readonly types: { readonly [name: string]: BasicType | ExpectationType }
-  readonly hooks?: { readonly [name: string]: (vars: any) => void }
+  readonly types: { readonly [name: string]: BasicType }
+  readonly hooks?: { readonly [name: string]: (...args: any[]) => unknown }
 }
 
 /** The names of the types that a type refers to */
@@ -210,11 +188,9 @@ type NamesIn<T> = T extends string
     ? { [K in keyof F]: NamesIn<F[K]> }[keyof F]
     : T extends { readonly of: infer Item }
       ? NamesIn<Item>
-      : T extends { readonly base: infer Base }
-        ? NamesIn<Base>
-        : T extends { readonly type: infer Name }
-          ? Name
-          : never
+      : T extends { readonly type: infer Name }
+        ? Name
+        : never
 
 /**
  * An error, for TypeScript, if a type of the library `L` refers to one it does not declare: its
@@ -271,11 +247,9 @@ export type Reads<L, E, T, S extends Shape> = T extends string
     : Named<L, T> extends infer D
       ? D extends { readonly type: unknown }
         ? Reads<L, E, D, S>
-        : D extends { readonly base: infer Base }
-          ? Reads<L, E, Base, S>
-          : InEnvironment<E, T> extends { read(...args: any[]): infer V }
-            ? V
-            : never
+        : InEnvironment<E, T> extends { read(...args: any[]): infer V }
+          ? V
+          : never
       : never
   : T extends { readonly fields: infer F }
     ? StructOf<L, E, F, S>
@@ -290,18 +264,14 @@ export type Reads<L, E, T, S extends Shape> = T extends string
 type IsBasic<L, T> =
   Structure<L, T> extends { readonly fields: unknown } | { readonly of: unknown } ? false : true
 
-/** Whether a member of the type `T` can be set: a basic type that no value is expected of */
+/** Whether a member of the type `T` can be set: a basic type without a fixed value */
 type CanSet<L, E, T> = T extends string
   ? Named<L, T> extends infer D
     ? D extends { readonly type: unknown }
       ? CanSet<L, E, D>
-      : D extends { readonly base: infer Base }
-        ? InEnvironment<E, T> extends { value: unknown }
-          ? false
-          : CanSet<L, E, Base>
-        : InEnvironment<E, T> extends { write: unknown }
-          ? true
-          : false
+      : InEnvironment<E, T> extends { write: unknown }
+        ? true
+        : false
     : never
   : T extends { readonly fields: unknown } | { readonly of: unknown } | { readonly value: unknown }
     ? false
@@ -397,6 +367,21 @@ type VarsFor<L, E, D> = D extends { readonly fields: infer F }
         readonly [K in SpaceName<VarsIn<D>>]: number
       }
     >
+  : never
+
+/** What a `finish` hook can give for the struct `D`: what the fields in it should hold */
+type FinishedFor<L, E, D> = D extends { readonly fields: infer F }
+  ? {
+      readonly [
+        K in keyof F as F[K] extends { readonly fields: unknown }
+          ? K
+          : IsBasic<L, F[K]> extends true
+            ? K
+            : never
+      ]?: F[K] extends { readonly fields: unknown }
+        ? FinishedFor<L, E, F[K]>
+        : Reads<L, E, F[K], "object"> | undefined
+    }
   : never
 
 /** What `alloc` takes for fields: those among the vars `V`, and what is needed by those in them */

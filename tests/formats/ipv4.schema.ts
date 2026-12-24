@@ -1,6 +1,6 @@
 /**
- * @file An IPv4 packet (RFC 791): the library, which is plain data, and its hook, which JSON cannot
- *   hold. It needs no imports. Bind it to an environment whose `hooks` are `ipv4Hooks`.
+ * @file An IPv4 packet (RFC 791): the library, which is plain data, and its hooks, which JSON
+ *   cannot hold. It needs no imports. Bind it to an environment whose `hooks` are `ipv4Hooks`.
  */
 
 /** The format, as data */
@@ -12,6 +12,8 @@ export const ipv4 = {
     bytes: {},
     Ipv4: {
       type: "struct",
+      layout: "ipv4_layout",
+      finish: "ipv4_checksum",
       size: "total_length",
       vars: ["version_ihl", "total_length", "header_size"],
       fields: {
@@ -32,10 +34,20 @@ export const ipv4 = {
   },
 } as const
 
-/** What sets the vars in `ipv4` that are not fields */
+/** The hooks that `ipv4` names */
 export const ipv4Hooks = {
   /** The low nibble of the first byte is the header's length in 32-bit words */
-  Ipv4(vars: { readonly version_ihl: number; header_size: number }): void {
+  ipv4_layout(vars: { readonly version_ihl: number; header_size: number }): void {
     vars.header_size = (vars.version_ihl & 0xf) * 4
+  },
+  /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
+  ipv4_checksum(
+    view: { readonly options: Uint8Array; readonly header_checksum: number },
+    bytes: Uint8Array,
+  ): { header_checksum: number } {
+    let sum = -view.header_checksum
+    for (let i = 0; i < 20 + view.options.length; i += 2) sum += bytes[i]! * 256 + bytes[i + 1]!
+    while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
+    return { header_checksum: ~sum & 0xffff }
   },
 }

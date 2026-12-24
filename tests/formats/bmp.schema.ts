@@ -21,6 +21,7 @@ export const bmp = {
     Bitmap: {
       type: "struct",
       vars: ["file.pixel_offset", "info.width", "info.height", "info.bits_per_pixel", "row_stride"],
+      layout: "bmp_layout",
       fields: {
         file: {
           at: 0,
@@ -64,10 +65,10 @@ export const bmp = {
   },
 } as const
 
-/** What sets the vars in `bmp` that are not fields */
+/** The hook that `bmp` names */
 export const bmpHooks = {
   /** The size of a row, which is padded to a multiple of 4 bytes */
-  Bitmap(vars: {
+  bmp_layout(vars: {
     readonly info: { readonly width: number; readonly bits_per_pixel: number }
     row_stride: number
   }): void {

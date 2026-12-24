@@ -6,6 +6,7 @@
  */
 import { structByteLength } from "#src/mod.ts"
 import { bind } from "#src/library-bind.ts"
+import { check, update } from "#src/library-write.ts"
 import { standard } from "#src/library-standard.ts"
 import { describe, expect, test } from "vitest"
 import { ipv4, ipv4Hooks } from "./ipv4.schema.ts"
@@ -108,5 +109,26 @@ describe("IPv4", () => {
     expect(withOptions.options.length).toBe(4)
     // @ts-expect-error it needs both
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs total_length/)
+  })
+
+  test("the header's checksum counts itself as 0", () => {
+    // The example in Wikipedia's article on it: a packet of 115 bytes
+    const header = [
+      0x45, 0, 0, 0x73, 0, 0, 0x40, 0, 0x40, 0x11, 0xb8, 0x61, 0xc0, 0xa8, 0, 1, 0xc0, 0xa8, 0,
+      0xc7,
+    ]
+    const bytes = new Uint8Array(115)
+    bytes.set(header)
+    const ip = new Ipv4(bytes)
+    expect(check(ip)).toEqual([])
+    ip.ttl -= 1
+    expect(check(ip)).toEqual(["header_checksum"])
+    expect(update(ip).header_checksum).toBe(0xb961)
+    // The payload is not in it, and the options are
+    ip.payload[0] = 1
+    expect(check(ip)).toEqual([])
+    const withOptions = update(Ipv4.alloc({ version_ihl: 0x46, total_length: 24 }))
+    withOptions.options[3] = 1
+    expect(check(withOptions)).toEqual(["header_checksum"])
   })
 })

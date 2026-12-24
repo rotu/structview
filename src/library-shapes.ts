@@ -14,7 +14,7 @@ import {
 } from "./internals.ts"
 import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
 import type { Shape, StructSource } from "./library.ts"
-import type { Frame } from "./library-plan.ts"
+import type { Frame, Plan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -149,6 +149,18 @@ export function frameOfView(view: Struct): Frame {
   const frame = (view as unknown as Partial<Framed>)[FRAME]
   if (frame === undefined) throw new TypeError("Expected a struct view that bind made")
   return frame
+}
+
+/** What makes the views of each plan that was bound to `structView` */
+const viewMakers = new WeakMap<Plan, Make>()
+
+export function rememberViews(made: ReadonlyMap<Plan, Make>): void {
+  for (const [plan, make] of made) viewMakers.set(plan, make)
+}
+
+/** A view of a frame whose plan is bound to `structView` */
+export function viewOfFrame(frame: Frame): Struct {
+  return viewMakers.get(frame.plan)!(frame) as Struct
 }
 
 /**

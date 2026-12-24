@@ -8,9 +8,9 @@ import { bind } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
-import { wav as library, wavTypes } from "./wav.schema.ts"
+import { wav as library, wavHooks } from "./wav.schema.ts"
 
-const { Wave } = bind(library, { types: { ...standard.types, ...wavTypes } })
+const { Wave } = bind(library, { ...standard, hooks: wavHooks })
 
 /** A WAV file of the given frames, each an array of one sample per channel */
 function waveBytes(frames: number[][]): Uint8Array {

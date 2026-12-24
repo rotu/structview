@@ -60,21 +60,21 @@ const library = {
         more: { at: { end: "raw" }, type: "u8", optional: true },
       },
     },
-    Sum: { base: "u8", args: ["bytes"] },
     Packet: {
       type: "struct",
+      finish: "sum",
       fields: {
         start: { at: 0, type: "u8", value: 0x7e },
         id: { at: 1, type: "u8" },
-        sum: { at: 2, type: "Sum", args: [{ span: [{ offset: "start" }, { end: "id" }] }] },
+        sum: { at: 2, type: "u8", readonly: true },
       },
     },
   },
 } as const
 const { Point, Points, Wide, Shape, Packet } = bind(library, {
-  types: {
-    ...standard.types,
-    Sum: { value: (covered: Uint8Array) => covered.reduce((s, x) => (s + x) & 0xff, 0) },
+  types: standard.types,
+  hooks: {
+    sum: (_view, bytes) => ({ sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0) }),
   },
 })
 

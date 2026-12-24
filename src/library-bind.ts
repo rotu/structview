@@ -3,7 +3,7 @@
 import { Struct, structByteLength } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
 import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
-import { structView, type ShapedInterpretation } from "./library-shapes.ts"
+import { rememberViews, structView, type ShapedInterpretation } from "./library-shapes.ts"
 import type {
   Environment,
   EnvironmentFor,
@@ -181,5 +181,7 @@ export function bind(
           })
     known.set(plan, bound[name])
   }
+  // For the hooks that take one
+  if (interpretation === structView) rememberViews(made)
   return Object.freeze(bound)
 }

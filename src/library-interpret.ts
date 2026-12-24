@@ -22,7 +22,7 @@ import {
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
   readonly name: string
-  /** Whether it is read-only because the library says so, as what sets the layout must be */
+  /** Whether the layout reads it, so that it is read-only and nothing writes it once it is made */
   readonly isStatic: boolean
   /** Its value in a struct: `undefined` for an optional member that is not there */
   readonly get: (struct: Frame) => unknown
@@ -98,7 +98,8 @@ export function interpret(
 function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
   const member = presentMember(e, interpretation, made)
   if (!e.optional) return member
-  const { index, name, path, isStatic } = e
+  const { index, name, path } = e
+  const { isStatic } = member
   const { get, set } = member
   const isThere = (struct: Frame) => 0 <= struct.sizes![index]!
   return {
@@ -116,7 +117,8 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 /** A member that is there */
 function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, isStatic, index, plan, slot, constOffset, constSize } = e
+  const { name, index, plan, slot, constOffset, constSize } = e
+  const isStatic = slot !== undefined
   const startOf: (struct: Frame) => number =
     constOffset === undefined
       ? (struct) => struct.byteOffset + struct.offsets![index]!

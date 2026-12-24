@@ -1,9 +1,8 @@
 /**
  * @file A canonical 16-bit PCM WAV file: the RIFF header, the `fmt ` chunk, then the `data` chunk,
- *   whose frames hold one sample per channel. The library is plain data, and what works out the
- *   value of its type `RiffSize`, which JSON cannot hold, is beside it. It needs no imports. Bind
- *   it to an environment whose `types` include `wavTypes`. Files with other chunks need a sequence
- *   of chunks, which this does not read.
+ *   whose frames hold one sample per channel. The library is plain data, and its hook, which JSON
+ *   cannot hold, is beside it. It needs no imports. Bind it to an environment whose `hooks` are
+ *   `wavHooks`. Files with other chunks need a sequence of chunks, which this does not read.
  */
 
 /** The format, as data */
@@ -13,13 +12,13 @@ export const wav = {
     i16le: { size: 2 },
     u32le: { size: 4 },
     utf8: {},
-    RiffSize: { base: "u32le", args: ["number"] },
     Wave: {
       type: "struct",
       vars: ["format.channels", "format.block_align", "data_size"],
+      finish: "wav_sizes",
       fields: {
         riff: { at: 0, type: "utf8", size: 4, value: "RIFF" },
-        riff_size: { at: 4, type: "RiffSize", args: ["data_size"] },
+        riff_size: { at: 4, type: "u32le", readonly: true },
         wave: { at: 8, type: "utf8", size: 4, value: "WAVE" },
         format: {
           at: 12,
@@ -54,8 +53,10 @@ export const wav = {
   },
 } as const
 
-/** What the types in `wav` should hold, where the library does not say */
-export const wavTypes = {
+/** The hook that `wav` names */
+export const wavHooks = {
   /** The size of the rest of the file: 36 bytes of headers, and the data */
-  RiffSize: { value: (data_size: number): number => data_size + 36 },
+  wav_sizes: (view: { readonly data_size: number }): { riff_size: number } => ({
+    riff_size: view.data_size + 36,
+  }),
 }
