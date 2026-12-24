@@ -184,6 +184,11 @@ type Layout = { readonly of: ArrayItemType; readonly byteStride: number }
 /** The layout of each class made by `defineArray`, keyed by its prototype */
 const layouts = new WeakMap<object, Layout>()
 
+/** Whether a struct is an array: an instance of a class made by `defineArray` */
+export function isArrayView(struct: object): boolean {
+  return layoutOf(struct) !== undefined
+}
+
 /** The layout of `array`, if it is an instance of a class made by `defineArray` */
 function layoutOf(array: unknown): Layout | undefined {
   if (typeof array !== "object" || array === null) return undefined

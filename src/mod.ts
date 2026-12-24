@@ -20,7 +20,7 @@ export {
 } from "./arrays.ts"
 export * from "./fields.ts"
 export { binary, type Binary, type BinaryFactory, type BinaryOptions } from "./binary.ts"
-export { alloc, check, layoutOf, update, view, viewPrefix } from "./struct.ts"
+export { alloc, check, decode, layoutOf, measure, update, view, viewPrefix } from "./struct.ts"
 export {
   layout,
   type AccessOf,
@@ -64,6 +64,7 @@ export {
   type ParamArguments,
   type ParamInfo,
   type ParamsOf,
+  type Plain,
   type PositionInfo,
   type SpaceInfo,
   type RoleOf,

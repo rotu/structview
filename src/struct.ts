@@ -37,7 +37,7 @@ import {
   type StructInternals,
   type ViewMaker,
 } from "./internals.ts"
-import { defineArray, structArrayClassOf } from "./arrays.ts"
+import { defineArray, isArrayView, structArrayClassOf } from "./arrays.ts"
 import {
   layout,
   type AnyMember,
@@ -57,6 +57,7 @@ import {
   type AllocParams,
   type ArrayLayout,
   type ParamArguments,
+  type Plain,
   type StructLayout,
   type StructSource,
   type TypeInfo,
@@ -2367,6 +2368,8 @@ interface Frame {
 interface Ctx {
   /** The bytes a view reads its fields from: `undefined` for `alloc`, which has its params */
   readonly dv: DataView | undefined
+  /** For `measure`, where the bytes there are end in the DataView; otherwise `Infinity` */
+  readonly end: number
   /** The values of the params, and of the fields read, by handle */
   readonly values: Map<object, unknown>
   readonly spaces: Map<StructPlan, number>
@@ -2379,8 +2382,8 @@ type Params = { readonly [name: string]: unknown }
 
 type View = StructInternals & { [STATE]?: Frame }
 
-function newCtx(dv: DataView | undefined): Ctx {
-  return { dv, values: new Map(), spaces: new Map(), item: false }
+function newCtx(dv: DataView | undefined, end = Infinity): Ctx {
+  return { dv, end, values: new Map(), spaces: new Map(), item: false }
 }
 
 /**
@@ -2587,7 +2590,7 @@ function memberCtx(
   own: Params | undefined,
   item: boolean,
 ): Ctx {
-  const child: Ctx = { ...newCtx(ctx.dv), item }
+  const child: Ctx = { ...newCtx(ctx.dv, ctx.end), item }
   const bound = e.binds.map(([handle, run]) => [handle, run(ctx, frame)] as const)
   takeParams(plan, child, own, ctx.dv === undefined, bound, `${e.path}.`)
   return child
@@ -2646,7 +2649,11 @@ function arraySize(e: Entry, frame: Frame, ctx: Ctx, room: number): number {
  * param's
  */
 function fieldValue(e: Entry, ctx: Ctx, at: number): unknown {
-  if (ctx.dv !== undefined) return e.scalar!.decode(ctx.dv, at)
+  if (ctx.dv !== undefined) {
+    const end = at + e.fixedSize!
+    if (ctx.end < end) throw new MissingBytes(end)
+    return e.scalar!.decode(ctx.dv, at)
+  }
   return e.role === "const" ? (e.node as ScalarNode).value : ctx.values.get(e.object)
 }
 
@@ -2833,6 +2840,119 @@ export function alloc(type: unknown, params?: unknown): unknown {
   const made = makeView(sp, buffer, true, viewParams(sp, params))
   if (hasConstants(sp)) writeConstants(made, sp)
   return made
+}
+
+/** `measure` reading a field that is not there yet */
+class MissingBytes extends Error {
+  /** Where the field ends in the DataView */
+  readonly end: number
+  constructor(end: number) {
+    super("The field is past the end of the bytes")
+    this.end = end
+  }
+}
+
+/** Whether a struct's layout reads its space, which where it is placed gives it */
+function readsItsSpace(sp: StructPlan): boolean {
+  if (sp.fitsSpace || sp.readsSpace || sp.spaceParam !== undefined) return true
+  // In a struct that gives its own size, that size bounds the space of the structs in it
+  if (sp.byteLengthInput !== undefined) return false
+  return sp.entries.some(
+    (e) => e.kind === "struct" && !e.region && e.child !== undefined && readsItsSpace(e.child),
+  )
+}
+
+/**
+ * How many bytes the struct at the start of `source` takes, as far as the bytes there tell: for
+ * reading a stream, where the struct may not all be there yet. If it is more than `source` holds,
+ * the struct needs at least that many: read more, and measure again. Otherwise it is the struct's
+ * size, and `viewPrefix` or `decode` can read it.
+ *
+ * A length read from the bytes can be anything, so compare the result with the longest struct you
+ * accept before you wait for that many.
+ *
+ * @example
+ *   let n: number
+ *   while (bytes.length < (n = measure(Packet, bytes))) {
+ *     if (MAX_PACKET < n) throw new Error("Packet too long")
+ *     bytes = await readMore(bytes)
+ *   }
+ *   const packet = view(Packet, bytes.subarray(0, n))
+ *
+ * @throws {TypeError} If the struct's layout reads its space (`d.space`): its size is where it is
+ *   placed, not in its bytes
+ * @throws {RangeError} If a size or an offset read from the bytes is not a non-negative integer
+ */
+export function measure<L extends StructLayout<object, any, any, any, false>>(
+  type: L,
+  source: StructSource,
+  ...params: ParamArguments<ViewParams<L>>
+): number
+export function measure(type: unknown, source: StructSource, params?: unknown): number {
+  const sp = structPlanOf(type)
+  if (readsItsSpace(sp)) {
+    throw new TypeError(
+      "The struct's size is the space it is given, so its bytes do not tell it: it lists d.space, or a struct in it reads its own",
+    )
+  }
+  const region = new Struct(regionOf(source)) as unknown as View
+  const start = region[OFFSET]
+  const ctx = newCtx(region[DATAVIEW], start + byteLengthOf(region))
+  takeParams(sp, ctx, params, false, undefined, "")
+  if (sp.fixedSize !== undefined) return sp.fixedSize
+  try {
+    return resolve(sp, ctx, start, Infinity, false, undefined).size
+  } catch (error) {
+    if (error instanceof MissingBytes) return Math.max(error.end - start, sp.minSize)
+    throw error
+  }
+}
+
+/**
+ * The values of a struct, copied out of its bytes: a plain object, whose structs are plain objects,
+ * whose arrays are JavaScript arrays, and whose bytes are its own. It stays as it is whatever
+ * happens to `source`. It takes the same arguments as `view`, and the struct must fill `source`.
+ *
+ * @example
+ *   const Point = le.struct({ x: le.f32, y: le.f32 })
+ *   decode(le.struct({ id: le.u8, at: Point }), bytes) // { id: 1, at: { x: 0.5, y: 2 } }
+ */
+export function decode<L extends StructLayout | ArrayLayout>(
+  type: L,
+  source: StructSource,
+  ...params: ParamArguments<ViewParams<L>>
+): Plain<L>
+export function decode(type: unknown, source: StructSource, params?: unknown): unknown {
+  return plainValue(viewOf(type, source, true, params))
+}
+
+/** A member's value, copied out of the bytes if it is a view of them */
+function plainValue(value: unknown): unknown {
+  if (ArrayBuffer.isView(value)) return copyOf(value)
+  if (!(value instanceof Struct)) return value
+  if (isArrayView(value)) return Array.from(value as Struct & Iterable<unknown>, plainValue)
+  // A struct's properties are accessors on its prototypes: a view's are on one, and a class that
+  // extends one from defineStruct can add its own
+  const prototypes: object[] = []
+  let p = Object.getPrototypeOf(value) as object | null
+  for (; p !== null && p !== Struct.prototype; p = Object.getPrototypeOf(p)) prototypes.unshift(p)
+  const names = new Set<string>()
+  for (const prototype of prototypes) {
+    for (const name of Object.getOwnPropertyNames(prototype)) {
+      if ("get" in Object.getOwnPropertyDescriptor(prototype, name)!) names.add(name)
+    }
+  }
+  const fields = value as unknown as Record<string, unknown>
+  return Object.fromEntries(Array.from(names, (name) => [name, plainValue(fields[name])]))
+}
+
+/** A copy of a typed array or DataView, over a buffer of its own */
+function copyOf(value: ArrayBufferView): ArrayBufferView {
+  if (value instanceof DataView) {
+    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    return new DataView(bytes.slice().buffer)
+  }
+  return (value as Uint8Array).slice()
 }
 
 /** Write a new struct's static fields and constants, as `alloc` worked them out */

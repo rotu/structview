@@ -353,17 +353,19 @@ declare const structTypes: unique symbol
  * `Instance` is what a view of it reads as (`View<L>`); `Alloc` the params `alloc` takes; `Read`
  * the params a view takes, those from where it is used; and as a member, `alloc` takes `AsMember`
  * under the member's name: its fields among its params, and its members' (those it takes where it
- * is used are bound with `d.bind`, and its place gives its space).
+ * is used are bound with `d.bind`, and its place gives its space). `Open` is whether it lists its
+ * space, `d.space`, in its params: then its size comes from where it is, not from its bytes.
  */
 export interface StructLayout<
   Instance extends object = object,
   Alloc = any,
   Read = any,
   AsMember = any,
+  Open extends boolean = boolean,
 > extends Member<Instance, "readonly", "plain", AsMember> {
   readonly [layout]: StructInfo
   /** Only for TypeScript; never there */
-  readonly [structTypes]?: { readonly alloc: Alloc; readonly read: Read }
+  readonly [structTypes]?: { readonly alloc: Alloc; readonly read: Read; readonly open: Open }
 }
 
 /** An array's layout, made by `le.array(...)`: `view` takes one, for bytes that are all items */
@@ -382,6 +384,38 @@ export type ArrayLayout = Member<ScalarArray<any> | StructArray<any>, "readonly"
  *   }
  */
 export type View<L> = ValueOf<L>
+
+/**
+ * What `decode` gives for a layout: the same members as `View`, copied out of the bytes. Structs
+ * are plain objects, arrays are JavaScript arrays, and bytes are a `Uint8Array` of their own.
+ */
+export type Plain<L> = PlainValue<ValueOf<L>>
+
+type PlainValue<V> = V extends
+  | string
+  | number
+  | bigint
+  | boolean
+  | symbol
+  | null
+  | undefined
+  | ArrayBufferView
+  ? V
+  : V extends ScalarArray<infer T>
+    ? T[]
+    : V extends StructArray<infer Item>
+      ? PlainValue<Item>[]
+      : V extends Struct
+        ? {
+            -readonly [
+              K in keyof V as K extends keyof Struct
+                ? never
+                : V[K] extends (...args: never[]) => unknown
+                  ? never
+                  : K
+            ]: PlainValue<V[K]>
+          }
+        : V
 
 /** The params a view of a layout takes, those from where it is used (`d.param()`), by name */
 export type ViewParams<L> = L extends { readonly [structTypes]?: { readonly read: infer R } }
@@ -461,7 +495,8 @@ export type StructOf<M> = StructLayout<
   StructInstance<M>,
   Simplify<MemberParams<M>>,
   NoParams,
-  Simplify<MemberParams<M>>
+  Simplify<MemberParams<M>>,
+  false
 >
 
 /** What an obj's function returns: its fields, and its params and its size, if it has them */
@@ -496,6 +531,9 @@ type ParamsIn<D> = D extends { readonly params: infer P } ? P : NoParams
 /** The value of a param */
 type ParamValue<X> = X extends Input<infer T, any> ? T : never
 
+/** Whether an obj's params list its space */
+type ListsSpace<P> = [Extract<P[keyof P], Space>] extends [never] ? false : true
+
 /** What a view of an obj takes: its params from where it is used */
 type ReadParams<P> = {
   readonly [K in keyof P as P[K] extends Param ? K : never]: ParamValue<P[K]>
@@ -514,7 +552,8 @@ export type ObjOf<D extends ObjDefinition> = StructLayout<
   StructInstance<D["fields"]>,
   Simplify<AllParams<ParamsIn<D>> & MemberParams<D["fields"]>>,
   Simplify<ReadParams<ParamsIn<D>>>,
-  Simplify<FieldParams<ParamsIn<D>> & MemberParams<D["fields"]>>
+  Simplify<FieldParams<ParamsIn<D>> & MemberParams<D["fields"]>>,
+  ListsSpace<ParamsIn<D>>
 >
 
 /** A struct member a scope made with its own scope, `d.obj(fn)`, from `D`, what `fn` returns */
