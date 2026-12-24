@@ -1,9 +1,10 @@
 /**
- * @file A 24-bit, uncompressed BMP image as a library: plain data, with no imports. The environment
- *   gives `row_stride`, the size of a row padded to a multiple of 4 bytes, from its width and the
- *   bits in a pixel.
+ * @file A 24-bit, uncompressed BMP image: the library, which is plain data, and the calcs it
+ *   declares, which JSON cannot hold. It needs no imports. Bind it to an environment whose `calcs`
+ *   are `bmpCalcs`.
  */
 
+/** The format, as data */
 export const bmp = {
   types: {
     u8: { size: 1 },
@@ -73,3 +74,10 @@ export const bmp = {
   },
   calcs: { row_stride: { args: ["number", "number"] } },
 } as const
+
+/** What the calcs in `bmp` work out */
+export const bmpCalcs = {
+  /** The size of a row, which is padded to a multiple of 4 bytes */
+  row_stride: (width: number, bits_per_pixel: number): number =>
+    Math.floor((width * bits_per_pixel + 31) / 32) * 4,
+}

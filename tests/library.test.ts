@@ -21,8 +21,8 @@ import { standard, standardTypes } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import { bmp } from "./formats/bmp.schema.ts"
-import { ipv4 } from "./formats/ipv4.schema.ts"
+import { bmp, bmpCalcs } from "./formats/bmp.schema.ts"
+import { ipv4, ipv4Calcs } from "./formats/ipv4.schema.ts"
 
 // ---- a packet with a bit of everything ----------------------------------------------------------
 
@@ -117,18 +117,12 @@ const packetValues = {
 
 // ---- IPv4 and BMP, whose libraries are in modules of their own ----------------------------------------------------------
 
-const ipv4Environment = {
-  ...standard,
-  calcs: { ihl_options: (version_ihl: number) => (version_ihl & 0xf) * 4 - 20 },
-}
+const ipv4Environment = { ...standard, calcs: ipv4Calcs }
 const ipv4Bytes = new Uint8Array(28)
 ipv4Bytes.set([0x46, 0, 0, 28])
 ipv4Bytes.set([9, 8, 7, 6, 1, 2, 3, 4], 20)
 
-const bmpEnvironment = {
-  ...standard,
-  calcs: { row_stride: (w: number, bpp: number) => Math.floor((w * bpp + 31) / 32) * 4 },
-}
+const bmpEnvironment = { ...standard, calcs: bmpCalcs }
 const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
 {
   const dv = new DataView(bmpBytes.buffer)

@@ -1,8 +1,10 @@
 /**
- * @file An IPv4 packet (RFC 791) as a library: plain data, with no imports. The environment gives
- *   `ihl_options`, the options' size from the low nibble of the first byte.
+ * @file An IPv4 packet (RFC 791): the library, which is plain data, and the calcs it declares,
+ *   which JSON cannot hold. It needs no imports. Bind it to an environment whose `calcs` are
+ *   `ipv4Calcs`.
  */
 
+/** The format, as data */
 export const ipv4 = {
   types: {
     u8: { size: 1 },
@@ -37,3 +39,12 @@ export const ipv4 = {
   },
   calcs: { ihl_options: { args: ["number"] } },
 } as const
+
+/** What the calcs in `ipv4` work out */
+export const ipv4Calcs = {
+  /**
+   * The options' size. The low nibble of the first byte is the header's length in 32-bit words, and
+   * 20 bytes of the header are not options.
+   */
+  ihl_options: (version_ihl: number): number => (version_ihl & 0xf) * 4 - 20,
+}

@@ -2,7 +2,7 @@
 
 Status: draft, from design discussions (2026-12-20 and 2026-12-24). Nothing here is final.
 
-**The code is behind the design.** The direction in [Libraries and environments](#libraries-and-environments) is decided, and its details are proposals. A draft of it reads bytes (`src/library.ts` and the files beside it, not exported from the package): libraries written by hand, `bind`, the ready-made environment, and [interpretations](#interpretations). It has no builder, params, `alloc`, `measure`, `check`, or `update` yet. What the package exports is an earlier step: a layout is a JavaScript value that holds its types and functions, and `view(T, bytes)` takes it. [Implemented so far](#implemented-so-far) describes that. The rules for sizes, positions, params, and constraints are the same in both.
+**The code is behind the design.** The direction in [Libraries and environments](#libraries-and-environments) is decided, and its details are proposals. A draft of it reads and writes bytes (`src/library.ts` and the files beside it, not exported from the package): libraries written by hand, `bind`, the ready-made environment, [interpretations](#interpretations), and `alloc`, `check`, and `update`. It has no `measure` yet. What the package exports is an earlier step: a layout is a JavaScript value that holds its types and functions, and `view(T, bytes)` takes it. [Implemented so far](#implemented-so-far) describes that. The rules for sizes, positions, params, and constraints are the same in both.
 
 ## Why
 
@@ -134,6 +134,43 @@ const environment = {
 - **Other languages are other environments.** To declare a struct in WGSL, a basic type is its WGSL name and alignment: a struct that needs a type WGSL does not have cannot be declared in it. A declared struct has only fixed offsets, so it needs no calcs.
 - **The package has a ready-made environment,** with the usual integers, floats, and text, and declarations of the same types for the builder. It is an ordinary environment: the core does not use it, and a program can extend or replace it.
 
+### Schema files
+
+**A format is written as data, in a module of its own, with the functions that JSON cannot hold beside it.** This is the main way to declare one. The two are separate exports, so the library is still plain data:
+
+```ts
+export const ipv4 = {
+  types: {
+    // ...
+    Ipv4: {
+      size: { ref: "total_length" },
+      fields: [
+        { name: "version_ihl", type: "u8", role: "static" },
+        // ...
+        {
+          name: "options",
+          type: "bytes",
+          size: { calc: "ihl_options", args: [{ ref: "version_ihl" }] },
+        },
+      ],
+    },
+  },
+  calcs: { ihl_options: { args: ["number"] } },
+} as const
+
+export const ipv4Calcs = {
+  ihl_options: (version_ihl: number): number => (version_ihl & 0xf) * 4 - 20,
+}
+```
+
+```ts
+const { Ipv4 } = bind(ipv4, { ...standard, calcs: ipv4Calcs })
+```
+
+- **The file needs no imports.** It holds what belongs to the format, and not how a `u16be` is read, which is the program's choice when it binds the library. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are complete examples.
+- **`bind` checks the two against each other,** in TypeScript too: a calc that is missing, or takes something other than numbers, is an error there.
+- **What works out or accepts a type's values goes there too,** such as a checksum's function, as an export for the environment's `types`: `{ types: { ...standard.types, ...packetTypes }, calcs: packetCalcs }`.
+
 ### Interpretations
 
 Reading a struct is two things: finding where everything is, and making something of it. The first is the same whatever is made: the sizes, the offsets, the references, and the errors. So one walk does it, and an **interpretation** says only what a struct becomes and what an array becomes:
@@ -241,7 +278,7 @@ A scope has no maker for each type (`d.u16()`), since the core does not know the
 
 What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. The one object model is `View`, live over the bytes.
 
-- **TypeScript has to see the library's exact strings,** so a library is exported `as const` from a TypeScript module, which needs no imports: it is only data. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are examples. One written in the call to `bind` works too.
+- **TypeScript has to see the library's exact strings,** so a library is exported `as const` from a TypeScript module (see [Schema files](#schema-files)). One written in the call to `bind` works too.
 - **A library that a package publishes is written out in full.** TypeScript's `isolatedDeclarations`, which this package's build keeps to, writes the exact type of an object `as const` into the `.d.ts` file, but not of one with a spread (`...standardTypes`) or with `satisfies`: each is an error. Nothing is lost without `satisfies`, since `bind` checks a library's shape.
 - A builder's reference from one type to another carries the target's type, only for TypeScript, since its name is not known until the library is built.
 - **Elsewhere the types are lost, not the library.** TypeScript widens the strings of an ordinary `.json` import, so a `"u16le"` is only a `string`, and knows nothing of JSON parsed at run time. Such a library can be bound and read, but its members have no types.
