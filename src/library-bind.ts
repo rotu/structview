@@ -2,18 +2,20 @@
 
 import { Struct, structByteLength } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
-import type { StructSource } from "./layout.ts"
-import { interpret, type Interpretation, type Locate, type Make } from "./library-interpret.ts"
+import type { ParamArguments, StructSource } from "./layout.ts"
+import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
 import { structView, type ShapedInterpretation } from "./library-shapes.ts"
 import type {
   Environment,
   EnvironmentFor,
   Library,
   NamesDeclared,
+  ParamsFor,
   Reads,
   Shape,
 } from "./library.ts"
 import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
+import { allocate } from "./library-write.ts"
 
 /** What reads the structs and arrays of one type of a library */
 export interface Reader<T> {
@@ -41,7 +43,7 @@ export interface Reader<T> {
  *   }
  *   new Point(bytes).norm
  */
-export interface StructClass<View> {
+export interface StructClass<View, Params> {
   /**
    * A view of `source`, which must hold exactly one
    *
@@ -54,6 +56,16 @@ export interface StructClass<View> {
   read<T>(this: new (source: StructSource) => T, source: StructSource): T
   /** As `new`, for the start of a `source` that may hold more */
   readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
+  /**
+   * A view of a new struct, with its params and the fields whose value is fixed written, and the
+   * rest 0. Fill those in on the view, and then `update` it.
+   *
+   * @param params What it needs to be made, as its type in the library lists it, and what its
+   *   members need, by the member's name: for an array, a list with that of each item
+   * @throws {TypeError} If a param is missing, or is not one that it takes
+   * @throws {RangeError} If a field cannot hold its param, or the params do not fit together
+   */
+  alloc<T>(this: new (source: StructSource) => T, ...params: ParamArguments<Params>): T
 }
 
 /** What `bind` gives for a library: a class or a reader for each struct and array type in it */
@@ -65,7 +77,7 @@ export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
           : never
       ]: S extends "view"
         ? T[K] extends { readonly fields: unknown }
-          ? StructClass<Reads<L, E, K, S>>
+          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>>
           : Reader<Reads<L, E, K, S>>
         : Reader<Reads<L, E, K, S>>
     }
@@ -137,7 +149,7 @@ export function bind(
   for (const [name, plan] of plans) {
     if (plan.kind === "basic") continue
     const make = interpret(plan, interpretation, made)
-    const locate: Locate = (source, exact): Frame => {
+    const locate: Source["locate"] = (source, exact): Frame => {
       // Checks the source, as a view of a layout does
       if (typeof source !== "object" || source === null) {
         throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
@@ -155,7 +167,10 @@ export function bind(
     }
     bound[name] =
       plan.kind === "struct" && interpretation.entry !== undefined
-        ? interpretation.entry(name, make, locate)
+        ? interpretation.entry(name, make, {
+            locate,
+            allocate: (params) => allocate(plan, params),
+          })
         : Object.freeze({
             read: (source: StructSource) => make(locate(source, true)),
             readPrefix: (source: StructSource) => make(locate(source, false)),

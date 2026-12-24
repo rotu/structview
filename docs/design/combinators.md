@@ -28,8 +28,8 @@ A format is described in two parts, and binding puts them together:
 
 ```ts
 const net = bind(library, environment) // a missing type or calc fails here, not at the first packet
-const p = net.Packet.view(bytes)
-const n = net.Packet.measure(received)
+const p = new net.Packet(bytes)
+const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
 ```
 
 ### The library
@@ -101,7 +101,7 @@ A type with a `base` is laid out and read as its base, and adds an **expectation
 - **An expectation is not a guarantee.** Reading bytes that do not hold what they should is not an error: the field reads what is there, and a size that reads it uses what is there. `check(view)` says which fields do not hold what they should, and the caller decides what that means. So a damaged packet can still be looked at, and TypeScript gives the field its base's type (`number`), not the value's (`21058`).
 - **A field whose type gives a value is read-only.** `alloc` writes the fixed values, and `update` writes those and the ones worked out, once the rest is filled in. A field whose type only accepts or rejects values is written like any other.
 - **What an expectation reads is in the data.** The type says which arguments it takes, and the field gives them: `Sum16` is the part that is shared, and which bytes it covers is the packet's. So the order to write them in can be worked out, and a tool can show what a checksum covers.
-- **A struct can have an expectation too,** since it is a type: a rule about several fields, such as `start` being at or before `end`, is a function `accepts` that is given a view of the struct. Proposed: the library says that the environment must give one, with `"expects": true`, so that one left out is an error when the library is bound. A type with a `base` and no `value` always needs one.
+- **A struct can have an expectation too,** since it is a type: a rule about several fields, such as `start` being at or before `end`, is a function `accepts` that is given a view of the struct. Not in the draft, where it is an error. Proposed: the library says that the environment must give one, with `"expects": true`, so that one left out is an error when the library is bound. A type with a `base` and no `value` always needs one.
 - **A tool that does not care follows `base`.** A generator of WGSL reads `Magic` as a `u16le`.
 - **A fixed value is written in the form its base has in JSON (for now).** For the standard types: a number for an integer or a float, `true` or `false` for `bool`, text for `utf8` and `cstring`, and hexadecimal text for `bytes`, as in `"89504e47"`. An integer that a JSON number cannot hold exactly is decimal text, `"18446744073709551615"`, and so is a float that JSON has no number for: `"NaN"`, `"Infinity"`, `"-Infinity"`, `"-0"`. A program's own basic type says what form its values have.
 
@@ -128,7 +128,7 @@ const environment = {
 
 - **`bind` checks it:** everything the library needs is there, and each basic type's size is the one the library declares. In TypeScript, one that is missing is a type error too. `Magic` and `Tile` need nothing: the library says all there is to say.
 - **A basic type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
-- **A basic type turns a fixed value into bytes.** `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and a value its base cannot hold is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
+- **A basic type turns a fixed value into bytes:** its `parse` gives the value that the JSON stands for, if that is not the value itself. `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and a value its base cannot hold is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
 - **The environment decides what values are.** One can read a `u64le` as a `bigint`, and another as a `number`. The same library binds to either.
 - **Calcs take and give numbers.** A type that a size reads must read as a number; a `bigint` is converted, and one too large to be exact is a `RangeError`.
 - **Other languages are other environments.** To declare a struct in WGSL, a basic type is its WGSL name and alignment: a struct that needs a type WGSL does not have cannot be declared in it. A declared struct has only fixed offsets, so it needs no calcs.
@@ -162,6 +162,7 @@ A member gets and sets itself, wherever it is, so an interpretation sees no offs
 - **They agree.** For any bytes, copying a struct view out with `decode` gives what `object` does, and a `json` one looks the same. A write through one is seen by the others.
 - **What a basic type reads as passes through.** An environment that reads a `u16le` as something else gives the same structs and arrays with that in place of each, and TypeScript infers it.
 - **`json` cannot do what bytes cannot:** add a member, grow an array, or change a read-only member. Each is a `TypeError`. `structuredClone` does not take a proxy.
+- **Only a struct view is made by `alloc`,** or taken by `check` and `update`. An `object` is a copy, and a `json` one can be read from the same bytes.
 - **An interpretation of a program's own** is any object with the two functions. Whether to make that public is open: the frame it is given is not settled.
 
 ### Struct classes
@@ -180,6 +181,25 @@ new Packet(bytes).farthest
 The library still names no class, so the types stay data; the class is what the `structView` interpretation makes of one. `new` views a source that holds exactly one struct, and `Packet.readPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
 
 **Later, when something needs it:** the environment will give the classes for nested structs, as it gives the meaning of every other name, so `packet.origin` could be a class of the program's own. It is not in the draft. One thing to settle then: such a class would extend the one `bind` gives, which does not exist until the environment does.
+
+### Making and checking structs
+
+```ts
+const { Packet } = bind(library, environment)
+const p = Packet.alloc({ tile: { width: 8, height: 8 } }) // writes the params and the fixed values
+p.version = 1
+p.tile.pixels.set(image)
+update(p) // writes the checksum
+check(p) // [], or the paths of the fields that do not hold what they should: ["version", "sum"]
+```
+
+- **`alloc` takes params, and TypeScript infers them** from the library: a struct's own, by name, and those of its members that take some, by the member's name. For an array it is a list, with the params of each item in order: `{ count: 2, names: [{ n: 2 }, { n: 3 }] }`.
+- **It works sizes out with the walk that reads them,** with the params in place of the bytes that are not there yet. So making and reading a struct cannot disagree about where things are.
+- **A struct's `params` list each field that its layout reads, and its space if what is in it depends on that.** One left out is an error when the library is bound, and the message says what to add. This holds for a library that is only read, too.
+- **A value that does not fit is an error:** a param of 300 in a `u8` is a `RangeError`, and so is a fixed value, when the library is bound. This is found by writing the value and reading it back, so a basic type's `read` must give back what its `write` was given.
+- **`update` writes values in the order they need:** what is in nested structs first, and a checksum over another checksum after it. One worked out from itself is a `TypeError`. That includes a checksum whose span covers it, as IPv4's header checksum does, which counts itself as 0.
+- **They act on a whole struct.** A field of a struct written in place can depend on what is around it, so `check(p.info)` is an error for such a struct, and `check(p.tile)`, whose type has a name, is not.
+- **An array's item written in place has no static fields:** nothing could read one or list it as a param, so nothing could write it. The item's type needs a name.
 
 ### Building a library
 
@@ -480,7 +500,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 ## Not decided yet
 
 1. **Tagged unions, when no case matches:** the view fails when it is made, the member is absent, or a default case reads it. A case for any other tag overlaps the literal cases, so where one exists, checking the tag cannot narrow the member to one case.
-2. **Checksum spans beyond one range:** several ranges.
+2. **Checksum spans beyond one range:** several ranges, or one that skips or zeroes the checksum itself, which IPv4's header checksum needs.
 3. **The name of `d.static`,** a field the layout reads: `static`, `fixed`, `layout`, or another.
 4. **Sizes from bytes:** whether a calc that gives a size or a position may read a span (to sniff a version, or find a terminator) before the layout is fixed, and what `alloc` does with one.
 5. **Bitfields, and a more general constraint engine.** IPv4's header length is a nibble, read here with a calc; with bitfields it would be a field. Kaitai's `b1` to `b64` need them too, with a bit order (`bitEndian`). A field that must equal a size it does not give (`d.sync(field, payload.length)`) waits for that engine.

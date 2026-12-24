@@ -18,6 +18,12 @@ export const bmp = {
       ],
     },
     Bitmap: {
+      params: {
+        pixel_offset: { ref: "file.pixel_offset" },
+        width: { ref: "info.width" },
+        height: { ref: "info.height" },
+        bits_per_pixel: { ref: "info.bits_per_pixel" },
+      },
       fields: [
         {
           name: "file",

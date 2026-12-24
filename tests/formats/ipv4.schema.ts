@@ -11,6 +11,10 @@ export const ipv4 = {
     bytes: {},
     Ipv4: {
       size: { ref: "total_length" },
+      params: {
+        version_ihl: { ref: "version_ihl" },
+        total_length: { ref: "total_length" },
+      },
       fields: [
         { name: "version_ihl", type: "u8", role: "static" },
         { name: "dscp_ecn", type: "u8" },

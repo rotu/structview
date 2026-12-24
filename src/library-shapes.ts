@@ -12,7 +12,7 @@ import {
   OFFSET as importedOFFSET,
 } from "./internals.ts"
 import type { StructSource } from "./layout.ts"
-import type { Interpretation, Items, Locate, Make } from "./library-interpret.ts"
+import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
 import type { Shape } from "./library.ts"
 import type { Frame } from "./library-plan.ts"
 
@@ -122,9 +122,9 @@ export const structView: ShapedInterpretation<"view"> = {
     viewClasses.set(make, View)
     return make
   },
-  entry(name, make, locate) {
+  entry(name, make, source) {
     const View = viewClasses.get(make)!
-    View[LOCATE] = locate
+    View[SOURCE] = source
     Object.defineProperty(View, "name", { value: name, configurable: true })
     return View
   },
@@ -139,20 +139,27 @@ export const structView: ShapedInterpretation<"view"> = {
 /** The class of the views that each function from `structView.struct` makes */
 const viewClasses = new WeakMap<Make, ReturnType<typeof structClass>>()
 
-/** How a class finds where everything is in a source: given once the library is bound */
-const LOCATE: unique symbol = Symbol("structview.locate")
+/** Where a class gets the bytes of its views from: given once the library is bound */
+const SOURCE: unique symbol = Symbol("structview.source")
+
+/** @throws {TypeError} If it is not a view that `structView` makes */
+export function frameOfView(view: Struct): Frame {
+  const frame = (view as unknown as Partial<Framed>)[FRAME]
+  if (frame === undefined) throw new TypeError("Expected a struct view that bind made")
+  return frame
+}
 
 /**
  * The class of a struct type. `new` views a source that holds exactly one; views nested in others
  * are made without it, as those of other classes are (`viewMaker` in internals.ts).
  */
 function structClass() {
-  return class View extends Struct {
+  class View extends Struct {
     /** Only a named type has one: a struct written in place is not made by itself */
-    static [LOCATE]: Locate | undefined
+    static [SOURCE]: Source | undefined
 
     constructor(source: StructSource) {
-      const frame = View[LOCATE]!(source, true)
+      const frame = View[SOURCE]!.locate(source, true)
       const { dataView, byteOffset, byteLength } = frame
       super({ buffer: dataView.buffer, byteOffset, byteLength })
       ;(this as unknown as Framed)[FRAME] = frame
@@ -161,10 +168,19 @@ function structClass() {
       return new this(source)
     }
     static readPrefix(source: StructSource): unknown {
-      const { dataView, byteOffset, byteLength } = View[LOCATE]!(source, false)
+      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
       return new this({ buffer: dataView.buffer, byteOffset, byteLength })
     }
   }
+  // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
+  Object.defineProperty(View, "alloc", {
+    value(this: typeof View, params?: object) {
+      return new this(View[SOURCE]!.allocate(params))
+    },
+    writable: true,
+    configurable: true,
+  })
+  return View
 }
 
 function arrayViewClass({ count, get, set }: Items): { readonly prototype: object } {

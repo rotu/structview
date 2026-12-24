@@ -18,6 +18,7 @@ import { bind } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
 import { json, object, structView } from "#src/library-shapes.ts"
 import { standard, standardTypes } from "#src/library-standard.ts"
+import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { bmp } from "./formats/bmp.schema.ts"
@@ -42,12 +43,18 @@ const packets = {
       ],
     },
     Name: {
+      params: { n: { ref: "n" } },
       fields: [
         { name: "n", type: "u8", role: "static" },
         { name: "text", type: "utf8", size: { ref: "n" } },
       ],
     },
     Packet: {
+      params: {
+        count: { ref: "info.count" },
+        width: { ref: "info.width" },
+        size: { space: true },
+      },
       fields: [
         { name: "start", type: "Magic" },
         { name: "version", type: "Version" },
@@ -68,7 +75,7 @@ const packets = {
         },
         { name: "names", type: { array: "Name", length: { ref: "info.count" } } },
         { name: "id", type: "u64le" },
-        { name: "sum", type: "Sum" },
+        { name: "sum", type: "Sum", args: [{ span: [{ offset: "start" }, { end: "id" }] }] },
         { name: "extra", type: "u8", optional: true },
       ],
     },
@@ -129,6 +136,7 @@ const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
   dv.setUint32(10, 54, true)
   dv.setInt32(18, 3, true)
   dv.setInt32(22, 2, true)
+  dv.setUint16(26, 1, true)
   dv.setUint16(28, 24, true)
 }
 
@@ -200,7 +208,13 @@ describe("the interpretations agree", () => {
       ...environment,
       types: {
         ...environment.types,
-        u16le: { ...u16le, read: (dv: DataView, at: number) => double(u16le.read(dv, at)) },
+        u16le: {
+          size: 2,
+          read: (dv: DataView, at: number) => double(u16le.read(dv, at)),
+          // What it writes reads back the same, and a fixed value is mapped as others are
+          write: (dv: DataView, at: number, value: number) => u16le.write(dv, at, value / 2),
+          parse: (value: unknown) => double(u16le.parse(value)),
+        },
       },
     }
     expect(bind(packets, doubled, object).Packet.read(packetBytes)).toEqual({
@@ -421,10 +435,19 @@ describe("json", () => {
 
 // ---- where things are ---------------------------------------------------------------------------
 
-/** Read a struct of these fields, over the basic types */
-function readFields(fields: readonly object[], bytes: readonly number[], size?: unknown): unknown {
+/** Read a struct of these fields, over the basic types. Its params are all that it can have. */
+function readFields(
+  fields: readonly { name: string; role?: string; [more: string]: unknown }[],
+  bytes: readonly number[],
+  size?: unknown,
+): unknown {
+  const statics = fields.filter((f) => f.role === "static")
+  const params = {
+    space: { space: true },
+    ...Object.fromEntries(statics.map((f) => [f.name, { ref: f.name }])),
+  }
   const library = {
-    types: { ...standardTypes, S: { fields, ...(size !== undefined && { size }) } },
+    types: { ...standardTypes, S: { fields, params, ...(size !== undefined && { size }) } },
   } as unknown as Library & { types: { S: { fields: [] } } }
   return bind(library, standard as never, object).S.read(new Uint8Array(bytes))
 }
@@ -578,6 +601,247 @@ describe("the walk", () => {
   })
 })
 
+// ---- writing ------------------------------------------------------------------------------------
+
+describe("alloc", () => {
+  const { Packet } = bind(packets, environment)
+  const params = { count: 2, width: 1, size: 31, names: [{ n: 2 }, { n: 3 }] }
+
+  test("makes a struct from its params, and the caller fills in the rest", () => {
+    const p = Packet.alloc(params)
+    expect(p).toBeInstanceOf(Packet)
+    expect(structByteLength(p)).toBe(31)
+    // Its params and the fixed value are written, and nothing else
+    expect(decode(p)).toMatchObject({
+      start: 0x5242,
+      version: 0,
+      info: { count: 2, width: 1 },
+      names: [
+        { n: 2, text: "" },
+        { n: 3, text: "" },
+      ],
+      sum: 0,
+      extra: undefined,
+    })
+    encode(p, { ...packetValues, sum: undefined } as never)
+    expect(check(p)).toEqual(["sum"])
+    expect(update(p)).toBe(p)
+    expect(p.sum).toBe(30) // the environment's Sum is how many bytes it covers
+    expect(check(p)).toEqual([])
+    const bytes = packetBytes.slice()
+    bytes[30] = 30
+    expect(structBytes(p)).toEqual(bytes)
+  })
+
+  test("its params are typed from the library and the environment", () => {
+    type Params = NonNullable<Parameters<typeof Packet.alloc>[0]>
+    expectTypeOf<Params>().toEqualTypeOf<{
+      readonly count: number
+      readonly width: number
+      readonly size: number
+      readonly names: readonly { readonly n: number }[]
+    }>()
+    const { Point, Name } = bind(packets, environment)
+    expect(structByteLength(Point.alloc())).toBe(2)
+    expectTypeOf(Name.alloc({ n: 1 }).text).toBeString()
+    // @ts-expect-error a param is missing
+    expect(() => Name.alloc({})).toThrow(/needs the param n/)
+    // @ts-expect-error it takes none
+    expect(() => Name.alloc()).toThrow(/needs the param n/)
+    // @ts-expect-error not a param: other fields are set on the view
+    expect(() => Name.alloc({ n: 1, text: "a" })).toThrow(/takes no param text/)
+  })
+
+  test("a class that extends one makes its own", () => {
+    class Vector extends bind(packets, environment).Point {
+      get norm(): number {
+        return Math.hypot(this.x, this.y)
+      }
+    }
+    const v = Vector.alloc()
+    expectTypeOf(v).toEqualTypeOf<Vector>()
+    v.x = 3
+    v.y = 4
+    expect(v.norm).toBe(5)
+  })
+
+  test("params that do not fit are errors", () => {
+    expect(() => Packet.alloc({ ...params, size: 40 })).toThrow(/is 32 bytes, but it is given 40/)
+    expect(() => Packet.alloc({ ...params, size: 20 })).toThrow(RangeError)
+    expect(() => Packet.alloc({ ...params, size: -1 })).toThrow(/not a non-negative integer/)
+    expect(() => Packet.alloc({ ...params, names: [{ n: 2 }] })).toThrow(/names has 2 items|needs/)
+    // more than its field can hold
+    const { Name } = bind(packets, environment)
+    expect(() => Name.alloc({ n: 300 })).toThrow(/n cannot hold 300/)
+    expect(() => Name.alloc({ n: 1.5 })).toThrow(RangeError)
+  })
+
+  test("IPv4 and BMP", () => {
+    const { Ipv4 } = bind(ipv4, ipv4Environment)
+    const packet = Ipv4.alloc({ version_ihl: 0x46, total_length: 28 })
+    expect([packet.options.length, packet.payload.length]).toEqual([4, 4])
+    packet.options.set([9, 8, 7, 6])
+    packet.payload.set([1, 2, 3, 4])
+    expect(structBytes(packet)).toEqual(ipv4Bytes)
+    expect(() => Ipv4.alloc({ version_ihl: 0x46, total_length: 20 })).toThrow(RangeError)
+
+    const { Bitmap } = bind(bmp, bmpEnvironment)
+    const image = Bitmap.alloc({ pixel_offset: 54, width: 3, height: 2, bits_per_pixel: 24 })
+    expect([image.file.magic, image.info.planes]).toEqual([0x4d42, 1])
+    encode(image, decode(new Bitmap(bmpBytes)) as never)
+    // the padding of a row is not in any field
+    expect(decode(image)).toEqual(decode(new Bitmap(bmpBytes)))
+    expect(check(image)).toEqual([])
+  })
+})
+
+describe("check and update", () => {
+  const sum = (covered: Uint8Array) => covered.reduce((a, b) => (a + b) & 0xff, 0)
+  const u8 = { size: 1 }
+  const Sum = { base: "u8", args: ["bytes"] } as const
+  const env = {
+    types: {
+      ...standard.types,
+      Sum: { value: sum },
+      Twice: { value: (n: number) => n * 2 },
+      Even: { accepts: (n: number) => n % 2 === 0 },
+    },
+    calcs: { less: (a: number, b: number) => a - b },
+  }
+
+  test("list what does not hold by path, in items and nested structs too", () => {
+    const library = {
+      types: {
+        u8,
+        Sum,
+        Even: { base: "u8" },
+        Item: {
+          fields: [
+            { name: "tag", type: { base: "u8", value: 7 } },
+            { name: "even", type: "Even" },
+          ],
+        },
+        S: {
+          fields: [
+            { name: "items", type: { array: "Item", length: 2 } },
+            { name: "zeros", type: { array: { base: "u8", value: 0 }, length: 2 } },
+            { name: "in", type: { fields: [{ name: "tag", type: { base: "u8", value: 9 } }] } },
+            { name: "sum", type: "Sum", args: [{ span: [0, { end: "in" }] }] },
+          ],
+        },
+      },
+    } as const
+    const { S } = bind(library, env)
+    const s = new S(new Uint8Array([7, 2, 6, 3, 0, 5, 1, 24]))
+    expect(check(s)).toEqual(["items.1.tag", "items.1.even", "zeros.1", "in.tag"])
+    // and reading them is no error
+    expect(s.items.item(1).tag).toBe(6)
+    update(s)
+    // It writes what it knows. Nothing says which even number it should be.
+    expect(structBytes(s)).toEqual(new Uint8Array([7, 2, 7, 3, 0, 0, 9, 28]))
+    expect(check(s)).toEqual(["items.1.even"])
+    expect(check(s.items.item(1))).toEqual(["even"])
+    // The fields of a struct written in place can depend on what is around it
+    expect(() => check(s.in)).toThrow(/in is a part of a struct/)
+    expect(structBytes(S.alloc())).toEqual(new Uint8Array([7, 0, 7, 0, 0, 0, 9, 0]))
+  })
+
+  test("a value worked out from others that are worked out comes after them", () => {
+    const library = {
+      types: {
+        u8,
+        Sum,
+        Twice: { base: "u8", args: ["number"] },
+        Inner: {
+          fields: [
+            { name: "a", type: "u8" },
+            { name: "sum", type: "Sum", args: [{ span: [0, { end: "a" }] }] },
+          ],
+        },
+        S: {
+          fields: [
+            { name: "all", type: "Sum", args: [{ span: [{ end: "all" }, { end: "inner" }] }] },
+            { name: "of_n", type: "Twice", args: [{ ref: "more.n" }] },
+            {
+              name: "more",
+              type: { fields: [{ name: "n", type: "Twice", args: [{ ref: "m" }] }] },
+            },
+            { name: "m", type: "u8" },
+            { name: "inner", type: "Inner" },
+          ],
+        },
+      },
+    } as const
+    const { S } = bind(library, env)
+    const s = S.alloc()
+    s.m = 3
+    s.inner.a = 1
+    update(s)
+    expect(structBytes(s)).toEqual(new Uint8Array([12 + 6 + 3 + 1 + 1, 12, 6, 3, 1, 1]))
+    expect(check(s)).toEqual([])
+  })
+
+  test("a value worked out from itself is an error", () => {
+    const S = {
+      fields: [{ name: "sum", type: "Sum", args: [{ span: [0, { end: "sum" }] }] }],
+    } as const
+    const view = new (bind({ types: { u8, Sum, S } }, env).S)(new Uint8Array(1))
+    expect(() => update(view)).toThrow(/sum is worked out from itself/)
+  })
+
+  test("arguments can be numbers, positions, and calcs", () => {
+    const library = {
+      types: {
+        u8,
+        u16le: { size: 2 },
+        Twice: { base: "u8", args: ["number"] },
+        S: {
+          fields: [
+            { name: "a", type: "u16le" },
+            { name: "end", type: "Twice", args: [{ end: "a" }] },
+            { name: "of", type: "Twice", args: [{ calc: "less", args: [{ ref: "a" }, 1] }] },
+          ],
+        },
+      },
+      calcs: { less: { args: ["number", "number"] } },
+    } as const
+    const s = new (bind(library, env).S)(new Uint8Array([11, 0, 0, 0]))
+    update(s)
+    expect([s.end, s.of]).toEqual([4, 20])
+  })
+
+  test("fixed values are written as JSON can", () => {
+    const fixed = (base: string, value: unknown, more: object = {}) => ({
+      types: {
+        ...standardTypes,
+        S: { fields: [{ name: "a", type: { base, value }, ...more }] },
+      },
+    })
+    const bytesOf = (library: object) => {
+      const { S } = bind(library as { types: { S: { fields: [] } } }, standard as never)
+      return [...structBytes((S as unknown as { alloc(): Struct }).alloc())]
+    }
+    expect(bytesOf(fixed("bytes", "89504e47", { size: 4 }))).toEqual([0x89, 0x50, 0x4e, 0x47])
+    expect(bytesOf(fixed("utf8", "RIFF", { size: 4 }))).toEqual([0x52, 0x49, 0x46, 0x46])
+    expect(bytesOf(fixed("u64le", "18446744073709551615"))).toEqual(Array(8).fill(255))
+    expect(bytesOf(fixed("i64le", -2))).toEqual([254, ...Array<number>(7).fill(255)])
+    expect(bytesOf(fixed("f32be", 0.1))).toEqual([0x3d, 0xcc, 0xcc, 0xcd])
+    expect(bytesOf(fixed("f32be", "-Infinity"))).toEqual([0xff, 0x80, 0, 0])
+    expect(bytesOf(fixed("bool", true))).toEqual([1])
+    // What the type cannot hold, or is not in that form, is an error when it is bound
+    expect(() => bytesOf(fixed("u8", 300))).toThrow(/cannot hold 300/)
+    expect(() => bytesOf(fixed("i8", 200))).toThrow(/cannot hold 200/)
+    expect(() => bytesOf(fixed("u64le", "18446744073709551616"))).toThrow(/cannot hold/)
+    expect(() => bytesOf(fixed("u8", "7"))).toThrow(/"7", not an integer/)
+    expect(() => bytesOf(fixed("bytes", "89504e4", { size: 4 }))).toThrow(/hexadecimal/)
+    expect(() => bytesOf(fixed("bytes", "8950", { size: 4 }))).toThrow(/is 4 bytes/)
+  })
+
+  test("take only views that bind makes", () => {
+    expect(() => check(new Struct(new Uint8Array(1)))).toThrow(TypeError)
+  })
+})
+
 describe("binding checks a library", () => {
   const fails = (types: object, error: RegExp, more: object = {}) => {
     const library = { types: { ...standardTypes, ...types }, ...more } as unknown as Library
@@ -635,17 +899,64 @@ describe("binding checks a library", () => {
     )
   })
 
-  test("a field of an item written in place has no one value to read", () => {
-    const item = {
-      fields: [
-        { name: "n", type: "u8", role: "static" },
-        { name: "text", type: "utf8", size: { ref: "items[].n" } },
-      ],
+  test("a struct lists as its params all that its layout reads", () => {
+    const n = { name: "n", type: "u8", role: "static" }
+    const data = { name: "data", type: "bytes", size: { ref: "n" } }
+    fails({ S: { fields: [n, data] } }, /reads n, so its params must list it, as { "ref": "n" }/)
+    fails({ S: { fields: [{ name: "all", type: "bytes" }] } }, /as { "space": true }/)
+    fails({ S: { fields: [{ name: "a", type: "u8", optional: true }] } }, /depends on the space/)
+    // so does one that holds such a struct
+    const Rest = { fields: [{ name: "all", type: "bytes" }], params: { size: { space: true } } }
+    fails({ Rest, S: { fields: [{ name: "rest", type: "Rest" }] } }, /The layout of S depends/)
+    // but not one that gives it its size
+    const sized = { fields: [{ name: "rest", type: "Rest", size: 4 }] }
+    expect(() =>
+      bind({ types: { bytes: {}, Rest, S: sized } } as Library, standard as never),
+    ).not.toThrow()
+    const a = { name: "a", type: "u8" }
+    fails({ S: { fields: [a], params: { a: { ref: "a" } } } }, /a is not a read-only field/)
+    const fixed = { name: "a", type: { base: "u8", value: 1 } }
+    fails({ S: { fields: [fixed], params: { a: { ref: "a" } } } }, /always has one value/)
+    const inner = { name: "in", type: { fields: [n], params: { n: { ref: "in.n" } } } }
+    fails({ S: { fields: [inner] } }, /lists params, but it has no name/)
+  })
+
+  test("what works a field's value out is given what it takes", () => {
+    const Sum = { base: "u8", args: ["bytes"] }
+    const failsWith = (args: unknown, error: RegExp, more: object = {}) => {
+      const fields = [
+        { name: "a", type: "u8" },
+        { name: "sum", type: "Sum", args, ...more },
+      ]
+      const library = { types: { u8: { size: 1 }, Sum, S: { fields } } } as unknown as Library
+      const env = { types: { u8: standard.types.u8, Sum: { value: () => 0 } } }
+      expect(() => bind(library, env as never)).toThrow(error)
     }
-    fails(
-      { S: { fields: [{ name: "items", type: { array: item } }] } },
-      /give the item's type a name/,
+    failsWith(undefined, /gives its type 0 args, not 1/)
+    failsWith([1], /its type takes bytes: a span/)
+    failsWith([{ span: [0, { end: "b" }] }], /no such member/)
+    failsWith([{ span: [0, { ref: "b" }] }], /which is not a field/)
+    failsWith([{ span: [0, { space: true }] }], /reads the space/)
+    fails({ Sum }, /Sum has a base and no value/)
+    const { u8 } = standard.types
+    const library = { types: { u8: { size: 1 }, Sum } } as const
+    // @ts-expect-error it takes bytes, so something works it out
+    expect(() => bind(library, { types: { u8, Sum: { accepts: () => true } } })).toThrow(
+      /nothing works its value out/,
     )
+  })
+
+  test("a field of an item written in place has no one value to read", () => {
+    const n = { name: "n", type: "u8" }
+    const text = { name: "text", type: "utf8", size: { ref: "items[].n" } }
+    const failsWith = (...fields: object[]) =>
+      fails(
+        { S: { fields: [{ name: "items", type: { array: { fields } } }] } },
+        /give the item's type a name/,
+      )
+    failsWith(n, text)
+    // so it is not static either: nothing could write it
+    failsWith({ ...n, role: "static" })
   })
 
   test("a type that contains itself is not supported yet", () => {

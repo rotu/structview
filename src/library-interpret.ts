@@ -57,13 +57,17 @@ export interface Interpretation {
    *
    * @param name The type's name
    * @param make What `struct` gave for it
-   * @param locate Finds where everything is in a source, which must be filled if `exact`
    */
-  entry?(name: string, make: (struct: Frame) => unknown, locate: Locate): unknown
+  entry?(name: string, make: (struct: Frame) => unknown, source: Source): unknown
 }
 
-/** Where everything in a struct is, in the bytes it is read from */
-export type Locate = (source: StructSource, exact: boolean) => Frame
+/** Where the bytes of a struct come from */
+export interface Source {
+  /** Where everything is in the bytes it is read from, which it must fill if `exact` */
+  readonly locate: (source: StructSource, exact: boolean) => Frame
+  /** The bytes of a new one */
+  readonly allocate: (params?: object) => Uint8Array<ArrayBuffer>
+}
 
 /** What makes a struct or an array of a plan, from its frame */
 export type Make = (frame: Frame) => unknown
