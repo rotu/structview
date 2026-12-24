@@ -2549,6 +2549,7 @@ function sizedBy(e: Entry, ctx: Ctx, frame: Frame, room: number): number {
  */
 function restSize(e: Entry, room: number): number {
   if (room === Infinity) throw new TypeError(`${e.path} takes the rest of a space that has no size`)
+  if (room < 0) throw new RangeError(`${e.path} starts ${-room} bytes past the end of its struct`)
   return room
 }
 

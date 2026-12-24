@@ -368,6 +368,16 @@ describe("positions, and the struct's size", () => {
     expect(() => alloc(Chunk, { size: 1 })).toThrow(RangeError)
   })
 
+  test("a member that takes the rest must start in the struct", () => {
+    const Chunk = le.obj((d) => {
+      const size = d.static(d.u8)
+      return { params: { size }, byteLength: size, fields: { size, body: d.abs(2, d.bytes()) } }
+    })
+    expect(view(Chunk, new Uint8Array([2, 0])).body.length).toBe(0)
+    expect(() => view(Chunk, new Uint8Array([1]))).toThrow(/body starts 1 bytes past the end/)
+    expect(() => alloc(Chunk, { size: 1 })).toThrow(RangeError)
+  })
+
   test("an offset reads only read-only fields, and must not be negative", () => {
     expect(() =>
       le.obj((d) => {
