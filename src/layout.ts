@@ -134,7 +134,7 @@ export interface BytesInfo extends TypeInfoBase {
 export interface ArrayInfo extends Omit<TypeInfoBase, "byteLength"> {
   readonly kind: "array"
   /** The items' type */
-  readonly of: ArrayItemType | AnyMember
+  readonly of: AnyMember
   /** Number of items, if the array gives it */
   readonly length: SizeInfo | undefined
   /**

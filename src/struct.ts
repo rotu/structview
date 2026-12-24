@@ -1990,7 +1990,10 @@ class Definition {
 
   arrayInfo(e: Entry): ArrayInfo {
     const node = e.node as ArrayNode
-    const of = (e.child === undefined || e.separate ? node.of : e.child.handle) as AnyMember
+    // A scope's scalar type, `d.u16`, as the type it stands for, `le.u16`
+    const item =
+      typeof node.of === "function" && SCALAR_OF in node.of ? scalarOf(node.of, "of") : node.of
+    const of = (e.child === undefined || e.separate ? item : e.child.handle) as AnyMember
     const a = e.array!
     const stride =
       a.strideInput === undefined

@@ -14,6 +14,7 @@ import {
   layoutOf,
   structByteLength,
   update,
+  type ArrayInfo,
   type Scope,
   type Value,
 } from "#src/mod.ts"
@@ -815,6 +816,17 @@ describe("array items", () => {
     expect(() => S.alloc({ n: 2, size: 9 })).toThrow(RangeError)
     const Fixed = le.struct({ xy: le.array(le.u8, { length: 2 }) })
     expect(Fixed.alloc().xy.length).toBe(2)
+  })
+
+  test("layout information gives the items' type, for a scope's scalar type too", () => {
+    const S = le.obj((d) => ({
+      fields: { a: d.array(d.u16, { length: 2 }), b: d.array(le.u16, { length: 2 }) },
+    }))
+    for (const member of S[layout].members) {
+      const info = layoutOf(member.type) as ArrayInfo
+      expect(info.of).toBe(le.u16)
+      expect(layoutOf(info.of)).toMatchObject({ kind: "scalar", name: "u16", endian: "little" })
+    }
   })
 
   test("a field in an array's item is not a param, and a class with field params is no item", () => {
