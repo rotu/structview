@@ -4,7 +4,7 @@
  *   are laid out or accessed.
  */
 
-import { isArrayView, type ScalarArray, type StructArray } from "./arrays.ts"
+import { isArrayView } from "./arrays.ts"
 import { Struct } from "./core.ts"
 import { isStaticField } from "./struct.ts"
 
@@ -12,6 +12,9 @@ type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
 /** To TypeScript, a typed array has all that a `Struct` does; this tells them apart */
 type NotBytes<V> = V extends ArrayBufferView ? never : unknown
+
+/** An array of any kind: its items are values, or structs */
+type ArrayOfItems<Item> = Struct & { readonly length: number; item(index: number): Item }
 
 /** The names of a struct's properties, without its methods */
 type FieldName<V, K extends keyof V> = K extends keyof Struct
@@ -26,13 +29,11 @@ type FieldName<V, K extends keyof V> = K extends keyof Struct
  */
 export type Plain<V> = V extends Primitive | ArrayBufferView
   ? V
-  : V extends ScalarArray<infer T>
-    ? T[]
-    : V extends StructArray<infer Item>
-      ? Plain<Item>[]
-      : V extends Struct
-        ? { -readonly [K in keyof V as FieldName<V, K>]: Plain<V[K]> }
-        : V
+  : V extends ArrayOfItems<infer Item>
+    ? Plain<Item>[]
+    : V extends Struct
+      ? { -readonly [K in keyof V as FieldName<V, K>]: Plain<V[K]> }
+      : V
 
 /**
  * What `encode` takes for a struct `V`: an object of any of its members. What `decode` gives for it
@@ -40,13 +41,11 @@ export type Plain<V> = V extends Primitive | ArrayBufferView
  */
 export type Encodable<V> = V extends Primitive | ArrayBufferView
   ? V
-  : V extends ScalarArray<infer T>
-    ? Iterable<T> & { readonly length: number }
-    : V extends StructArray<infer Item>
-      ? Iterable<Encodable<Item>> & { readonly length: number }
-      : V extends Struct
-        ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
-        : V
+  : V extends ArrayOfItems<infer Item>
+    ? Iterable<Encodable<Item>> & { readonly length: number }
+    : V extends Struct
+      ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
+      : V
 
 /**
  * Copy a struct's values out into a plain object: the structs in it to plain objects, its arrays to
