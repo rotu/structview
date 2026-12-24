@@ -105,6 +105,7 @@ describe("GLB", () => {
         u8: { size: 1 },
         f32le: { size: 4 },
         Vec3: {
+          type: "struct",
           fields: {
             x: { at: 0, type: "f32le" },
             y: { at: 4, type: "f32le" },
@@ -112,12 +113,13 @@ describe("GLB", () => {
           },
         },
         Vertex: {
+          type: "struct",
           fields: {
             position: { type: "Vec3", at: position!.byteOffset },
-            color: { type: { array: "u8", length: 4 }, at: color!.byteOffset },
+            color: { type: "array", of: "u8", length: 4, at: color!.byteOffset },
           },
         },
-        Vertices: { array: "Vertex", length: position!.count, stride: byteStride },
+        Vertices: { type: "array", of: "Vertex", length: position!.count, stride: byteStride },
       },
     } as const
     const read = bind(mesh, standard).Vertices.read(glb.chunks.item(0).data)

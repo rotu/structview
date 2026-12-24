@@ -12,6 +12,7 @@ export const ipv4 = {
     u32be: { size: 4 },
     bytes: {},
     Ipv4: {
+      type: "struct",
       size: { ref: "total_length" },
       params: ["version_ihl", "total_length"],
       fields: {
@@ -30,7 +31,7 @@ export const ipv4 = {
           type: "bytes",
           size: { calc: "ihl_options", args: [{ ref: "version_ihl" }] },
         },
-        payload: { type: "bytes" },
+        payload: { at: { end: "options" }, type: "bytes" },
       },
     },
   },

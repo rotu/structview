@@ -24,16 +24,18 @@ const packets = {
     u64le: { size: 8 },
     utf8: {},
     bytes: {},
-    Magic: { base: "u16le", value: 21058 },
+    Magic: { type: "u16le", value: 21058 },
     Sum: { base: "u8", args: ["bytes"] },
     Version: { base: "u8" },
     Point: {
+      type: "struct",
       fields: {
         x: { at: 0, type: "u8" },
         y: { at: 1, type: "u8" },
       },
     },
     Name: {
+      type: "struct",
       params: ["n"],
       fields: {
         n: { at: 0, type: "u8", role: "static" },
@@ -41,6 +43,7 @@ const packets = {
       },
     },
     Packet: {
+      type: "struct",
       params: [
         { name: "count", ref: "info.count" },
         { name: "width", ref: "info.width" },
@@ -51,22 +54,28 @@ const packets = {
         version: { at: 2, type: "Version" },
         info: {
           at: 3,
-          type: {
-            fields: {
-              count: { at: 0, type: "u8", role: "static" },
-              width: { at: 1, type: "u8", role: "static" },
-            },
+          type: "struct",
+          fields: {
+            count: { at: 0, type: "u8", role: "static" },
+            width: { at: 1, type: "u8", role: "static" },
           },
         },
         origin: { at: 5, type: "Point" },
-        points: { at: 7, type: { array: "Point", length: { ref: "info.count" } } },
+        points: { at: 7, type: "array", of: "Point", length: { ref: "info.count" } },
         tags: {
-          type: { array: "u16le", length: { calc: "twice", args: [{ ref: "info.width" }] } },
+          at: { end: "points" },
+          type: "array",
+          of: "u16le",
+          length: { calc: "twice", args: [{ ref: "info.width" }] },
         },
-        names: { type: { array: "Name", length: { ref: "info.count" } } },
-        id: { type: "u64le" },
-        sum: { type: "Sum", args: [{ span: [{ offset: "start" }, { end: "id" }] }] },
-        extra: { type: "u8", optional: true },
+        names: { at: { end: "tags" }, type: "array", of: "Name", length: { ref: "info.count" } },
+        id: { at: { end: "names" }, type: "u64le" },
+        sum: {
+          at: { end: "id" },
+          type: "Sum",
+          args: [{ span: [{ offset: "start" }, { end: "id" }] }],
+        },
+        extra: { at: { end: "sum" }, type: "u8", optional: true },
       },
     },
   },
@@ -234,8 +243,11 @@ describe("an interpretation says only what a struct and an array become", () => 
     const nested = {
       types: {
         u16le: { size: 2 },
-        Row: { fields: { cells: { at: 0, type: { array: "u16le", length: 2 } } } },
-        Table: { fields: { rows: { at: 0, type: { array: "Row", length: 2 } } } },
+        Row: {
+          type: "struct",
+          fields: { cells: { at: 0, type: "array", of: "u16le", length: 2 } },
+        },
+        Table: { type: "struct", fields: { rows: { at: 0, type: "array", of: "Row", length: 2 } } },
       },
     } as const
     const bytes = new Uint8Array(8).fill(0xff)
@@ -428,8 +440,11 @@ function readFields(
   const statics = Object.keys(fields).filter((name) => fields[name]!.role === "static")
   const params = [{ name: "space", space: true }, ...statics]
   const library = {
-    types: { ...standardTypes, S: { fields, params, ...(size !== undefined && { size }) } },
-  } as unknown as Library & { types: { S: { fields: {} } } }
+    types: {
+      ...standardTypes,
+      S: { type: "struct", fields, params, ...(size !== undefined && { size }) },
+    },
+  } as unknown as Library & { types: { S: { type: "struct"; fields: {} } } }
   return bind(library, standard as never, object).S.read(new Uint8Array(bytes))
 }
 
@@ -474,7 +489,7 @@ describe("the walk", () => {
         {
           n: { at: 0, type: "u8", role: "static" },
           a: { at: { ref: "n" }, type: "u8" },
-          b: { type: "u8" },
+          b: { at: { end: "a" }, type: "u8" },
         },
         [2, 9, 3, 4],
       ),
@@ -494,7 +509,7 @@ describe("the walk", () => {
   test("a struct can give its own size, which a member that takes the rest fills", () => {
     const fields = {
       n: { at: 0, type: "u8", role: "static" },
-      rest: { at: 1, type: { array: "u8" } },
+      rest: { at: 1, type: "array", of: "u8" },
     }
     expect(readFields(fields, [3, 7, 8], { ref: "n" })).toEqual({ n: 3, rest: [7, 8] })
     expect(() => readFields(fields, [4, 7, 8], { ref: "n" })).toThrow(/needs 4 bytes/)
@@ -502,27 +517,63 @@ describe("the walk", () => {
   })
 
   test("a place of a given size holds a struct that fills it", () => {
-    const Pair = {
-      fields: {
-        a: { at: 0, type: "u8" },
-        b: { at: 1, type: "u8", optional: true },
+    const library = {
+      types: {
+        u8: { size: 1 },
+        Pair: {
+          type: "struct",
+          params: [{ name: "size", space: true }],
+          fields: {
+            a: { at: 0, type: "u8" },
+            b: { at: 1, type: "u8", optional: true },
+          },
+        },
+        S: {
+          type: "struct",
+          params: ["n"],
+          fields: {
+            n: { at: 0, type: "u8", role: "static" },
+            pair: { at: 1, type: "Pair", size: { ref: "n" } },
+            z: { at: { end: "pair" }, type: "u8" },
+          },
+        },
       },
-    }
+    } as const
+    const { S } = bind(library, standard, object)
+    const read = (...bytes: number[]) => S.read(new Uint8Array(bytes))
+    expect(read(1, 5, 9)).toEqual({ n: 1, pair: { a: 5 }, z: 9 })
+    expect(read(2, 5, 6, 9)).toEqual({ n: 2, pair: { a: 5, b: 6 }, z: 9 })
+    expect(() => read(3, 5, 6, 7, 9)).toThrow(/pair is 2 bytes, but its place is 3/)
+  })
+
+  test("a struct written in place has the size it says, which can be more than its fields", () => {
     const fields = {
-      n: { at: 0, type: "u8", role: "static" },
-      pair: { at: 1, type: Pair, size: { ref: "n" } },
-      z: { type: "u8" },
+      pair: {
+        at: 0,
+        type: "struct",
+        size: { ref: "pair.n" },
+        fields: { n: { at: 0, type: "u8", role: "static" }, a: { at: 1, type: "u8" } },
+      },
+      z: { at: { end: "pair" }, type: "u8" },
     }
-    expect(readFields(fields, [1, 5, 9])).toEqual({ n: 1, pair: { a: 5 }, z: 9 })
-    expect(readFields(fields, [2, 5, 6, 9])).toEqual({ n: 2, pair: { a: 5, b: 6 }, z: 9 })
-    expect(() => readFields(fields, [3, 5, 6, 7, 9])).toThrow(/pair is 2 bytes, but its place is 3/)
+    const library = {
+      types: {
+        ...standardTypes,
+        S: { type: "struct", params: [{ name: "n", ref: "pair.n" }], fields },
+      },
+    } as unknown as Library & { types: { S: { type: "struct"; fields: {} } } }
+    const { S } = bind(library, standard as never, object)
+    const read = (...bytes: number[]) => S.read(new Uint8Array(bytes))
+    expect(read(2, 5, 9)).toEqual({ pair: { n: 2, a: 5 }, z: 9 })
+    expect(read(4, 5, 0, 0, 9)).toEqual({ pair: { n: 4, a: 5 }, z: 9 })
+    expect(() => read(1, 5, 9)).toThrow(/pair.a needs 1 bytes, but only 0/)
   })
 
   test("an array of structs whose size a field outside them gives", () => {
-    const row = { fields: { cells: { at: 0, type: "bytes", size: { ref: "w" } } } }
+    const row = { type: "struct", fields: { cells: { at: 0, type: "bytes", size: { ref: "w" } } } }
     const fields = {
       w: { at: 0, type: "u8", role: "static" },
-      rows: { at: 1, type: { array: row } },
+      rows: { at: 1, type: "array", of: row },
     }
     expect(readFields(fields, [2, 1, 2, 3, 4])).toEqual({
       w: 2,
@@ -536,7 +587,7 @@ describe("the walk", () => {
   test("a count too large for the bytes is an error before anything is read", () => {
     const fields = {
       n: { at: 0, type: "u32le", role: "static" },
-      xs: { at: 4, type: { array: "u16le", length: { ref: "n" } } },
+      xs: { at: 4, type: "array", of: "u16le", length: { ref: "n" } },
     }
     expect(() => readFields(fields, [255, 255, 255, 255])).toThrow(/needs 8589934590 bytes/)
   })
@@ -657,16 +708,18 @@ describe("check and update", () => {
         Sum,
         Even: { base: "u8" },
         Item: {
+          type: "struct",
           fields: {
-            tag: { at: 0, type: { base: "u8", value: 7 } },
+            tag: { at: 0, type: "u8", value: 7 },
             even: { at: 1, type: "Even" },
           },
         },
         S: {
+          type: "struct",
           fields: {
-            items: { at: 0, type: { array: "Item", length: 2 } },
-            zeros: { at: 4, type: { array: { base: "u8", value: 0 }, length: 2 } },
-            in: { at: 6, type: { fields: { tag: { at: 0, type: { base: "u8", value: 9 } } } } },
+            items: { at: 0, type: "array", of: "Item", length: 2 },
+            zeros: { at: 4, type: "array", of: { type: "u8", value: 0 }, length: 2 },
+            in: { at: 6, type: "struct", fields: { tag: { at: 0, type: "u8", value: 9 } } },
             sum: { at: 7, type: "Sum", args: [{ span: [0, { end: "in" }] }] },
           },
         },
@@ -694,18 +747,21 @@ describe("check and update", () => {
         Sum,
         Twice: { base: "u8", args: ["number"] },
         Inner: {
+          type: "struct",
           fields: {
             a: { at: 0, type: "u8" },
             sum: { at: 1, type: "Sum", args: [{ span: [0, { end: "a" }] }] },
           },
         },
         S: {
+          type: "struct",
           fields: {
             all: { at: 0, type: "Sum", args: [{ span: [{ end: "all" }, { end: "inner" }] }] },
             of_n: { at: 1, type: "Twice", args: [{ ref: "more.n" }] },
             more: {
               at: 2,
-              type: { fields: { n: { at: 0, type: "Twice", args: [{ ref: "m" }] } } },
+              type: "struct",
+              fields: { n: { at: 0, type: "Twice", args: [{ ref: "m" }] } },
             },
             m: { at: 3, type: "u8" },
             inner: { at: 4, type: "Inner" },
@@ -724,6 +780,7 @@ describe("check and update", () => {
 
   test("a value worked out from itself is an error", () => {
     const S = {
+      type: "struct",
       fields: { sum: { at: 0, type: "Sum", args: [{ span: [0, { end: "sum" }] }] } },
     } as const
     const view = new (bind({ types: { u8, Sum, S } }, env).S)(new Uint8Array(1))
@@ -737,6 +794,7 @@ describe("check and update", () => {
         u16le: { size: 2 },
         Twice: { base: "u8", args: ["number"] },
         S: {
+          type: "struct",
           fields: {
             a: { at: 0, type: "u16le" },
             end: { at: 2, type: "Twice", args: [{ end: "a" }] },
@@ -755,11 +813,14 @@ describe("check and update", () => {
     const fixed = (base: string, value: unknown, more: object = {}) => ({
       types: {
         ...standardTypes,
-        S: { fields: { a: { at: 0, type: { base, value }, ...more } } },
+        S: { type: "struct", fields: { a: { at: 0, type: base, value, ...more } } },
       },
     })
     const bytesOf = (library: object) => {
-      const { S } = bind(library as { types: { S: { fields: {} } } }, standard as never)
+      const { S } = bind(
+        library as { types: { S: { type: "struct"; fields: {} } } },
+        standard as never,
+      )
       return [...structBytes((S as unknown as { alloc(): Struct }).alloc())]
     }
     expect(bytesOf(fixed("bytes", "89504e47", { size: 4 }))).toEqual([0x89, 0x50, 0x4e, 0x47])
@@ -790,10 +851,13 @@ describe("binding checks a library", () => {
   }
 
   test("everything it uses is declared, and given", () => {
-    fails({ S: { fields: { a: { at: 0, type: "u24" } } } }, /The library has no type u24/)
+    fails(
+      { S: { type: "struct", fields: { a: { at: 0, type: "u24" } } } },
+      /The library has no type u24/,
+    )
     fails({ angle: { size: 2 } }, /The environment has no basic type angle/)
     fails({ u8: { size: 2 } }, /u8 has 2 bytes in the library, but 1 bytes in the environment/)
-    fails({ Odd: { base: "u8" } }, /Odd has a base and no value/)
+    fails({ Odd: { base: "u8" } }, /Odd has a base, so the environment must say/)
     fails({}, /The environment has no calc f/, { calcs: { f: { args: [] } } })
     const { Sum: _, ...types } = environment.types
     // @ts-expect-error Sum is missing
@@ -804,30 +868,36 @@ describe("binding checks a library", () => {
 
   test("a misspelled type is a type error too, wherever it is", () => {
     const u8 = { size: 1 }
-    const field = { types: { u8, S: { fields: { a: { at: 0, type: "u9" } } } } } as const
+    const field = {
+      types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "u9" } } } },
+    } as const
     // @ts-expect-error no type u9
     expect(() => bind(field, standard)).toThrow(/no type u9/)
     const item = {
       types: {
         u8,
-        S: { fields: { a: { at: 0, type: { array: { base: "u9", value: 1 }, length: 1 } } } },
+        S: {
+          type: "struct",
+          fields: { a: { at: 0, type: "array", of: { type: "u9", value: 1 }, length: 1 } },
+        },
       },
     } as const
     // @ts-expect-error no type u9
     expect(() => bind(item, standard, object)).toThrow(/no type u9/)
     const inCall = () =>
       // @ts-expect-error a library written in the call
-      bind({ types: { u8, S: { fields: { a: { at: 0, type: "S2" } } } } }, standard)
+      bind({ types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "S2" } } } } }, standard)
     expect(inCall).toThrow(/no type S2/)
   })
 
   test("sizes and offsets read static fields placed before them", () => {
     const sized = (ref: string, role?: string) => ({
       S: {
+        type: "struct",
         fields: {
           n: { at: 0, type: "u8", role },
           data: { at: 1, type: "bytes", size: { ref } },
-          m: { type: "u8", role: "static" },
+          m: { at: { end: "data" }, type: "u8", role: "static" },
         },
       },
     })
@@ -835,7 +905,7 @@ describe("binding checks a library", () => {
     fails(sized("m", "static"), /reads m, which is not a field placed before it/)
     fails(sized("nope", "static"), /reads nope/)
     fails(
-      { S: { fields: { a: { type: "u8", at: { end: "a" } } } } },
+      { S: { type: "struct", fields: { a: { type: "u8", at: { end: "a" } } } } },
       /reads where a is, which is not placed before it/,
     )
   })
@@ -843,42 +913,55 @@ describe("binding checks a library", () => {
   test("a struct lists as its params all that its layout reads", () => {
     const n = { at: 0, type: "u8", role: "static" }
     const data = { at: 1, type: "bytes", size: { ref: "n" } }
-    fails({ S: { fields: { n, data } } }, /reads n, so its params must list it, as "n"/)
     fails(
-      { S: { fields: { all: { at: 0, type: "bytes" } } } },
+      { S: { type: "struct", fields: { n, data } } },
+      /reads n, so its params must list it, as "n"/,
+    )
+    fails(
+      { S: { type: "struct", fields: { all: { at: 0, type: "bytes" } } } },
       /as { "name": "size", "space": true }/,
     )
-    fails({ S: { fields: { a: { at: 0, type: "u8", optional: true } } } }, /depends on the space/)
+    fails(
+      { S: { type: "struct", fields: { a: { at: 0, type: "u8", optional: true } } } },
+      /depends on the space/,
+    )
     // so does one that holds such a struct
     const Rest = {
+      type: "struct",
       fields: { all: { at: 0, type: "bytes" } },
       params: [{ name: "size", space: true }],
     }
-    fails({ Rest, S: { fields: { rest: { at: 0, type: "Rest" } } } }, /The layout of S depends/)
+    fails(
+      { Rest, S: { type: "struct", fields: { rest: { at: 0, type: "Rest" } } } },
+      /The layout of S depends/,
+    )
     // but not one that gives it its size
-    const sized = { fields: { rest: { at: 0, type: "Rest", size: 4 } } }
+    const sized = { type: "struct", fields: { rest: { at: 0, type: "Rest", size: 4 } } }
     expect(() =>
       bind({ types: { bytes: {}, Rest, S: sized } } as Library, standard as never),
     ).not.toThrow()
     const a = { at: 0, type: "u8" }
-    fails({ S: { fields: { a }, params: ["a"] } }, /a is not a read-only field/)
-    const fixed = { at: 0, type: { base: "u8", value: 1 } }
-    fails({ S: { fields: { a: fixed }, params: ["a"] } }, /always has one value/)
+    fails({ S: { type: "struct", fields: { a }, params: ["a"] } }, /a is not a read-only field/)
+    const fixed = { at: 0, type: "u8", value: 1 }
+    fails({ S: { type: "struct", fields: { a: fixed }, params: ["a"] } }, /always has one value/)
     // one in a struct written in place has a path, and so a name of its own as a param
-    const part = { at: 0, type: { fields: { n } } }
+    const part = { at: 0, type: "struct", fields: { n } }
     const sizedBy = { ...data, size: { ref: "in.n" } }
     const named = { name: "n", ref: "in.n" }
-    fails({ S: { fields: { in: part, data: sizedBy } } }, /as { "name": "n", "ref": "in.n" }/)
     fails(
-      { S: { fields: { in: part, data: sizedBy }, params: ["in.n"] } },
+      { S: { type: "struct", fields: { in: part, data: sizedBy } } },
+      /as { "name": "n", "ref": "in.n" }/,
+    )
+    fails(
+      { S: { type: "struct", fields: { in: part, data: sizedBy }, params: ["in.n"] } },
       /a path: give it a name, as { "name"/,
     )
     fails(
-      { S: { fields: { in: part, data: sizedBy }, params: [named, named] } },
+      { S: { type: "struct", fields: { in: part, data: sizedBy }, params: [named, named] } },
       /two params named n/,
     )
-    const inner = { at: 0, type: { fields: { n }, params: [{ name: "n", ref: "in.n" }] } }
-    fails({ S: { fields: { in: inner } } }, /lists params, but it has no name/)
+    const inner = { at: 0, type: "struct", fields: { n }, params: [{ name: "n", ref: "in.n" }] }
+    fails({ S: { type: "struct", fields: { in: inner } } }, /lists params, but it has no name/)
   })
 
   test("what works a field's value out is given what it takes", () => {
@@ -888,7 +971,9 @@ describe("binding checks a library", () => {
         a: { at: 0, type: "u8" },
         sum: { at: 1, type: "Sum", args, ...more },
       }
-      const library = { types: { u8: { size: 1 }, Sum, S: { fields } } } as unknown as Library
+      const library = {
+        types: { u8: { size: 1 }, Sum, S: { type: "struct", fields } },
+      } as unknown as Library
       const env = { types: { u8: standard.types.u8, Sum: { value: () => 0 } } }
       expect(() => bind(library, env as never)).toThrow(error)
     }
@@ -897,7 +982,7 @@ describe("binding checks a library", () => {
     failsWith([{ span: [0, { end: "b" }] }], /no such member/)
     failsWith([{ span: [0, { ref: "b" }] }], /which is not a field/)
     failsWith([{ span: [0, { space: true }] }], /reads the space/)
-    fails({ Sum }, /Sum has a base and no value/)
+    fails({ Sum }, /Sum has a base, so the environment must say/)
     const { u8 } = standard.types
     const library = { types: { u8: { size: 1 }, Sum } } as const
     // @ts-expect-error it takes bytes, so something works it out
@@ -911,7 +996,12 @@ describe("binding checks a library", () => {
     const text = { at: 1, type: "utf8", size: { ref: "items[].n" } }
     const failsWith = (fields: object) =>
       fails(
-        { S: { fields: { items: { at: 0, type: { array: { fields } } } } } },
+        {
+          S: {
+            type: "struct",
+            fields: { items: { at: 0, type: "array", of: { type: "struct", fields } } },
+          },
+        },
         /give the item's type a name/,
       )
     failsWith({ n, text })
@@ -920,36 +1010,104 @@ describe("binding checks a library", () => {
   })
 
   test("a type that contains itself is not supported yet", () => {
-    const kids = { array: "Node", length: 1 }
-    fails({ Node: { fields: { kids: { at: 0, type: kids } } } }, /Node > Node/)
+    const kids = { type: "array", of: "Node", length: 1 }
+    fails({ Node: { type: "struct", fields: { kids: { at: 0, ...kids } } } }, /Node > Node/)
     fails(
-      { A: { fields: { b: { at: 0, type: "B" } } }, B: { fields: { a: { at: 0, type: "A" } } } },
+      {
+        A: { type: "struct", fields: { b: { at: 0, type: "B" } } },
+        B: { type: "struct", fields: { a: { at: 0, type: "A" } } },
+      },
       /A > B > A/,
     )
   })
 
   test("nothing follows what takes the rest, and only optional members follow an optional one", () => {
-    const u8 = { type: "u8" }
+    const b = { at: { end: "a" }, type: "u8" }
     const a = { at: 0, type: "u8" }
-    fails({ S: { fields: { a: { at: 0, type: "bytes" }, b: u8 } } }, /takes the rest/)
-    fails({ S: { fields: { a: { ...a, optional: true }, b: u8 } } }, /must be optional too/)
-    fails({ S: { fields: { a, b: { at: 1, type: "u8" } }, size: 1 } }, /need 2 bytes, but its size/)
+    fails({ S: { type: "struct", fields: { a: { at: 0, type: "bytes" }, b } } }, /takes the rest/)
+    fails(
+      { S: { type: "struct", fields: { a: { ...a, optional: true }, b } } },
+      /must be optional too/,
+    )
+    fails(
+      { S: { type: "struct", fields: { a, b: { at: 1, type: "u8" } }, size: 1 } },
+      /need 2 bytes, but its size/,
+    )
   })
 
-  test("a field that always starts at the same place says where", () => {
+  test("every field says where it starts", () => {
     const a = { at: 0, type: "u16le" }
-    fails({ S: { fields: { a: { type: "u8" } } } }, /S\.a always starts at 0, .*"at": 0$/)
-    fails({ S: { fields: { a, b: { type: "u8" } } } }, /S\.b always starts at 2, .*"at": 2$/)
-    const inner = { fields: { a, b: { type: "u8" } } }
-    fails({ S: { fields: { in: { at: 0, type: inner } } } }, /S\.in\.b always starts at 2/)
-    fails({ S: { fields: { all: { at: 0, type: { array: inner } } } } }, /S\.all\[\]\.b always/)
+    const S = (fields: object) => ({ S: { type: "struct", fields } })
+    fails(S({ a: { type: "u8" } }), /S\.a does not say where it starts.* "at": 0$/)
+    fails(S({ a, b: { type: "u8" } }), /S\.b does not say .* Right after a is "at": 2$/)
+    const n = { at: 0, type: "u8", role: "static" }
+    const text = { at: 1, type: "utf8", size: { ref: "n" } }
+    fails(S({ n, text, b: { type: "u8" } }), /S\.b .* "at": {"end":"text"}$/)
+    const inner = { type: "struct", fields: { a, b: { type: "u8" } } }
+    fails(S({ in: { at: 0, ...inner } }), /S\.in\.b does not say/)
+    fails(S({ all: { at: 0, type: "array", of: inner } }), /S\.all\[\]\.b does not say/)
     // JavaScript would put it first
-    fails({ S: { fields: { a, 1: { type: "u8" } } } }, /a field named 1, a number/)
+    fails(S({ a, 1: { at: 2, type: "u8" } }), /a field named 1, a number/)
+    const library = {
+      types: { u8: { size: 1 }, S: { type: "struct", fields: { a: { type: "u8" } } } },
+    } as const
+    // @ts-expect-error it is a type error too
+    expect(() => bind(library, standard)).toThrow(/does not say where/)
+  })
+
+  test("a type takes only what its kind does", () => {
+    const S = (a: object) => ({ S: { type: "struct", fields: { a: { at: 0, ...a } } } })
+    fails(S({ type: "u8", length: 2 }), /S\.a has length, which the type u8 does not take/)
+    fails(S({ type: "array", of: "u8", lenght: 2 }), /has lenght, which the type array/)
+    fails(S({ type: "u8", size: 1 }), /is given a size, but its type has one/)
+    fails(S({}), /S\.a has no type/)
+    fails(S({ type: { base: "u8", value: 1 } }), /S\.a has no type/)
+    // only a field has a place
+    fails({ A: { type: "u8", at: 0 } }, /A has at, which/)
+    fails({ A: { type: "array", of: "u8", size: 4 } }, /A has size, which/)
+    fails({ A: { type: "bytes", size: { ref: "n" } } }, /only a field's can depend on the bytes/)
+    fails({ A: { base: "u8", value: 1 } }, /A has value, which a declaration without a type/)
+    fails({ A: { fields: {} } }, /A has fields, which a declaration without a type/)
+    fails({ struct: { size: 1 } }, /it is a kind of type/)
+    fails({ A: { type: "A" } }, /A > A/)
+  })
+
+  test("a type can be another one, with a size and a value of its own", () => {
+    const library = {
+      types: {
+        u8: { size: 1 },
+        utf8: {},
+        Tag: { type: "utf8", size: 4 },
+        Riff: { type: "Tag", value: "RIFF" },
+        Point: { type: "struct", fields: { x: { at: 0, type: "u8" } } },
+        Place: { type: "Point" },
+        Tags: { type: "array", of: "Tag", length: 2 },
+        S: {
+          type: "struct",
+          fields: {
+            riff: { at: 0, type: "Riff" },
+            tags: { at: 4, type: "Tags" },
+            place: { at: 12, type: "Place" },
+          },
+        },
+      },
+    } as const
+    // `standard` is all it needs: a type made of others takes nothing from the environment
+    const { S, Place, Point } = bind(library, standard)
+    expect(Place).toBe(Point)
+    expectTypeOf(new Place(new Uint8Array(1)).x).toBeNumber()
+    const s = S.alloc()
+    s.tags.setItem(1, "abc")
+    s.place.x = 7
+    // @ts-expect-error a fixed value
+    expect(() => (s.riff = "RIFX")).toThrow(TypeError)
+    expectTypeOf(decode(s)).toEqualTypeOf<{ riff: string; tags: string[]; place: { x: number } }>()
+    expect(decode(s)).toEqual({ riff: "RIFF", tags: ["", "abc"], place: { x: 7 } })
   })
 
   test("so where they are does not depend on the order they are listed in", () => {
     const { b, g, r } = bmp.types.Bgr.fields
-    const Bgr = { fields: { r, g, b } }
+    const Bgr = { type: "struct", fields: { r, g, b } } as const
     const library = { types: { u8: { size: 1 }, Bgr } } as const
     const pixel = bind(library, standard, object).Bgr.read(new Uint8Array([1, 2, 3]))
     expect(pixel).toEqual({ b: 1, g: 2, r: 3 })
@@ -958,17 +1116,23 @@ describe("binding checks a library", () => {
   test("fields do not overlap, unless one says that it is where another is", () => {
     const a = { at: 0, type: "u16le" }
     const u8 = (at: unknown) => ({ at, type: "u8" })
-    fails({ S: { fields: { a, b: u8(1) } } }, /S\.b is at 1, which is in a, which ends at 2/)
+    fails(
+      { S: { type: "struct", fields: { a, b: u8(1) } } },
+      /S\.b is at 1, which is in a, which ends at 2/,
+    )
     // in whichever order they are listed
-    fails({ S: { fields: { b: u8(1), a } } }, /S\.b is at 1, which is in a/)
+    fails({ S: { type: "struct", fields: { b: u8(1), a } } }, /S\.b is at 1, which is in a/)
     const text = { at: 1, type: "utf8", size: { ref: "n" } }
     fails(
-      { S: { fields: { n: { ...u8(0), role: "static" }, text, z: u8(4) } } },
+      { S: { type: "struct", fields: { n: { ...u8(0), role: "static" }, text, z: u8(4) } } },
       /z is at 4, which is in text, whose size is not fixed/,
     )
     // one that is where another is still does not reach a third
     const wide = { at: { offset: "b" }, type: "u32le" }
-    fails({ S: { fields: { a, b: u8(2), wide, c: u8(3) } } }, /c is at 3, which is in wide/)
+    fails(
+      { S: { type: "struct", fields: { a, b: u8(2), wide, c: u8(3) } } },
+      /c is at 3, which is in wide/,
+    )
   })
 
   test("a union is fields that are all where the first is, and a gap is not an overlap", () => {
@@ -977,15 +1141,16 @@ describe("binding checks a library", () => {
         u8: { size: 1 },
         u32le: { size: 4 },
         Union: {
+          type: "struct",
           fields: {
             word: { at: 0, type: "u32le" },
-            bytes: { at: { offset: "word" }, type: { array: "u8", length: 4 } },
+            bytes: { at: { offset: "word" }, type: "array", of: "u8", length: 4 },
             low: { at: { offset: "word" }, type: "u8" },
             next: { at: 6, type: "u8" },
           },
         },
         // It has a fixed size, so they have a fixed stride
-        Unions: { array: "Union", length: 2 },
+        Unions: { type: "array", of: "Union", length: 2 },
       },
     } as const
     const { Unions } = bind(library, standard)

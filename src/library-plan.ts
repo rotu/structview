@@ -9,7 +9,7 @@
 import { encodeExactly } from "./library-values.ts"
 import type {
   Argument,
-  ArrayDeclaration,
+  ArrayExpression,
   BaseDeclaration,
   BasicDeclaration,
   BasicType,
@@ -17,8 +17,10 @@ import type {
   ExpectationType,
   FieldDeclaration,
   Library,
-  StructDeclaration,
+  NamedExpression,
+  StructExpression,
   TypeDeclaration,
+  TypeExpression,
   TypeRef,
   Value,
 } from "./library.ts"
@@ -75,7 +77,7 @@ export interface Entry {
   /** Whether it is a field for the layout to read */
   readonly isStatic: boolean
   readonly readOnly: boolean
-  readonly offset: Evaluate | undefined
+  readonly offset: Evaluate
   readonly size: Evaluate | undefined
   /** Where it starts, and its size, if they are the same whatever the bytes */
   readonly constOffset: number | undefined
@@ -240,7 +242,7 @@ class Planner {
     }
     this.open.push(name)
     const names: Names = { entries: new Map(), slots: 0, later: [], inItem: false }
-    const plan = this.declared(this.library.types[name]!, name, names, "", [])
+    const plan = this.declared(this.library.types[name]!, name, names)
     for (const step of names.later) step()
     finish(plan)
     this.open.pop()
@@ -248,37 +250,61 @@ class Planner {
     return plan
   }
 
-  /** The plan of a type where it is used: by name, or written in place there */
-  type(ref: TypeRef, names: Names, path: string, steps: readonly number[]): Plan {
+  /** The plan of a type where it is used, by name or written out there, except as a field */
+  type(ref: TypeRef, names: Names, path: string): Plan {
     return typeof ref === "string"
       ? this.named(ref)
-      : this.declared(ref, undefined, names, path, steps)
+      : this.expression(ref, undefined, names, path, [], false)
   }
 
-  /** @param name The type's name, if it has one: what is written in place has none */
-  declared(
-    type: TypeDeclaration,
+  /** The plan of what a library says of a name */
+  declared(type: TypeDeclaration, name: string, names: Names): Plan {
+    if (name === "struct" || name === "array") {
+      throw new TypeError(`${name} is not a name the library can declare: it is a kind of type`)
+    }
+    if ("base" in type) return this.withBase(type, name, names)
+    if (type.type === undefined) return this.basic(type, name)
+    return this.expression(type, name, names, "", [], false)
+  }
+
+  /**
+   * The plan of a type written out
+   *
+   * @param name The type's name, if it has one: what is written in place has none
+   * @param isField Whether it is a field, whose struct says more about it
+   */
+  expression(
+    type: TypeExpression,
     name: string | undefined,
     names: Names,
     path: string,
     steps: readonly number[],
+    isField: boolean,
   ): Plan {
-    if ("fields" in type) return this.struct(type, name, names, path, steps)
-    if ("array" in type) return this.array(type, name, names, path)
-    if ("base" in type) return this.withBase(type, name, names, path, steps)
-    return this.basic(type, name, path)
+    const what = this.where(name, path)
+    if (typeof type?.type !== "string") throw new TypeError(`${what} has no type`)
+    const more = isField ? ["at", "role", "optional"] : []
+    if (isStruct(type)) {
+      checkOptions(what, type, ["type", "fields", "size", "params", ...more])
+      return this.struct(type, name, names, path, steps)
+    }
+    if (isArray(type)) {
+      const place = isField ? ["size"] : []
+      checkOptions(what, type, ["type", "of", "length", "stride", ...place, ...more])
+      return this.array(type, name, names, path)
+    }
+    checkOptions(what, type, ["type", "value", "size", ...(isField ? ["args"] : []), ...more])
+    let plan = this.named(type.type)
+    if (type.size !== undefined) plan = withSize(plan, type.size, what, isField)
+    return "value" in type ? withValue(plan, type, what) : plan
   }
 
   where(name: string | undefined, path: string): string {
     return path === "" ? (name ?? "The type") : `${this.open.at(-1) ?? ""}.${path}`
   }
 
-  basic(type: BasicDeclaration, name: string | undefined, path: string): BasicPlan {
-    if (name === undefined) {
-      throw new TypeError(
-        `${this.where(name, path)}: a basic type is declared by name, since the environment gives it by name`,
-      )
-    }
+  basic(type: BasicDeclaration, name: string): BasicPlan {
+    checkOptions(name, type, ["size"])
     const given = this.environment.types[name] as BasicType | undefined
     if (typeof given?.read !== "function") {
       throw new TypeError(`The environment has no basic type ${name}`)
@@ -300,65 +326,39 @@ class Planner {
     }
   }
 
-  withBase(
-    type: BaseDeclaration,
-    name: string | undefined,
-    names: Names,
-    path: string,
-    steps: readonly number[],
-  ): Plan {
-    const what = this.where(name, path)
-    const base = this.type(type.base, names, path, steps)
+  /** A type with an expectation that the environment gives. It is laid out and read as its base. */
+  withBase(type: BaseDeclaration, name: string, names: Names): Plan {
+    checkOptions(name, type, ["base", "args"])
+    const base = this.type(type.base, names, "")
     const takes = type.args ?? []
-    const isFixed = "value" in type
-    const given =
-      name === undefined || isFixed
-        ? undefined
-        : (this.environment.types[name] as ExpectationType | undefined)
+    const given = this.environment.types[name] as ExpectationType | undefined
     const isWorkedOut = typeof given?.value === "function"
-    if (!isFixed && !isWorkedOut && typeof given?.accepts !== "function") {
-      throw new TypeError(
-        `${what} has a base and no value, so the environment must say what it expects, by its name`,
-      )
+    if (!isWorkedOut && typeof given?.accepts !== "function") {
+      throw new TypeError(`${name} has a base, so the environment must say what it expects`)
     }
-    if (base.kind !== "basic") {
-      throw new TypeError(
-        `${what} expects something of ${base.kind === "struct" ? "a struct" : "an array"}, which is not supported yet`,
-      )
-    }
+    if (base.kind !== "basic") throwNotBasic(name, base)
     if (0 < takes.length && !isWorkedOut) {
-      throw new TypeError(`${what} takes args, but nothing works its value out from them`)
+      throw new TypeError(`${name} takes args, but nothing works its value out from them`)
     }
     for (const kind of takes) {
       if (kind !== "bytes" && kind !== "number") {
-        throw new TypeError(`${what} takes ${String(kind)}, which is not "bytes" or "number"`)
+        throw new TypeError(`${name} takes ${String(kind)}, which is not "bytes" or "number"`)
       }
     }
-    if ((isFixed || isWorkedOut) && base.expects.some(givesValue)) {
-      throw new TypeError(`${what} gives a value, but its base does already`)
+    if (isWorkedOut && base.expects.some(givesValue)) throwHasValue(name)
+    const expectation: Expectation = {
+      takes,
+      ...(isWorkedOut && { value: (...args) => given.value!(...args) }),
+      ...(typeof given?.accepts === "function" && { accepts: (value) => given.accepts!(value) }),
     }
-    let expectation: Expectation
-    if (isFixed) {
-      const value = base.type.parse === undefined ? type.value : base.type.parse(type.value)
-      const size = base.fixedSize
-      const bytes = size === undefined ? undefined : encodeExactly(base.type, value, size, what)
-      expectation = { fixed: { value, bytes }, takes }
-    } else {
-      expectation = {
-        takes,
-        ...(isWorkedOut && { value: (...args) => given.value!(...args) }),
-        ...(typeof given?.accepts === "function" && { accepts: (value) => given.accepts!(value) }),
-      }
-    }
-    // It is laid out and read as its base
     return {
       ...base,
-      readOnly: base.readOnly || isFixed || isWorkedOut,
+      readOnly: base.readOnly || isWorkedOut,
       expects: [...base.expects, expectation],
     }
   }
 
-  array(type: ArrayDeclaration, name: string | undefined, names: Names, path: string): ArrayPlan {
+  array(type: ArrayExpression, name: string | undefined, names: Names, path: string): ArrayPlan {
     const what = this.where(name, path)
     // The fields of an item written in place have a value for each item, so nothing refers to them
     const inner: Names = {
@@ -368,7 +368,7 @@ class Planner {
       inItem: true,
     }
     const before = inner.slots
-    const item = this.type(type.array, inner, path === "" ? "[]" : `${path}[]`, [])
+    const item = this.type(type.of, inner, path === "" ? "[]" : `${path}[]`)
     names.slots += inner.slots - before
     if (item.kind === "basic" && item.fixedSize === undefined) {
       throw new TypeError(`The items of ${what} must have a size`)
@@ -405,7 +405,7 @@ class Planner {
   }
 
   struct(
-    type: StructDeclaration,
+    type: StructExpression,
     name: string | undefined,
     names: Names,
     path: string,
@@ -415,24 +415,24 @@ class Planner {
     const prefix = path === "" ? "" : `${path}.`
     const entries: Entry[] = []
     const own = new Map<string, Entry>()
-    let cursor: number | undefined = 0
-    let least = 0
     let minSize = 0
     let extent: number | undefined = 0
-    let before: Entry | undefined
+    /** The least that each starts and ends at, as far as the library says */
+    const least = new Map<string, readonly [start: number, end: number]>()
     for (const [key, field] of Object.entries(type.fields)) {
       // JavaScript puts such keys before the others, whatever order they were written in
       if (/^\d+$/.test(key)) throw new TypeError(`${what} has a field named ${key}, a number`)
-      const e = this.entry(key, field, entries.length, names, prefix, steps, own, before, cursor)
+      const e = this.entry(key, field, entries, names, prefix, steps, own)
       entries.push(e)
       own.set(e.name, e)
       names.entries.set(e.path, e)
-      const size = e.optional ? undefined : e.constSize
-      cursor = e.constOffset === undefined || size === undefined ? undefined : e.constOffset + size
-      least = (e.constOffset ?? (e.offset === undefined ? least : 0)) + this.leastSize(field, e)
-      if (!e.optional) minSize = Math.max(minSize, least)
-      extent = extent === undefined || cursor === undefined ? undefined : Math.max(extent, cursor)
-      before = e
+      const start = e.constOffset ?? leastPosition(field.at, least)
+      const end = start + (isPlaced(field) && isNumber(field.size) ? field.size : e.plan.minSize)
+      least.set(key, [start, end])
+      if (!e.optional) minSize = Math.max(minSize, end)
+      const constEnd = constantEnd(e)
+      extent =
+        extent === undefined || constEnd === undefined ? undefined : Math.max(extent, constEnd)
     }
     checkOverlaps(what, entries, type.fields)
     const reads: Entry[] = []
@@ -478,7 +478,7 @@ class Planner {
 
   /** What a struct lists that it needs to be made, which must be all that its layout reads */
   params(
-    type: StructDeclaration,
+    type: StructExpression,
     name: string | undefined,
     names: Names,
     what: string,
@@ -535,30 +535,33 @@ class Planner {
     return params
   }
 
-  /** The least a member takes, for whether an optional one is there */
-  leastSize(field: FieldDeclaration, e: Entry): number {
-    return typeof field.size === "number" ? field.size : e.plan.minSize
-  }
-
   entry(
     name: string,
     field: FieldDeclaration,
-    index: number,
+    before: readonly Entry[],
     names: Names,
     prefix: string,
     outerSteps: readonly number[],
     own: ReadonlyMap<string, Entry>,
-    before: Entry | undefined,
-    cursor: number | undefined,
   ): Entry {
     const path = prefix + name
     const what = this.where(undefined, path)
+    if (field.at === undefined) {
+      const last = before.at(-1)
+      const next = last === undefined ? 0 : (constantEnd(last) ?? { end: last.name })
+      throw new TypeError(
+        `${what} does not say where it starts. ${last === undefined ? "At the start" : `Right after ${last.name}`} is "at": ${JSON.stringify(next)}`,
+      )
+    }
+    const index = before.length
     // Before its type is planned, so that they cannot read what is in it
     const constAt = constantPosition(field.at, own)
     const offset = this.value(constAt ?? field.at, names, `The offset of ${what}`, own)
-    const size = this.value(field.size, names, `The size of ${what}`, own)
+    // A struct written in place has its own size, which can read what is in it
+    const place = isPlaced(field) ? field.size : undefined
+    const size = this.value(place, names, `The size of ${what}`, own)
     const steps = [...outerSteps, index]
-    let plan = this.type(field.type, names, path, steps)
+    const plan = this.expression(field, undefined, names, path, steps, true)
     const role = field.role as string | undefined
     if (role !== undefined && role !== "static") throw new TypeError(`${what} has a role ${role}`)
     // Nothing could read it, and it could not be written: it has no one value to be a param
@@ -570,30 +573,16 @@ class Planner {
     if (role === "static" && plan.kind !== "basic") {
       throw new TypeError(`${what} is static, so it must be of a basic type`)
     }
-    if (plan.fixedSize !== undefined && field.size !== undefined && plan.kind === "basic") {
-      throw new TypeError(`${what} is given a size, but its type has one`)
-    }
     const optional = field.optional === true
-    if (before?.optional && !optional && field.at === undefined) {
+    const after = typeof field.at === "object" && "end" in field.at && own.get(field.at.end)
+    if (after && after.optional && !optional) {
       throw new TypeError(`${what} follows an optional member, so it must be optional too`)
     }
-    if (
-      field.at === undefined &&
-      before !== undefined &&
-      before.size === undefined &&
-      before.plan.takesRest
-    ) {
-      throw new TypeError(`${what} follows ${before.path}, which takes the rest of the space`)
-    }
-    if (field.at === undefined && cursor !== undefined) {
-      throw new TypeError(`${what} always starts at ${cursor}, so it must say so: "at": ${cursor}`)
-    }
-    const constSize = typeof field.size === "number" ? field.size : plan.fixedSize
-    if (plan.kind === "basic" && plan.fixedSize === undefined && typeof field.size === "number") {
-      plan = withFixedBytes(plan, field.size, what)
+    if (after && after.size === undefined && after.plan.takesRest) {
+      throw new TypeError(`${what} follows ${after.path}, which takes the rest of the space`)
     }
     const takes = plan.kind === "basic" ? plan.expects.flatMap((x) => x.takes) : []
-    const args = field.args ?? []
+    const args = ("args" in field && field.args) || []
     if (args.length !== takes.length) {
       throw new TypeError(`${what} gives its type ${args.length} args, not ${takes.length}`)
     }
@@ -609,7 +598,7 @@ class Planner {
       offset,
       size,
       constOffset: constAt,
-      constSize: field.size === undefined || typeof field.size === "number" ? constSize : undefined,
+      constSize: place === undefined ? plan.fixedSize : isNumber(place) ? place : undefined,
       slot: undefined,
       startSlot: undefined,
       endSlot: undefined,
@@ -737,6 +726,20 @@ class Planner {
    * @param reads Where to add the fields and members it reads
    */
   value(
+    value: Value,
+    names: Names,
+    what: string,
+    own: ReadonlyMap<string, Entry> | undefined,
+    reads?: Entry[],
+  ): Evaluate
+  value(
+    value: Value | undefined,
+    names: Names,
+    what: string,
+    own: ReadonlyMap<string, Entry> | undefined,
+    reads?: Entry[],
+  ): Evaluate | undefined
+  value(
     value: Value | undefined,
     names: Names,
     what: string,
@@ -809,8 +812,73 @@ function constantPosition(
   if ("offset" in at) return own.get(at.offset)?.constOffset
   if (!("end" in at)) return undefined
   const e = own.get(at.end)
-  if (e?.constOffset === undefined || e.constSize === undefined || e.optional) return undefined
-  return e.constOffset + e.constSize
+  return e && constantEnd(e)
+}
+
+function constantEnd({ constOffset, constSize, optional }: Entry): number | undefined {
+  if (constOffset === undefined || constSize === undefined || optional) return undefined
+  return constOffset + constSize
+}
+
+/** The least a position that depends on the bytes can be, from those of the fields before it */
+function leastPosition(
+  at: Value,
+  least: ReadonlyMap<string, readonly [start: number, end: number]>,
+): number {
+  if (typeof at !== "object") return at
+  if ("offset" in at) return least.get(at.offset)![0]
+  return "end" in at ? least.get(at.end)![1] : 0
+}
+
+const isNumber = (value: unknown): value is number => typeof value === "number"
+const isStruct = (type: TypeExpression): type is StructExpression => type.type === "struct"
+const isArray = (type: TypeExpression): type is ArrayExpression => type.type === "array"
+/** Whether its `size` is that of its place, not its own */
+const isPlaced = (type: TypeExpression): type is ArrayExpression | NamedExpression =>
+  !isStruct(type)
+
+function checkOptions(what: string, type: object, takes: readonly string[]): void {
+  for (const [name, value] of Object.entries(type)) {
+    if (value === undefined || takes.includes(name)) continue
+    const kind = "type" in type ? `the type ${String(type.type)}` : "a declaration without a type"
+    throw new TypeError(`${what} has ${name}, which ${kind} does not take here`)
+  }
+}
+
+function throwNotBasic(what: string, plan: StructPlan | ArrayPlan): never {
+  throw new TypeError(
+    `${what} expects something of ${plan.kind === "struct" ? "a struct" : "an array"}, which is not supported yet`,
+  )
+}
+
+function throwHasValue(what: string): never {
+  throw new TypeError(`${what} gives a value, but its type does already`)
+}
+
+/** A type in a place of a given size */
+function withSize(plan: Plan, size: Value, what: string, isField: boolean): Plan {
+  if (plan.kind !== "basic") {
+    if (isField) return plan
+    throw new TypeError(`${what} gives a size to ${plan.path}, which only a field can`)
+  }
+  if (plan.fixedSize !== undefined) {
+    throw new TypeError(`${what} is given a size, but its type has one`)
+  }
+  if (typeof size === "number")
+    return withFixedSize(plan, sizeOf(size, `The size of ${what}`), what)
+  if (isField) return plan
+  throw new TypeError(`The size of ${what} is not a number: only a field's can depend on the bytes`)
+}
+
+/** A type that always holds one value */
+function withValue(plan: Plan, type: NamedExpression, what: string): BasicPlan {
+  if (plan.kind !== "basic") return throwNotBasic(what, plan)
+  if (plan.expects.some(givesValue)) throwHasValue(what)
+  const value = plan.type.parse === undefined ? type.value : plan.type.parse(type.value)
+  const size = plan.fixedSize
+  const bytes = size === undefined ? undefined : encodeExactly(plan.type, value, size, what)
+  const expectation: Expectation = { fixed: { value, bytes }, takes: [] }
+  return { ...plan, readOnly: true, expects: [...plan.expects, expectation] }
 }
 
 /**
@@ -820,7 +888,7 @@ function constantPosition(
 function checkOverlaps(
   what: string,
   entries: readonly Entry[],
-  fields: StructDeclaration["fields"],
+  fields: StructExpression["fields"],
 ): void {
   const over = (name: string): string => {
     const at = fields[name]!.at
@@ -868,10 +936,13 @@ function fixedValue(e: Entry): Expectation["fixed"] {
 }
 
 /** A type without a size, in a place of a known one: a fixed value's bytes are then known */
-function withFixedBytes(plan: BasicPlan, size: number, what: string): BasicPlan {
+function withFixedSize(plan: BasicPlan, size: number, what: string): BasicPlan {
   const bytes = (value: unknown) => encodeExactly(plan.type, value, size, what)
   return {
     ...plan,
+    fixedSize: size,
+    minSize: size,
+    takesRest: false,
     expects: plan.expects.map((x) =>
       x.fixed === undefined
         ? x
@@ -969,7 +1040,6 @@ function structFrame(
   const sizes: number[] = []
   const children: (Frame | undefined)[] = []
   let limit = space
-  let cursor = 0
   let extent = 0
   for (let i = 0; i <= entries.length; i++) {
     if (plan.size !== undefined && i === plan.sizeAfter) {
@@ -978,7 +1048,7 @@ function structFrame(
     }
     const e = entries[i]
     if (e === undefined) break
-    const offset = e.offset === undefined ? cursor : e.offset(scope, space)
+    const offset = e.offset(scope, space)
     const left = limit - offset
     let size = -1
     let child: Frame | undefined
@@ -1013,10 +1083,10 @@ function structFrame(
     offsets.push(offset)
     sizes.push(size)
     children.push(child)
-    cursor = offset + Math.max(size, 0)
-    extent = Math.max(extent, cursor)
+    const end = offset + Math.max(size, 0)
+    extent = Math.max(extent, end)
     if (e.startSlot !== undefined) scope[e.startSlot] = offset
-    if (e.endSlot !== undefined) scope[e.endSlot] = cursor
+    if (e.endSlot !== undefined) scope[e.endSlot] = end
   }
   if (limit < extent) {
     throw new RangeError(`The members of ${plan.path} need ${extent} bytes, but it is ${limit}`)

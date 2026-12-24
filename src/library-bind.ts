@@ -7,6 +7,7 @@ import { structView, type ShapedInterpretation } from "./library-shapes.ts"
 import type {
   Environment,
   EnvironmentFor,
+  KindOf,
   Library,
   NamesDeclared,
   ParamArguments,
@@ -73,11 +74,9 @@ export interface StructClass<View, Params> {
 export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
   ? {
       readonly [
-        K in keyof T as T[K] extends { readonly fields: unknown } | { readonly array: unknown }
-          ? K
-          : never
+        K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
       ]: S extends "view"
-        ? T[K] extends { readonly fields: unknown }
+        ? KindOf<L, T[K]> extends "struct"
           ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>>
           : Reader<Reads<L, E, K, S>>
         : Reader<Reads<L, E, K, S>>
@@ -88,9 +87,7 @@ export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
 export type BoundUnknown<L> = L extends { readonly types: infer T }
   ? {
       readonly [
-        K in keyof T as T[K] extends { readonly fields: unknown } | { readonly array: unknown }
-          ? K
-          : never
+        K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
       ]: Reader<unknown>
     }
   : never
@@ -104,6 +101,7 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *     types: {
  *       ...standardTypes,
  *       Point: {
+ *         type: "struct",
  *         fields: {
  *           x: { at: 0, type: "u16le" },
  *           y: { at: 2, type: "u16le" },
@@ -119,7 +117,7 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  * @param interpretation What structs and arrays become: `structView`, `object`, `json`, or one of
  *   your own
  * @throws {TypeError} If the library uses what it does not declare, the environment lacks something
- *   the library needs, or a field that always starts at the same place does not say where
+ *   the library needs, or a field does not say where it starts
  * @throws {RangeError} If fields overlap, and neither says that it is where the other is
  */
 export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
@@ -148,8 +146,14 @@ export function bind(
   const plans = planLibrary(library, environment as Environment)
   const made = new Map<Plan, Make>()
   const bound: Record<string, unknown> = {}
+  /** What is bound to each plan already: a type can be another name for one */
+  const known = new Map<Plan, unknown>()
   for (const [name, plan] of plans) {
     if (plan.kind === "basic") continue
+    if (known.has(plan)) {
+      bound[name] = known.get(plan)
+      continue
+    }
     const make = interpret(plan, interpretation, made)
     const locate: Source["locate"] = (source, exact): Frame => {
       // Checks the source, as other structs do
@@ -177,6 +181,7 @@ export function bind(
             read: (source: StructSource) => make(locate(source, true)),
             readPrefix: (source: StructSource) => make(locate(source, false)),
           })
+    known.set(plan, bound[name])
   }
   return Object.freeze(bound)
 }
