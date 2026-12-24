@@ -347,8 +347,8 @@ declare const structTypes: unique symbol
  * A struct's layout, made by a combinator such as `le.struct({ ... })`: which members it has, and
  * where each goes. It is a plain, frozen value, not a class: it says nothing about how its bytes
  * are accessed. Functions take it for that: `view` and `viewPrefix` for a live view over bytes,
- * `alloc` for a view of a new struct, `decode` for its values copied out, and `measure` for how
- * many bytes it takes. As a member of another struct, it is a type like any other.
+ * `alloc` for a view of a new struct, and `measure` for how many bytes it takes. As a member of
+ * another struct, it is a type like any other.
  *
  * `Instance` is what a view of it reads as (`View<L>`); `Alloc` the params `alloc` takes; `Read`
  * the params a view takes, those from where it is used; and as a member, `alloc` takes `AsMember`
@@ -384,38 +384,6 @@ export type ArrayLayout = Member<ScalarArray<any> | StructArray<any>, "readonly"
  *   }
  */
 export type View<L> = ValueOf<L>
-
-/**
- * What `decode` gives for a layout: the same members as `View`, copied out of the bytes. Structs
- * are plain objects, arrays are JavaScript arrays, and bytes are a `Uint8Array` of their own.
- */
-export type Plain<L> = PlainValue<ValueOf<L>>
-
-type PlainValue<V> = V extends
-  | string
-  | number
-  | bigint
-  | boolean
-  | symbol
-  | null
-  | undefined
-  | ArrayBufferView
-  ? V
-  : V extends ScalarArray<infer T>
-    ? T[]
-    : V extends StructArray<infer Item>
-      ? PlainValue<Item>[]
-      : V extends Struct
-        ? {
-            -readonly [
-              K in keyof V as K extends keyof Struct
-                ? never
-                : V[K] extends (...args: never[]) => unknown
-                  ? never
-                  : K
-            ]: PlainValue<V[K]>
-          }
-        : V
 
 /** The params a view of a layout takes, those from where it is used (`d.param()`), by name */
 export type ViewParams<L> = L extends { readonly [structTypes]?: { readonly read: infer R } }

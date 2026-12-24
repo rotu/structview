@@ -1,0 +1,244 @@
+/**
+ * @file `decode` and `encode`: values copied between a struct and an ordinary JavaScript object,
+ *   recursively. They work through a struct's properties, so on any struct: a view of a layout, or
+ *   an instance of a class from `defineStruct` or `defineArray`.
+ */
+import {
+  alloc,
+  array,
+  binary,
+  check,
+  decode,
+  defineArray,
+  defineStruct,
+  encode,
+  f32,
+  fromStruct,
+  string,
+  structBytes,
+  substruct,
+  u16,
+  u8,
+  update,
+  view,
+  type Plain,
+  type View,
+} from "#src/mod.ts"
+import { describe, expect, expectTypeOf, test } from "vitest"
+
+const le = binary({ endian: "little" })
+
+const Point = le.struct({ x: le.u8, y: le.u8 })
+const Shape = le.obj((d) => {
+  const count = d.static(d.u8)
+  return {
+    params: { count, size: d.space },
+    fields: {
+      count,
+      origin: Point,
+      points: d.array(Point, { length: count }),
+      big: d.u64(),
+      tags: d.array(d.u16, { length: 2 }),
+      name: d.as(d.bytes({ length: 4 }), binary.cstring),
+      raw: d.bytes({ length: 2 }),
+      more: le.optional(le.u8),
+    },
+  }
+})
+const bytes = new Uint8Array([
+  2, 9, 8, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 0x68, 0x69, 0, 0, 0xaa, 0xbb,
+])
+const values = {
+  count: 2,
+  origin: { x: 9, y: 8 },
+  points: [
+    { x: 1, y: 2 },
+    { x: 3, y: 4 },
+  ],
+  big: 5n,
+  tags: [6, 7],
+  name: "hi",
+  raw: new Uint8Array([0xaa, 0xbb]),
+  more: undefined,
+}
+
+/** A class with a length that stays writable, a nested struct, a computed field, and a getter */
+class Vec2 extends defineStruct({
+  x: f32(0),
+  y: f32(4),
+  sum: fromStruct((v: { x: number; y: number }) => v.x + v.y),
+}) {
+  static BYTE_LENGTH = 8
+  get norm(): number {
+    return Math.hypot(this.x, this.y)
+  }
+  scaled(k: number): number {
+    return this.norm * k
+  }
+}
+const count = u8(0)
+class Mesh extends defineStruct({
+  count,
+  name: string(1, 3),
+  at: substruct(Vec2, 4),
+  ids: array(u16, 12, { length: count }),
+}) {
+  static BYTE_LENGTH = 20
+}
+
+describe("decode", () => {
+  test("gives plain values, typed from the struct", () => {
+    const shape = decode(view(Shape, bytes))
+    expect(shape).toStrictEqual(values)
+    expect(Object.keys(shape)).toEqual(Object.keys(values))
+    expectTypeOf(shape).toEqualTypeOf<{
+      count: number
+      origin: { x: number; y: number }
+      points: { x: number; y: number }[]
+      big: bigint
+      tags: number[]
+      name: string
+      raw: Uint8Array
+      more: number | undefined
+    }>()
+    expectTypeOf(shape).toEqualTypeOf<Plain<View<typeof Shape>>>()
+  })
+
+  test("copies: the struct's bytes can be reused", () => {
+    const source = bytes.slice()
+    const shape = decode(view(Shape, source))
+    source.fill(0)
+    expect(shape).toStrictEqual(values)
+    shape.raw[0] = 1
+    expect(source[bytes.length - 2]).toBe(0)
+  })
+
+  test("an array gives a JavaScript array", () => {
+    expect(decode(view(le.array(Point), new Uint8Array([1, 2, 3, 4])))).toEqual(values.points)
+    class Samples extends defineArray({ of: u16 }) {}
+    const samples = decode(new Samples(new Uint16Array([5, 6])))
+    expect(samples).toEqual([5, 6])
+    expectTypeOf(samples).toEqualTypeOf<number[]>()
+  })
+
+  test("a class from defineStruct gives its fields and getters, not its methods", () => {
+    const v = new Vec2(new Float32Array([3, 4]))
+    expect(decode(v)).toStrictEqual({ x: 3, y: 4, sum: 7, norm: 5 })
+    expectTypeOf(decode(v)).toEqualTypeOf<{ x: number; y: number; sum: number; norm: number }>()
+    // nested in a layout too
+    expect(decode(view(le.struct({ at: Vec2 }), new Float32Array([3, 4]))).at.norm).toBe(5)
+  })
+
+  test("a member named __proto__ is a value like any other", () => {
+    const S = le.struct({ ["__proto__"]: le.u8, a: le.u8 })
+    const s = decode(view(S, new Uint8Array([1, 2])))
+    expect(Object.entries(s)).toEqual([
+      ["__proto__", 1],
+      ["a", 2],
+    ])
+    expect(Object.getPrototypeOf(s)).toBe(Object.prototype)
+    const copy = encode(alloc(S), s)
+    expect([...structBytes(copy)]).toEqual([1, 2])
+  })
+
+  test("takes a struct", () => {
+    // @ts-expect-error bytes are not a struct
+    expect(() => decode(bytes)).toThrow(TypeError)
+  })
+})
+
+describe("encode", () => {
+  test("writes what decode gives, and gives back the struct", () => {
+    const shape = alloc(Shape, { count: 2, size: bytes.length })
+    expect(encode(shape, values)).toBe(shape)
+    expect(structBytes(shape)).toEqual(bytes)
+    encode(shape, decode(shape))
+    expect(structBytes(shape)).toEqual(bytes)
+  })
+
+  test("members left out, or undefined, stay as they are", () => {
+    const shape = view(Shape, bytes.slice())
+    encode(shape, { origin: { y: 1 }, name: undefined })
+    expect(decode(shape)).toStrictEqual({ ...values, origin: { x: 9, y: 1 } })
+  })
+
+  test("copies from another struct with the same members, whatever its layout", () => {
+    const Wide = le.struct({ y: le.f64, x: le.f64 })
+    const wide = encode(alloc(Wide), view(Point, new Uint8Array([3, 4])))
+    expect(decode(wide)).toEqual({ y: 4, x: 3 })
+    const point = encode(alloc(Point), wide)
+    expect([...structBytes(point)]).toEqual([3, 4])
+  })
+
+  test("arrays and bytes keep their length", () => {
+    const shape = view(Shape, bytes.slice())
+    encode(shape, { tags: new Uint16Array([8, 9]), points: [{ x: 5 }, {}] })
+    expect([...shape.tags]).toEqual([8, 9])
+    expect(decode(shape).points).toEqual([
+      { x: 5, y: 2 },
+      { x: 3, y: 4 },
+    ])
+    expect(() => encode(shape, { points: [{ x: 1 }] })).toThrow(
+      /^points has 2 items in this struct, but is given 1$/,
+    )
+    expect(() => encode(shape, { tags: [1, 2, 3] })).toThrow(RangeError)
+    expect(() => encode(shape, { raw: new Uint8Array(3) })).toThrow(/raw has 2 bytes/)
+    // @ts-expect-error not an array
+    expect(() => encode(shape, { points: 3 })).toThrow(/^points must be an array/)
+    expect(() => encode(shape, { points: "ab" })).toThrow(/^points must be an array/)
+  })
+
+  test("a field that sets the layout must have the value the struct has", () => {
+    const shape = view(Shape, bytes.slice())
+    encode(shape, { count: 2 })
+    expect(() => encode(shape, { count: 3 })).toThrow(/count is 2 in this struct, not 3/)
+  })
+
+  test("constants and checksums are skipped: update writes them", () => {
+    const Packet = le.obj((d) => {
+      const start = d.const(d.u8, 0x7e)
+      const id = d.u8()
+      const sum8 = (covered: Uint8Array) => covered.reduce((s, x) => (s + x) & 0xff, 0)
+      return {
+        fields: { start, id, sum: d.checksum(d.u8, sum8, d.span(d.offset(start), d.end(id))) },
+      }
+    })
+    const p = update(encode(alloc(Packet), { start: 0, id: 1, sum: 99 }))
+    expect(decode(p)).toEqual({ start: 0x7e, id: 1, sum: 0x7f })
+    expect(check(p)).toEqual([])
+  })
+
+  test("a member the struct does not have is an error", () => {
+    const shape = view(Shape, bytes.slice())
+    // @ts-expect-error misspelled
+    expect(() => encode(shape, { orgin: { x: 1 } })).toThrow(/orgin is not a member/)
+    // @ts-expect-error a nested one is named by its path
+    expect(() => encode(shape, { points: [{}, { z: 1 }] })).toThrow(/^points\.1\.z is not a member/)
+    // more is optional, and the bytes are too short for it
+    expect(() => encode(shape, { more: 1 })).toThrow(RangeError)
+    // @ts-expect-error not an object
+    expect(() => encode(shape, 3)).toThrow(TypeError)
+  })
+
+  test("a class from defineStruct: a length is written before the array it gives", () => {
+    const mesh = new Mesh({ byteLength: 20 })
+    // in the class's order, not the object's
+    encode(mesh, { ids: [7, 8, 9], at: { x: 3, y: 4 }, name: "abc", count: 3 })
+    expect(decode(mesh)).toStrictEqual({
+      count: 3,
+      name: "abc",
+      at: { x: 3, y: 4, sum: 7, norm: 5 },
+      ids: [7, 8, 9],
+    })
+    // its computed fields and getters cannot be set, so they are skipped
+    const copy = encode(new Mesh({ byteLength: 20 }), decode(mesh))
+    expect(structBytes(copy)).toEqual(structBytes(mesh))
+  })
+
+  test("an array", () => {
+    const points = view(le.array(Point), new Uint8Array(4))
+    encode(points, values.points)
+    expect([...structBytes(points)]).toEqual([1, 2, 3, 4])
+    expect(() => encode(points, [])).toThrow(/^The array has 2 items/)
+  })
+})

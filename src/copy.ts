@@ -1,0 +1,221 @@
+/**
+ * @file `decode` and `encode`: copy values between a struct and an ordinary JavaScript object,
+ *   recursively. They work on any struct, through its properties, and are no part of how its bytes
+ *   are laid out or accessed.
+ */
+
+import { isArrayView, type ScalarArray, type StructArray } from "./arrays.ts"
+import { Struct } from "./core.ts"
+import { isStaticField } from "./struct.ts"
+
+type Primitive = string | number | bigint | boolean | symbol | null | undefined
+
+/** To TypeScript, a typed array has all that a `Struct` does; this tells them apart */
+type NotBytes<V> = V extends ArrayBufferView ? never : unknown
+
+/** The names of a struct's properties, without its methods */
+type FieldName<V, K extends keyof V> = K extends keyof Struct
+  ? never
+  : V[K] extends (...args: never[]) => unknown
+    ? never
+    : K
+
+/**
+ * What `decode` gives for a struct `V`: a plain object of the same members. The structs in it are
+ * plain objects, its arrays are JavaScript arrays, and its bytes are a `Uint8Array` of their own.
+ */
+export type Plain<V> = V extends Primitive | ArrayBufferView
+  ? V
+  : V extends ScalarArray<infer T>
+    ? T[]
+    : V extends StructArray<infer Item>
+      ? Plain<Item>[]
+      : V extends Struct
+        ? { -readonly [K in keyof V as FieldName<V, K>]: Plain<V[K]> }
+        : V
+
+/**
+ * What `encode` takes for a struct `V`: an object of any of its members. What `decode` gives for it
+ * is one, and so is another struct with the same members.
+ */
+export type Encodable<V> = V extends Primitive | ArrayBufferView
+  ? V
+  : V extends ScalarArray<infer T>
+    ? Iterable<T> & { readonly length: number }
+    : V extends StructArray<infer Item>
+      ? Iterable<Encodable<Item>> & { readonly length: number }
+      : V extends Struct
+        ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
+        : V
+
+/**
+ * Copy a struct's values out into a plain object: the structs in it to plain objects, its arrays to
+ * JavaScript arrays, and its bytes to a `Uint8Array` of their own. What it gives stays as it is
+ * whatever happens to the struct's bytes, and can be spread, logged, or cloned, which a struct
+ * cannot, since its properties are on its prototype.
+ *
+ * It has every property the struct's class has a getter for: its fields, and any getter that a
+ * class extending one from `defineStruct` adds.
+ *
+ * @example
+ *   const Point = le.struct({ x: le.f32, y: le.f32 })
+ *   decode(view(Point, bytes)) // { x: 0.5, y: 2 }
+ */
+export function decode<V extends Struct>(struct: V & NotBytes<V>): Plain<V>
+export function decode(struct: Struct): unknown {
+  if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
+  return copyOut(struct)
+}
+
+/**
+ * Copy values from an object into a struct, recursively: the reverse of `decode`. Members that
+ * `values` leaves out, or gives as `undefined`, stay as they are. It gives back the struct, so that
+ * the fields that follow from others can be written next: `update(encode(struct, values))`.
+ *
+ * The struct's layout does not change, so arrays and bytes must have the length they have in the
+ * struct, and a field that sets the layout (`d.static`) the value it has. Other members that cannot
+ * be set, such as constants and checksums, are skipped: `update` writes those.
+ *
+ * If it throws, the members before the one at fault have been written.
+ *
+ * @example
+ *   const Packet = le.obj((d) => {
+ *     const length = d.static(d.u8)
+ *     return { params: { length }, fields: { length, id: d.u8(), body: d.bytes({ length }) } }
+ *   })
+ *   const p = alloc(Packet, { length: 2 })
+ *   encode(p, { id: 7, body: new Uint8Array([1, 2]) })
+ *
+ * @throws {TypeError} If `values` has a member the struct does not, or one of another kind
+ * @throws {RangeError} If an array, bytes, or a field that sets the layout does not match the
+ *   struct's, or an optional member is given that the struct does not have
+ */
+export function encode<V extends Struct>(
+  struct: V & NotBytes<V>,
+  values: NoInfer<Encodable<V>>,
+): V {
+  if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
+  copyInto(struct, values, "")
+  return struct
+}
+
+/** The accessors of a struct's properties, by name, in the order they were defined */
+function accessorsOf(struct: Struct): Map<string, PropertyDescriptor> {
+  // A view's are all on one prototype, but a class that extends one from defineStruct can add its own
+  const prototypes: object[] = []
+  let p = Object.getPrototypeOf(struct) as object | null
+  for (; p !== null && p !== Struct.prototype; p = Object.getPrototypeOf(p)) prototypes.unshift(p)
+  const accessors = new Map<string, PropertyDescriptor>()
+  for (const prototype of prototypes) {
+    for (const name of Object.getOwnPropertyNames(prototype)) {
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, name)!
+      if ("get" in descriptor) accessors.set(name, descriptor)
+    }
+  }
+  return accessors
+}
+
+/** The members of an object, by name */
+type Named = Record<string, unknown>
+
+function copyOut(value: unknown): unknown {
+  if (value instanceof DataView) {
+    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    return new DataView(bytes.slice().buffer)
+  }
+  if (ArrayBuffer.isView(value)) return (value as Uint8Array).slice()
+  if (!(value instanceof Struct)) return value
+  if (isArrayView(value)) return Array.from(value as Struct & Iterable<unknown>, copyOut)
+  const fields = value as unknown as Named
+  // Not assignment, so that a member named __proto__ is one like any other
+  return Object.fromEntries(
+    Array.from(accessorsOf(value).keys(), (name) => [name, copyOut(fields[name])]),
+  )
+}
+
+/**
+ * Copy `values` into a struct
+ *
+ * @param path Where the struct is, for messages, such as `"points.2."`
+ */
+function copyInto(struct: Struct, values: unknown, path: string): void {
+  if (typeof values !== "object" || values === null) {
+    const kind = isArrayView(struct) ? "an array" : "an object"
+    throw new TypeError(`${path === "" ? "The values" : path.slice(0, -1)} must be ${kind}`)
+  }
+  if (isArrayView(struct)) {
+    copyItems(struct as unknown as Items, values, path)
+    return
+  }
+  const accessors = accessorsOf(struct)
+  // Another struct's members are not its own keys
+  const given = values instanceof Struct ? accessorsOf(values).keys() : Object.keys(values)
+  for (const name of given) {
+    if (!accessors.has(name)) throw new TypeError(`${path}${name} is not a member of the struct`)
+  }
+  const target = struct as unknown as Named
+  // In the struct's order, so that a length is written before the array it gives the length of
+  for (const [name, accessor] of accessors) {
+    // An own property, or one of a struct: not one that every object has, such as "constructor"
+    if (!(values instanceof Struct) && !Object.hasOwn(values, name)) continue
+    const value = (values as Named)[name]
+    if (value === undefined) continue
+    if (accessor.set !== undefined) {
+      target[name] = value
+      continue
+    }
+    const current = target[name]
+    if (current instanceof Struct) {
+      copyInto(current, value, `${path}${name}.`)
+    } else if (ArrayBuffer.isView(current) && !(current instanceof DataView)) {
+      copyBytes(current as Uint8Array, value, path + name)
+    } else if (current === undefined) {
+      throw new RangeError(`${path}${name} is not in this struct`)
+    } else if (isStaticField(struct, name) && !Object.is(current, value)) {
+      const [is, not] = [current, value] as [number, number] // a static field is a scalar
+      throw new RangeError(
+        `${path}${name} is ${is} in this struct, not ${not}: it is part of its layout`,
+      )
+    }
+  }
+}
+
+/** An array, as `encode` writes one */
+interface Items {
+  readonly length: number
+  item(index: number): unknown
+  set(source: unknown): void
+}
+
+function copyItems(items: Items, values: object, path: string): void {
+  const source = values as Iterable<unknown> & { readonly length: number }
+  const where = path === "" ? "The array" : path.slice(0, -1)
+  if (typeof source.length !== "number" || typeof source[Symbol.iterator] !== "function") {
+    throw new TypeError(`${where} must be an array`)
+  }
+  checkLength(items.length, source.length, "items", where)
+  // Only an array of scalars has setItem
+  if ("setItem" in items) {
+    items.set(source)
+    return
+  }
+  let i = 0
+  for (const value of source) {
+    copyInto(items.item(i) as Struct, value, `${path}${i}.`)
+    i += 1
+  }
+}
+
+function copyBytes(target: Uint8Array, value: unknown, where: string): void {
+  if (!ArrayBuffer.isView(value) || value instanceof DataView) {
+    throw new TypeError(`${where} must be a typed array`)
+  }
+  checkLength(target.length, (value as Uint8Array).length, "bytes", where)
+  target.set(value as Uint8Array)
+}
+
+function checkLength(length: number, given: number, unit: string, where: string): void {
+  if (given !== length) {
+    throw new RangeError(`${where} has ${length} ${unit} in this struct, but is given ${given}`)
+  }
+}

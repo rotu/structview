@@ -1,23 +1,9 @@
 /**
- * @file One layout, read in more than one way: `measure`, for how much of a stream a struct takes,
- *   and `decode`, for its values copied out of the bytes. (`view`, `viewPrefix` and `alloc` are in
+ * @file `measure`: how much of a stream a struct takes. (`view`, `viewPrefix` and `alloc` are in
  *   binary.test.ts.)
  */
-import {
-  alloc,
-  binary,
-  decode,
-  defineStruct,
-  f32,
-  fromStruct,
-  measure,
-  structBytes,
-  update,
-  view,
-  type Plain,
-  type View,
-} from "#src/mod.ts"
-import { describe, expect, expectTypeOf, test } from "vitest"
+import { alloc, binary, measure, structBytes, update, view } from "#src/mod.ts"
+import { describe, expect, test } from "vitest"
 
 const le = binary({ endian: "little" })
 const be = binary({ endian: "big" })
@@ -160,114 +146,6 @@ describe("measure", () => {
       return { params: { n }, fields: { n, data: d.bytes({ length: d.calc([n], (x) => x - 4) }) } }
     })
     expect(() => measure(S, new Uint8Array([1]))).toThrow(RangeError)
-  })
-})
-
-describe("decode", () => {
-  const Point = le.struct({ x: le.u8, y: le.u8 })
-  const Shape = le.obj((d) => {
-    const count = d.static(d.u8)
-    return {
-      params: { count, size: d.space },
-      fields: {
-        count,
-        origin: Point,
-        points: d.array(Point, { length: count }),
-        big: d.u64(),
-        tags: d.array(d.u16, { length: 2 }),
-        name: d.as(d.bytes({ length: 4 }), binary.cstring),
-        raw: d.bytes({ length: 2 }),
-        more: le.optional(le.u8),
-      },
-    }
-  })
-  const bytes = new Uint8Array([
-    2, 9, 8, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 0x68, 0x69, 0, 0, 0xaa, 0xbb,
-  ])
-  const values = {
-    count: 2,
-    origin: { x: 9, y: 8 },
-    points: [
-      { x: 1, y: 2 },
-      { x: 3, y: 4 },
-    ],
-    big: 5n,
-    tags: [6, 7],
-    name: "hi",
-    raw: new Uint8Array([0xaa, 0xbb]),
-    more: undefined,
-  }
-
-  test("gives plain values, typed from the layout", () => {
-    const shape = decode(Shape, bytes)
-    expect(shape).toStrictEqual(values)
-    expect(Object.keys(shape)).toEqual(Object.keys(values))
-    expectTypeOf(shape).toEqualTypeOf<{
-      count: number
-      origin: { x: number; y: number }
-      points: { x: number; y: number }[]
-      big: bigint
-      tags: number[]
-      name: string
-      raw: Uint8Array
-      more: number | undefined
-    }>()
-    expectTypeOf(shape).toEqualTypeOf<Plain<typeof Shape>>()
-    // the same layout's view is live, over the bytes
-    expectTypeOf<View<typeof Shape>["points"]>().not.toBeArray()
-  })
-
-  test("copies: the source's bytes can be reused", () => {
-    const source = bytes.slice()
-    const shape = decode(Shape, source)
-    source.fill(0)
-    expect(shape).toStrictEqual(values)
-    shape.raw[0] = 1
-    expect(source[bytes.length - 2]).toBe(0)
-  })
-
-  test("must fill its bytes, as a view must, and takes the same params", () => {
-    expect(() => decode(Point, new Uint8Array(3))).toThrow(RangeError)
-    const Row = le.obj((d) => {
-      const n = d.param()
-      return { params: { n }, fields: { cells: d.array(d.u8, { length: n }) } }
-    })
-    expect(decode(Row, new Uint8Array([1, 2]), { n: 2 })).toEqual({ cells: [1, 2] })
-  })
-
-  test("an array's layout gives a JavaScript array", () => {
-    expect(decode(le.array(Point), new Uint8Array([1, 2, 3, 4]))).toEqual(values.points)
-    expect(decode(le.array(le.u16), new Uint8Array([1, 0, 2, 0]))).toEqual([1, 2])
-  })
-
-  test("a member of a class from defineStruct gives its fields and getters, not its methods", () => {
-    class Vec2 extends defineStruct({
-      x: f32(0),
-      y: f32(4),
-      sum: fromStruct((v: { x: number; y: number }) => v.x + v.y),
-    }) {
-      static BYTE_LENGTH = 8
-      get norm(): number {
-        return Math.hypot(this.x, this.y)
-      }
-      scaled(k: number): number {
-        return this.norm * k
-      }
-    }
-    const S = le.struct({ at: Vec2 })
-    const s = decode(S, new Float32Array([3, 4]))
-    expect(s).toStrictEqual({ at: { x: 3, y: 4, sum: 7, norm: 5 } })
-    expectTypeOf(s.at).toEqualTypeOf<{ x: number; y: number; sum: number; norm: number }>()
-  })
-
-  test("a member named __proto__ is a value like any other", () => {
-    const S = le.struct({ ["__proto__"]: le.u8, a: le.u8 })
-    const s = decode(S, new Uint8Array([1, 2]))
-    expect(Object.entries(s)).toEqual([
-      ["__proto__", 1],
-      ["a", 2],
-    ])
-    expect(Object.getPrototypeOf(s)).toBe(Object.prototype)
   })
 })
 

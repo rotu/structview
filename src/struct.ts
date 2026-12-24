@@ -37,7 +37,7 @@ import {
   type StructInternals,
   type ViewMaker,
 } from "./internals.ts"
-import { defineArray, isArrayView, structArrayClassOf } from "./arrays.ts"
+import { defineArray, structArrayClassOf } from "./arrays.ts"
 import {
   layout,
   type AnyMember,
@@ -57,7 +57,6 @@ import {
   type AllocParams,
   type ArrayLayout,
   type ParamArguments,
-  type Plain,
   type StructLayout,
   type StructSource,
   type TypeInfo,
@@ -2869,7 +2868,7 @@ function readsItsSpace(sp: StructPlan): boolean {
  * How many bytes the struct at the start of `source` takes, as far as the bytes there tell: for
  * reading a stream, where the struct may not all be there yet. If it is more than `source` holds,
  * the struct needs at least that many: read more, and measure again. Otherwise it is the struct's
- * size, and `viewPrefix` or `decode` can read it.
+ * size, and `viewPrefix` can view it.
  *
  * A length read from the bytes can be anything, so compare the result with the longest struct you
  * accept before you wait for that many.
@@ -2909,53 +2908,6 @@ export function measure(type: unknown, source: StructSource, params?: unknown): 
     if (error instanceof MissingBytes) return Math.max(error.end - start, sp.minSize)
     throw error
   }
-}
-
-/**
- * The values of a struct, copied out of its bytes: a plain object, whose structs are plain objects,
- * whose arrays are JavaScript arrays, and whose bytes are its own. It stays as it is whatever
- * happens to `source`. It takes the same arguments as `view`, and the struct must fill `source`.
- *
- * @example
- *   const Point = le.struct({ x: le.f32, y: le.f32 })
- *   decode(le.struct({ id: le.u8, at: Point }), bytes) // { id: 1, at: { x: 0.5, y: 2 } }
- */
-export function decode<L extends StructLayout | ArrayLayout>(
-  type: L,
-  source: StructSource,
-  ...params: ParamArguments<ViewParams<L>>
-): Plain<L>
-export function decode(type: unknown, source: StructSource, params?: unknown): unknown {
-  return plainValue(viewOf(type, source, true, params))
-}
-
-/** A member's value, copied out of the bytes if it is a view of them */
-function plainValue(value: unknown): unknown {
-  if (ArrayBuffer.isView(value)) return copyOf(value)
-  if (!(value instanceof Struct)) return value
-  if (isArrayView(value)) return Array.from(value as Struct & Iterable<unknown>, plainValue)
-  // A struct's properties are accessors on its prototypes: a view's are on one, and a class that
-  // extends one from defineStruct can add its own
-  const prototypes: object[] = []
-  let p = Object.getPrototypeOf(value) as object | null
-  for (; p !== null && p !== Struct.prototype; p = Object.getPrototypeOf(p)) prototypes.unshift(p)
-  const names = new Set<string>()
-  for (const prototype of prototypes) {
-    for (const name of Object.getOwnPropertyNames(prototype)) {
-      if ("get" in Object.getOwnPropertyDescriptor(prototype, name)!) names.add(name)
-    }
-  }
-  const fields = value as unknown as Record<string, unknown>
-  return Object.fromEntries(Array.from(names, (name) => [name, plainValue(fields[name])]))
-}
-
-/** A copy of a typed array or DataView, over a buffer of its own */
-function copyOf(value: ArrayBufferView): ArrayBufferView {
-  if (value instanceof DataView) {
-    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    return new DataView(bytes.slice().buffer)
-  }
-  return (value as Uint8Array).slice()
 }
 
 /** Write a new struct's static fields and constants, as `alloc` worked them out */
@@ -3397,6 +3349,11 @@ function liveEnd(e: Entry): (view: View) => number {
     (e.optional || e.fixedSize === undefined
       ? Math.max(view[STATE]!.sizes[index]!, 0)
       : e.fixedSize)
+}
+
+/** Whether a field of a view is one read when it was made (`d.static`), so that it cannot change */
+export function isStaticField(view: object, name: string): boolean {
+  return viewPlanOf(view)?.byName.get(name)?.role === "static"
 }
 
 function isPresent(view: View, e: Entry): boolean {
