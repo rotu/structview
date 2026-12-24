@@ -15,33 +15,33 @@ export const glb = {
     ChunkLength: { base: "u32le" },
     Glb: {
       type: "struct",
-      size: { ref: "length" },
-      params: ["length"],
+      size: "length",
+      vars: ["length"],
       fields: {
         magic: { at: 0, type: "utf8", size: 4, value: "glTF" },
         version: { at: 4, type: "u32le", value: 2 },
-        length: { at: 8, type: "u32le", role: "static" },
+        length: { at: 8, type: "u32le", readonly: true },
         json: { at: 12, type: "JsonChunk" },
         chunks: { at: { end: "json" }, type: "array", of: "Chunk" },
       },
     },
     JsonChunk: {
       type: "struct",
-      params: ["length"],
+      vars: ["length"],
       fields: {
-        length: { at: 0, type: "ChunkLength", role: "static" },
+        length: { at: 0, type: "ChunkLength", readonly: true },
         type: { at: 4, type: "utf8", size: 4, value: "JSON" },
-        data: { at: 8, type: "glb.json", size: { ref: "length" } },
+        data: { at: 8, type: "glb.json", size: "length" },
       },
     },
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
     Chunk: {
       type: "struct",
-      params: ["length"],
+      vars: ["length"],
       fields: {
-        length: { at: 0, type: "ChunkLength", role: "static" },
+        length: { at: 0, type: "ChunkLength", readonly: true },
         type: { at: 4, type: "utf8", size: 4 },
-        data: { at: 8, type: "bytes", size: { ref: "length" } },
+        data: { at: 8, type: "bytes", size: "length" },
       },
     },
   },

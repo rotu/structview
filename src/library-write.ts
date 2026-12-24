@@ -25,20 +25,21 @@ import { encodeExactly, encodeValue, sameBytes } from "./library-values.ts"
 
 const NOTHING = new DataView(new ArrayBuffer(0))
 
-/** The bytes of a new struct, with its params and fixed values written, and the rest 0 */
+/** The bytes of a new struct, with what it is made from and fixed values written, and the rest 0 */
 export function allocate(plan: StructPlan, params: object = {}): Uint8Array<ArrayBuffer> {
   const own: Record<string, unknown> = { ...params }
-  const spaceParam = plan.params.find((p) => p.entry === undefined)
+  const spaceName = plan.vars.find((v) => v.from === "space")?.path
   let space = Infinity
-  if (spaceParam !== undefined) {
-    space = sizeOf(own[spaceParam.name], `The param ${spaceParam.name} of ${plan.path}`)
-    delete own[spaceParam.name]
+  if (spaceName !== undefined) {
+    if (own[spaceName] === undefined) throw new TypeError(`${plan.path} needs ${spaceName}`)
+    space = sizeOf(own[spaceName], `The ${spaceName} of ${plan.path}`)
+    delete own[spaceName]
   }
-  // The same walk as for reading, but with the params in place of bytes that are not there yet
+  // The same walk as for reading, but with what is given in place of bytes that are not there yet
   const writes: Write[] = []
-  const filling = { params: own, values: new Map(), writes }
+  const filling = { params: own, writes }
   const { byteLength } = frameOf(plan, NOTHING, 0, space, [], filling)
-  if (spaceParam !== undefined && byteLength !== space) {
+  if (spaceName !== undefined && byteLength !== space) {
     throw new RangeError(`${plan.path} is ${byteLength} bytes, but it is given ${space}`)
   }
   const bytes = new Uint8Array(byteLength)

@@ -48,11 +48,11 @@ const library = {
     },
     Shape: {
       type: "struct",
-      params: ["count", { name: "size", space: true }],
+      vars: ["count", { space: "size" }],
       fields: {
-        count: { at: 0, type: "u8", role: "static" },
+        count: { at: 0, type: "u8", readonly: true },
         origin: { at: 1, type: "Point" },
-        points: { at: 3, type: "array", of: "Point", length: { ref: "count" } },
+        points: { at: 3, type: "array", of: "Point", length: "count" },
         big: { at: { end: "points" }, type: "u64le" },
         tags: { at: { end: "big" }, type: "array", of: "u16le", length: 2 },
         name: { at: { end: "tags" }, type: "cstring", size: 4 },

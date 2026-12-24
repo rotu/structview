@@ -1,16 +1,16 @@
 /**
  * @file An IPv4 packet (RFC 791), read and written through its schema file. The header's length, in
- *   32-bit words, is the low nibble of its first byte, and the options' length is a calc over it.
- *   The total length is the packet's size, so the payload is the rest of the packet. In a
- *   minimum-size Ethernet frame, padding follows it: read the packet by prefix.
+ *   32-bit words, is the low nibble of its first byte, and a hook works out from it where the
+ *   header ends. The total length is the packet's size, so the payload is the rest of the packet.
+ *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
  */
 import { structByteLength } from "#src/mod.ts"
 import { bind } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { describe, expect, test } from "vitest"
-import { ipv4, ipv4Calcs } from "./ipv4.schema.ts"
+import { ipv4, ipv4Hooks } from "./ipv4.schema.ts"
 
-const { Ipv4 } = bind(ipv4, { ...standard, calcs: ipv4Calcs })
+const { Ipv4 } = bind(ipv4, { ...standard, hooks: ipv4Hooks })
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
 const udpHeader = [0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]
@@ -106,7 +106,7 @@ describe("IPv4", () => {
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
     const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
     expect(withOptions.options.length).toBe(4)
-    // @ts-expect-error both are params
-    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs the param total_length/)
+    // @ts-expect-error it needs both
+    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs total_length/)
   })
 })

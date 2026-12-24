@@ -15,6 +15,7 @@ import type {
   Reads,
   Shape,
   StructSource,
+  TypesFor,
 } from "./library.ts"
 import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
@@ -59,13 +60,14 @@ export interface StructClass<View, Params> {
   /** As `new`, for the start of a `source` that may hold more */
   readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
-   * A view of a new struct, with its params and the fields whose value is fixed written, and the
-   * rest 0. Fill those in on the view, and then `update` it.
+   * A view of a new struct, with the fields given here and those whose value is fixed written, and
+   * the rest 0. Fill those in on the view, and then `update` it.
    *
-   * @param params What it needs to be made, as its type in the library lists it, and what its
-   *   members need, by the member's name: for an array, a list with that of each item
-   * @throws {TypeError} If a param is missing, or is not one that it takes
-   * @throws {RangeError} If a field cannot hold its param, or the params do not fit together
+   * @param params The fields that its layout reads, which its type lists in `vars`, and the size of
+   *   its space if that is one of them; and what its members need, by the member's name: for an
+   *   array, a list with that of each item
+   * @throws {TypeError} If one is missing, or is not one that it takes
+   * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
   alloc<T>(this: new (source: StructSource) => T, ...params: ParamArguments<Params>): T
 }
@@ -120,22 +122,18 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *   the library needs, or a field does not say where it starts
  * @throws {RangeError} If fields overlap, and neither says that it is where the other is
  */
-export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
+export function bind<const L extends Library, const T extends TypesFor<L>>(
   library: L & NamesDeclared<L>,
-  environment: E,
-): Bound<L, E, "view">
-export function bind<
-  const L extends Library,
-  const E extends EnvironmentFor<L>,
-  const S extends Shape,
->(
+  environment: EnvironmentFor<L, T>,
+): Bound<L, { readonly types: T }, "view">
+export function bind<const L extends Library, const T extends TypesFor<L>, const S extends Shape>(
   library: L & NamesDeclared<L>,
-  environment: E,
+  environment: EnvironmentFor<L, T>,
   interpretation: ShapedInterpretation<S>,
-): Bound<L, E, S>
-export function bind<const L extends Library, const E extends EnvironmentFor<L>>(
+): Shape extends S ? BoundUnknown<L> : Bound<L, { readonly types: T }, S>
+export function bind<const L extends Library, const T extends TypesFor<L>>(
   library: L & NamesDeclared<L>,
-  environment: E,
+  environment: EnvironmentFor<L, T>,
   interpretation: Interpretation,
 ): BoundUnknown<L>
 export function bind(

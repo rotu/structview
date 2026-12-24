@@ -10,9 +10,9 @@ import { bind } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
-import { bmp as library, bmpCalcs } from "./bmp.schema.ts"
+import { bmp as library, bmpHooks } from "./bmp.schema.ts"
 
-const { Bitmap } = bind(library, { ...standard, calcs: bmpCalcs })
+const { Bitmap } = bind(library, { ...standard, hooks: bmpHooks })
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
 function bitmapBytes(rows: number[][][], { headerSize = 40 } = {}): Uint8Array {
@@ -102,8 +102,11 @@ describe("BMP", () => {
   })
 
   test("alloc makes an image of the size given, and writes the constants", () => {
-    // the params are named in the outermost struct, wherever their fields are placed
-    const bmp = Bitmap.alloc({ pixel_offset: 54, width: 2, height: 2, bits_per_pixel: 24 })
+    // what the layout reads, in the shape of the structs it is in
+    const bmp = Bitmap.alloc({
+      file: { pixel_offset: 54 },
+      info: { width: 2, height: 2, bits_per_pixel: 24 },
+    })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)

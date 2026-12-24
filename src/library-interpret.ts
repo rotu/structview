@@ -22,7 +22,7 @@ import {
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
   readonly name: string
-  /** Whether it sets the layout, so that it is read-only and nothing writes it once it is made */
+  /** Whether it is read-only because the library says so, as what sets the layout must be */
   readonly isStatic: boolean
   /** Its value in a struct: `undefined` for an optional member that is not there */
   readonly get: (struct: Frame) => unknown

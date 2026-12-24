@@ -9,32 +9,33 @@ import type { Struct } from "./core.ts"
 // ---------------------------------------------------------------------------------------------
 // The data
 
-/** Where a size, a count, or an offset comes from */
+/** Where a size, a count, or a position comes from */
 export type Value =
   | number
-  /** A static field placed before it, by its path from the start of the named struct it is in */
-  | { readonly ref: string }
-  /** A function of the environment's, declared in the library's `calcs` */
-  | { readonly calc: string; readonly args: readonly Value[] }
-  /** Where a member of the same struct, placed before it, starts or ends */
+  /** One of the struct's `vars`, by its name */
+  | string
+  /** Where a field of the same struct, listed before it, starts or ends */
   | { readonly offset: string }
   | { readonly end: string }
-  /** The size of the space the struct is given */
-  | { readonly space: true }
 
-/** What a function that works out what a field should hold is given */
+/**
+ * What a function that works out what a field should hold is given. Here a name can be that of any
+ * field too, by its path from the start of the named struct it is in.
+ */
 export type Argument =
   | Value
   /** Bytes of the struct the field is in, from one place in it to another */
   | { readonly span: readonly [from: Value, to: Value] }
 
-/** What a struct needs to be made: a read-only field in it, or the size of the space it is given */
-export type ParamDeclaration =
-  /** A field of the struct, under its own name */
+/** A number that the layout of a struct can read */
+export type VarDeclaration =
+  /**
+   * The name of a field, or its path if it is in a struct written in place, `"info.width"`: what
+   * that field holds. Any other name is for the environment's hook to set.
+   */
   | string
-  /** A field at a path, such as one in a struct written in place */
-  | { readonly name: string; readonly ref: string }
-  | { readonly name: string; readonly space: true }
+  /** A name for the size of the space the struct is given */
+  | { readonly space: string }
 
 /** A type: the name of one the library declares, or that and what is particular to this use of it */
 export type TypeRef = string | TypeExpression
@@ -47,11 +48,11 @@ export interface StructExpression {
   /** Its size, if it is not where its last field ends */
   readonly size?: Value
   /**
-   * What the struct needs to be made: each field that a size or an offset in it reads, and its
-   * space, if what is in it depends on that. `alloc` takes them by name. A struct written in place
-   * has none: they are among those of the struct it is in.
+   * What sizes and positions in it can read, all known before anything is placed: fields, which
+   * `alloc` takes, and what the environment's hook works out from those. A struct written in place
+   * has none of its own: it reads those of the struct it is in.
    */
-  readonly params?: readonly ParamDeclaration[]
+  readonly vars?: readonly VarDeclaration[]
 }
 /** Items of one type, one after another */
 export interface ArrayExpression {
@@ -91,8 +92,10 @@ export interface Placement {
    * another is on purpose, by its name: `{ offset: "other" }`.
    */
   readonly at: Value
-  /** `"static"`: read when the struct is, for sizes and offsets to read, and read-only */
-  readonly role?: "static"
+  /** Where its place ends, from the start of the struct, in place of a `size` */
+  readonly to?: Value
+  /** Whether the view can only read it. A field that is one of the `vars` must say that it is. */
+  readonly readonly?: boolean
   /** Whether it is there only if the space left can hold it */
   readonly optional?: boolean
 }
@@ -121,7 +124,6 @@ export type TypeDeclaration = BasicDeclaration | BaseDeclaration | TypeExpressio
 /** A format, as plain data */
 export interface Library {
   readonly types: { readonly [name: string]: TypeDeclaration }
-  readonly calcs?: { readonly [name: string]: { readonly args: readonly "number"[] } }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -149,7 +151,6 @@ export interface ExpectationType {
   accepts?(value: any): boolean
 }
 
-type NumbersFor<Args extends readonly unknown[]> = { [K in keyof Args]: number }
 type GivenFor<Args extends readonly unknown[]> = {
   [K in keyof Args]: Args[K] extends "bytes" ? Uint8Array : number
 }
@@ -158,32 +159,48 @@ type ExpectationFor<D> = D extends { readonly args: infer A extends readonly unk
   ? ExpectationType & { value(...args: GivenFor<A>): unknown }
   : ExpectationType
 
-/** What an environment must have for the library `L`: its basic types, expectations, and calcs */
-export type EnvironmentFor<L> = (L extends { readonly types: infer T }
+/** The types an environment must have for the library `L`: its basic types, and expectations */
+export type TypesFor<L> = L extends { readonly types: infer T }
   ? {
-      readonly types: {
-        readonly [
-          K in keyof T as T[K] extends { readonly type: unknown } ? never : K
-        ]: T[K] extends { readonly base: unknown } ? ExpectationFor<T[K]> : BasicType
+      readonly [K in keyof T as T[K] extends { readonly type: unknown } ? never : K]: T[K] extends {
+        readonly base: unknown
       }
+        ? ExpectationFor<T[K]>
+        : BasicType
     }
-  : { readonly types: unknown }) &
-  (L extends { readonly calcs: infer C }
-    ? {
-        readonly calcs: {
-          readonly [K in keyof C]: C[K] extends {
-            readonly args: infer A extends readonly unknown[]
-          }
-            ? (...args: NumbersFor<A>) => number
-            : never
-        }
+  : unknown
+
+/**
+ * The hooks it must have, with types that read as those of `E` do: one for each struct with vars to
+ * set
+ */
+type HooksFor<L, E> = L extends { readonly types: infer T }
+  ? string extends keyof T // a library whose names are not known
+    ? {}
+    : {
+        readonly [K in keyof T as [UnsetVars<T[K]>] extends [never] ? never : K]: (
+          vars: VarsFor<L, E, T[K]>,
+        ) => void
       }
-    : unknown)
+  : {}
+
+/** What an environment, whose types are `T`, must have for the library `L` */
+export type EnvironmentFor<L, T> = { readonly types: T } & ([
+  keyof HooksFor<L, { readonly types: T }>,
+] extends [never]
+  ? { readonly hooks?: object }
+  : {
+      /**
+       * By struct, what sets those of its `vars` that are not fields, from those that are. It runs
+       * each time a struct is read or made, so it must set the same values for the same fields.
+       */
+      readonly hooks: HooksFor<L, { readonly types: T }>
+    })
 
 /** An environment, whatever library it is for */
 export interface Environment {
   readonly types: { readonly [name: string]: BasicType | ExpectationType }
-  readonly calcs?: { readonly [name: string]: (...args: any[]) => number }
+  readonly hooks?: { readonly [name: string]: (vars: any) => void }
 }
 
 /** The names of the types that a type refers to */
@@ -295,7 +312,7 @@ type CanSet<L, E, T> = T extends string
 /** Whether a field `F` can be set, in the shape `S` */
 type IsSettable<L, E, F, S extends Shape> = S extends "object"
   ? true
-  : F extends { readonly role: "static" }
+  : F extends { readonly readonly: true }
     ? false
     : CanSet<L, E, F>
 
@@ -343,78 +360,88 @@ export type StructSource =
       readonly byteLength?: number
     }
 
-/** A struct's params as arguments: none, if it takes none */
+/** What `alloc` takes, as arguments: none, if it needs nothing */
 export type ParamArguments<P> = [keyof P] extends [never]
   ? [params?: { readonly [name: string]: never }]
   : [params: P]
 
-type Flat<T> = T extends unknown ? { readonly [K in keyof T]: T[K] } : never
+type Flat<T> = T extends unknown ? { [K in keyof T]: T[K] } : never
 
-type FieldNamed<L, D, Name> =
-  Structure<L, D> extends { readonly fields: infer F }
-    ? Name extends keyof F
-      ? F[Name]
+/** The vars that a struct declares: names, and `{ space }` */
+type VarsIn<D> = D extends { readonly vars: readonly (infer V)[] } ? V : never
+/** The rest of each path in `V` that goes into the struct `K` */
+type Into<V, K> = V extends `${K & string}.${infer Rest}` ? Rest : never
+type SpaceName<V> = V extends { readonly space: infer N extends string } ? N : never
+/** The vars that no field gives */
+type UnsetVars<D> = D extends { readonly fields: infer F; readonly vars: readonly (infer V)[] }
+  ? V extends string
+    ? V extends keyof F | `${string}.${string}`
+      ? never
+      : V
+    : never
+  : never
+
+/** What the fields among the vars `V` hold, in the shape of the structs they are in */
+type FieldVars<L, E, F, V> = {
+  readonly [K in keyof F as K extends V ? K : [Into<V, K>] extends [never] ? never : K]: K extends V
+    ? Reads<L, E, F[K], "object">
+    : F[K] extends { readonly fields: infer Inner }
+      ? FieldVars<L, E, Inner, Into<V, K>>
       : never
-    : never
+}
 
-/** What the field at a path of a struct reads as */
-type AtPath<L, E, D, Path> = Path extends `${infer Head}.${infer Rest}`
-  ? AtPath<L, E, FieldNamed<L, D, Head>, Rest>
-  : Reads<L, E, FieldNamed<L, D, Path>, "object">
+/** What the hook of the struct `D` is given: it sets the numbers that are not read-only */
+type VarsFor<L, E, D> = D extends { readonly fields: infer F }
+  ? Flat<
+      FieldVars<L, E, F, VarsIn<D>> & { [K in UnsetVars<D>]: number } & {
+        readonly [K in SpaceName<VarsIn<D>>]: number
+      }
+    >
+  : never
 
-type ParamName<P> = P extends string
-  ? P
-  : P extends { readonly name: infer N extends string }
-    ? N
-    : never
-/** What a param is of: a field, by its path, or `never` for the space */
-type ParamPath<P> = P extends string ? P : P extends { readonly ref: infer Path } ? Path : never
+/** What `alloc` takes for fields: those among the vars `V`, and what is needed by those in them */
+type FieldParams<L, E, F, V> = {
+  readonly [
+    K in keyof F as K extends V
+      ? K
+      : [keyof MemberParams<L, E, F[K], Into<V, K>>] extends [never]
+        ? never
+        : K
+  ]: K extends V ? Reads<L, E, F[K], "object"> : MemberParams<L, E, F[K], Into<V, K>>
+}
 
-type OwnParams<L, E, D> = D extends { readonly params: readonly (infer P)[] }
-  ? {
-      readonly [X in P as ParamName<X>]: [ParamPath<X>] extends [never]
-        ? number
-        : AtPath<L, E, D, ParamPath<X>>
-    }
-  : {}
-
-/** As a member, a struct is given its space by its place */
-type OwnParamsAsMember<L, E, D> = D extends { readonly params: readonly (infer P)[] }
-  ? {
-      readonly [X in P as X extends { readonly space: true } ? never : ParamName<X>]: AtPath<
-        L,
-        E,
-        D,
-        ParamPath<X>
-      >
-    }
-  : {}
-
-type MemberParams<L, E, D> = D extends { readonly fields: infer F }
-  ? {
-      readonly [
-        K in keyof F as [keyof ParamsAsMember<L, E, F[K]>] extends [never] ? never : K
-      ]: ParamsAsMember<L, E, F[K]>
-    }
-  : {}
-
-/** What `alloc` takes for a member of the type `T`: for an array, that for each item, in order */
-type ParamsAsMember<L, E, T> =
-  Structure<L, T> extends infer D
-    ? D extends { readonly of: infer Item }
-      ? [keyof ParamsAsMember<L, E, Item>] extends [never]
+/**
+ * What `alloc` takes for a member of the type `T`: for an array, that for each item, in order
+ *
+ * @param V The vars in it, if it is a struct written in place
+ */
+type MemberParams<L, E, T, V = never> = T extends string
+  ? string extends T // a library whose names are not known
+    ? {}
+    : MemberParams<L, E, Named<L, T>>
+  : T extends { readonly fields: infer F }
+    ? FieldParams<L, E, F, V | VarsIn<T>>
+    : T extends { readonly of: infer Item }
+      ? [keyof MemberParams<L, E, Item>] extends [never]
         ? {}
-        : readonly ParamsAsMember<L, E, Item>[]
-      : Flat<OwnParamsAsMember<L, E, D> & MemberParams<L, E, D>>
-    : never
+        : readonly MemberParams<L, E, Item>[]
+      : T extends { readonly type: infer Name }
+        ? MemberParams<L, E, Name>
+        : {}
 
-/** What `alloc` takes for the struct type `T` of the library `L`: its params, and its members' */
+/**
+ * What `alloc` takes for the struct type `T` of the library `L`: the fields among its vars, its
+ * space if that is one, and what its members take, by their names
+ */
 export type ParamsFor<L, E, T> = L extends { readonly types: infer Types }
   ? string extends keyof Types // a library whose names are not known
     ? { readonly [name: string]: unknown }
-    : Structure<L, T> extends infer D
-      ? Flat<OwnParams<L, E, D> & MemberParams<L, E, D>>
-      : never
+    : Flat<
+        MemberParams<L, E, T> & {
+          // Only here: as a member, a struct is given its space by its place
+          readonly [K in SpaceName<VarsIn<Structure<L, T>>>]: number
+        }
+      >
   : never
 
 /** Whether a type of the library `L` is a struct, an array, or neither */
