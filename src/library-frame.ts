@@ -265,16 +265,12 @@ export function fieldFrame({ dataView, byteOffset }: StructFrame, e: Entry, part
   return part.frame ?? frameOf(e.plan, dataView, byteOffset + part.at, exactly(part.size))
 }
 
-/** Where an item of a basic type starts in the DataView: those all have one size */
-export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): number {
-  return byteOffset + index * strideOf(plan)!
-}
-
-/** The frame of an item that is not of a basic type */
+/** The frame of an item */
 export function itemFrame(list: ListFrame, index: number): Frame {
   if (isSequence(list)) return list.items[index]!
-  const { plan, dataView } = list
-  return frameOf(plan.item, dataView, itemStart(list, index), exactly(strideOf(plan)!))
+  const { plan, dataView, byteOffset } = list
+  const stride = strideOf(plan)!
+  return frameOf(plan.item, dataView, byteOffset + index * stride, exactly(stride))
 }
 
 /** Number of items */

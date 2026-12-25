@@ -116,7 +116,7 @@ describe("GLB", () => {
           size: byteStride,
           fields: {
             position: { type: "Vec3", at: position!.byteOffset },
-            color: { type: "array", of: "u8", length: 4, at: color!.byteOffset },
+            color: { type: "u8[]", size: 4, at: color!.byteOffset },
           },
         },
         Vertices: { type: "array", of: "Vertex", length: position!.count },

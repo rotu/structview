@@ -11,9 +11,7 @@ import {
   fieldFrame,
   frameOf,
   itemFrame,
-  itemStart,
   type Filling,
-  type ArrayFrame,
   type Frame,
   type ListFrame,
 } from "./library-frame.ts"
@@ -72,11 +70,10 @@ export function update<V extends Struct>(view: V): V {
   return view
 }
 
-/** A field, or an item, with its value in the bytes */
+/** A field of a basic type, with its value in the bytes */
 interface Place {
   readonly plan: BasicPlan
-  /** The field, if it is one */
-  readonly entry: Entry | undefined
+  readonly entry: Entry
   readonly path: string
   readonly bytes: Uint8Array
 }
@@ -87,7 +84,7 @@ const bytesAt = ({ dataView }: Frame, start: number, size: number) =>
 /**
  * Go through what is in a struct or an array, in order
  *
- * @param place Is given each field and item of a basic type
+ * @param place Is given each field of a basic type
  * @param inner Is given each struct and array, if something in it should hold some value
  */
 function eachPlace(
@@ -97,14 +94,9 @@ function eachPlace(
   inner: (frame: Frame, prefix: string) => void,
 ): void {
   if (isList(frame)) {
-    const { item, expects } = frame.plan
+    const { expects } = frame.plan
     for (let i = 0; expects && i < countOf(frame); i++) {
-      const path = `${prefix}${i}`
-      if (item.kind !== "basic") inner(itemFrame(frame, i), `${path}.`)
-      else {
-        const bytes = bytesAt(frame, itemStart(frame as ArrayFrame, i), item.fixedSize!)
-        place({ plan: item, entry: undefined, path, bytes })
-      }
+      inner(itemFrame(frame, i), `${prefix}${i}.`)
     }
     return
   }
@@ -143,7 +135,7 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
   const place = (p: Place) => {
     const { fixed } = p.plan
     if (fixed !== undefined) p.bytes.set(fixed)
-    else if (p.entry !== undefined) fields.push(p)
+    else fields.push(p)
   }
   // What is in a struct of its own comes first: it cannot depend on what is outside
   eachPlace(frame, prefix, place, (f, path) => complete(f, path, all))
@@ -152,14 +144,14 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
   for (const { entry, plan, path, bytes } of fields) {
     const value = finished.get(entry)
     // Not one that was decided when the struct was made
-    if (value === undefined || entry!.isStatic) continue
+    if (value === undefined || entry.isStatic) continue
     bytes.set(encodeValue(plan.type, value, bytes.length, path))
   }
 }
 
 /** What a struct's `onFinish` hook says that fields should hold */
-function finishedBy(frame: Frame): ReadonlyMap<Entry | undefined, unknown> {
-  const finished = new Map<Entry | undefined, unknown>()
+function finishedBy(frame: Frame): ReadonlyMap<Entry, unknown> {
+  const finished = new Map<Entry, unknown>()
   const { plan } = frame
   if (plan.kind !== "struct" || plan.onFinish === undefined) return finished
   const { name, run } = plan.onFinish
