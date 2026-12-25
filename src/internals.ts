@@ -25,12 +25,6 @@ export const LENGTH: typeof lengthKey = lengthKey
 /** An array's number of items, on arrays from an `array` field, whose count each struct gives */
 export const COUNT: unique symbol = Symbol("structview.count")
 
-/**
- * The names of the fields that set a struct's layout, on the prototype of a view of a library's
- * struct (see library-shapes.ts): `assign` cannot change them
- */
-export const STATIC_FIELDS: unique symbol = Symbol("structview.staticFields")
-
 /** On the prototype of a view of a library's sequence, whose items are found by going through them */
 export const IS_SEQUENCE: unique symbol = Symbol("structview.isSequence")
 

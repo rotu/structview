@@ -25,7 +25,7 @@ const log = {
       type: "struct",
       onLayout: "message",
       fields: {
-        length: { at: 0, type: "u16be", readonly: true },
+        length: { at: 0, type: "u16be" },
         text: { type: "utf8" },
       },
     },
@@ -311,7 +311,7 @@ test("a count in the bytes can be anything: only the items that are there are go
         type: "struct",
         onLayout: "list",
         fields: {
-          count: { at: 0, type: "u32le", readonly: true },
+          count: { at: 0, type: "u32le" },
           items: { type: "sequence", of: "Fixed" },
         },
       },
@@ -319,7 +319,7 @@ test("a count in the bytes can be anything: only the items that are there are go
         type: "struct",
         onLayout: "list",
         fields: {
-          count: { at: 0, type: "u32le", readonly: true },
+          count: { at: 0, type: "u32le" },
           items: { type: "sequence", of: "Varied" },
         },
       },
@@ -327,7 +327,7 @@ test("a count in the bytes can be anything: only the items that are there are go
         type: "struct",
         onLayout: "filled",
         fields: {
-          size: { at: 0, type: "u32le", readonly: true },
+          size: { at: 0, type: "u32le" },
           items: { type: "sequence", of: "Fixed" },
         },
       },

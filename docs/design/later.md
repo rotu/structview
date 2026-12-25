@@ -7,7 +7,7 @@ What [binary formats as data](combinators.md) leaves out, for now: ideas and ope
 These came up and were dropped or moved to a layer above, because the core does not need them:
 
 - **A builder.** Earlier drafts declared structs in JavaScript, with combinators and a scope (`le.obj((d) => ...)`). Turning such a declaration into data is mostly mechanical, so it added a second way to say everything, and each new feature had to be designed twice. It is gone from the code (last in commit `78d100a`), to concentrate on the data. Something like it will probably come back, as one way to make a library.
-- **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type that can say how long a value is, in the bytes or on its own, would allow a read-only one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
+- **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type that can say how long a value is, in the bytes or on its own, would allow one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
 - **Streaming in every type:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer: [`measure`](combinators.md#streams). Reading streams is a layer on top, for packed layouts (not C or WGSL). Decoders (below) go before or after its framing.
 - **Decoders, on streams and on regions** (Kaitai's `process`; SLIP, zlib, XOR): a decoder transforms bytes, so it should work on a stream as well as on one region, which is a stream of one chunk. Wanted, but not now. A stream pipeline mixes decoders with framing in either order: SLIP frames the escaped bytes at each `0xC0`, then unescapes each frame; a compressed stream inflates first, then frames. Within a struct, a decoded region is a fence whose member reads as a read-only view over the decoded copy, so that a write cannot silently land in a copy. Leaning: a decoder is synchronous and incremental, as `TextDecoder` is (`decode(chunk, { stream: true })`), so that a struct can decode a region while reading a view, and a `TransformStream` wraps it for asynchronous pipelines. An algorithm the platform offers only asynchronously (`DecompressionStream`) is reimplemented synchronously. Open when it comes: whether a region decodes when the view is made, on first read (then cached), or on every read; whether its member is a read-only view of the struct or a plain object, as `decode` gives; and terminated regions (up to a `0xC0`), the simplest case of sizes from bytes. Encoding back is further out: in a region, the encoded size may not fit.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
@@ -68,7 +68,7 @@ In Kaitai's own generated code, `_parent` and `_root` are pointers held by every
 
 **`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. No view then holds a link to its parent:
 
-- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The hook of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 21](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, then a read-only snapshot.
+- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The hook of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 21](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, and a view keeps the layout it was made with.
 - **`_io.size`, `_io.pos` and `_io.eof`** in sizes, counts and conditions: the size of the region being resolved and the offset in it.
 - **`_root._io`, for absolute positions:** every view already holds the DataView of the whole buffer, so this is a base offset, a number.
 - **A calculated endianness:** each nested type that sets none reads the parent's resolved endianness the same way.
@@ -89,7 +89,7 @@ What does not compile out:
 5. `_parent`, `_root` and `_io`, after counting how many formats in Kaitai's gallery need them, and in which form.
 6. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
 
-A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is a snapshot too, like every field the layout reads, so `scale` is read-only once an instance reads it. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
+A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is what it was when the layout was worked out, whatever is written to `scale` later. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
 
 ## Relation to work in progress
 
@@ -100,14 +100,14 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 
 1. **Tagged unions, when no case matches:** the view fails when it is made, the member is absent, or a default case reads it. A case for any other tag overlaps the literal cases, so where one exists, checking the tag cannot narrow the member to one case.
 2. **How an `onFinish` hook finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again, though the `onLayout` hook has. It could be given the fields as that hook is, with their places.
-3. **Whether a field can be read-only for other reasons,** such as a checksum, which `alloc` should not take, but a program should not write either: `"readonly": true` is for what is decided when a struct is made. Or a struct or an array whose members all are: now only a value can say it.
+3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing in a library says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. A hook sees only fields, so a type would have to say where a value of its own ends.
 
 5. **Bitfields.** IPv4's header length is a nibble, read here with a hook; with bitfields it would be a field. Proposed: a bitfield is some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
 
    ```json
    "version": { "at": 0, "type": "bits", "of": "u8", "from": 4, "count": 4 },
-   "ihl": { "at": 0, "type": "bits", "of": "u8", "from": 0, "count": 4, "readonly": true }
+   "ihl": { "at": 0, "type": "bits", "of": "u8", "from": 0, "count": 4 }
    ```
 
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. Several fields can be at the same bytes, so this needs nothing more of positions, but writing one must keep the bits of the others. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers. A field that must equal a size it does not give waits for a more general constraint engine.
@@ -133,7 +133,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 11. **Libraries that use other libraries.** Not wanted now: a type that two libraries use is written in both, with the types and hooks it uses.
 12. **`defineStruct` and `defineArray`:** side by side with libraries for good, or built on them one day.
 13. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles. Reading through an environment's functions should cost what it does now, since the field accessors already call functions given to them; that is to be measured.
-14. **Less to write:** a way to make a struct from values rather than from what its layout reads (a helper that works a length out from a payload), on top of `alloc`.
+14. **Less to write:** a way to work a length out from what it is the length of, so that `encode` does not take both.
 15. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 16. **Whether a rule should say more.** `undefined` from an `onFinish` hook says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
 17. **Names:** `bind`, `of`, `value`, `hooks`, `onLayout`, `onFinish`, and where the ready-made environment is exported.

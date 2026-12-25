@@ -23,7 +23,7 @@ export const bmp = {
         magic: { at: 0, type: "u16le", value: 0x4d42 },
         file_size: { at: 2, type: "u32le" },
         reserved: { at: 6, type: "u32le" },
-        pixel_offset: { at: 10, type: "u32le", readonly: true },
+        pixel_offset: { at: 10, type: "u32le" },
       },
     },
     InfoHeader: {
@@ -31,8 +31,8 @@ export const bmp = {
       size: 40,
       fields: {
         header_size: { at: 0, type: "u32le" },
-        width: { at: 4, type: "i32le", readonly: true },
-        height: { at: 8, type: "i32le", readonly: true },
+        width: { at: 4, type: "i32le" },
+        height: { at: 8, type: "i32le" },
         planes: { at: 12, type: "u16le", value: 1 },
         bits_per_pixel: { at: 14, type: "u16le", value: 24 },
         compression: { at: 16, type: "u32le" },

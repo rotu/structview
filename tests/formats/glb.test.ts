@@ -145,12 +145,7 @@ describe("GLB", () => {
     expect(structBytes(glb)).toEqual(triangle)
     // with no buffer, it says so
     expect([...Glb.alloc({ length: 20, json: { length: 0 }, chunks: [] }).chunks]).toEqual([])
-    // @ts-expect-error the chunks need their sizes
-    expect(() => Glb.alloc({ length: 20, json: { length: 0 } })).toThrow(/chunks has 0 items/)
-    // @ts-expect-error a type error too
-    expect(() => Glb.alloc({ length: 28, json: { length: 0 }, chunks: [{}] })).toThrow(
-      /Chunk needs length/,
-    )
+    expect([...Glb.alloc({ length: 20 }).chunks]).toEqual([])
     expect(() => (glb.json.data = `${text}      `)).toThrow(/too long/)
   })
 

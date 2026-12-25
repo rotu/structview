@@ -98,11 +98,6 @@ export type FieldDeclaration = TypeExpression & {
    * the library does not say of its size
    */
   readonly onPlace?: string
-  /**
-   * Whether it is decided when the struct is made: `alloc` takes it, and the view can only read it.
-   * So a hook can work out a layout from it, as it can from a field with a `value`.
-   */
-  readonly readonly?: boolean
   /** Whether the hook can leave it out. It has no `at`. */
   readonly optional?: boolean
 }
@@ -309,11 +304,10 @@ export type Reads<L, E, T> =
           ? SequenceView<Reads<L, E, Item>>
           : ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
         : R extends { readonly basic: infer B }
-          ? Shows<T, B>
+          ? GotBy<B>
           : unknown
     : never
-/** What a field or an item that is a `T`, of the basic type `B`, gives: its value, if read-only */
-type Shows<T, B> = T extends { readonly readonly: true } ? ReadBy<B> : GotBy<B>
+/** What a field or an item of the basic type `B` gives */
 type GotBy<B> = B extends { get(...args: any[]): infer V } ? V : unknown
 type ReadBy<B> = B extends { read(...args: any[]): infer V } ? V : GotBy<B>
 type SetBy<B> = B extends { set(dv: any, at: any, value: infer W, ...more: any[]): unknown }
@@ -341,38 +335,21 @@ export type ValueOf<L, E, T> =
     : never
 
 /**
- * What a type `T` of the library `L` is written with: what `read` gives is that. A struct can be
- * without all of its fields but those that its layout needs.
+ * What a type `T` of the library `L` is written with: what `read` gives is that. Any field of a
+ * struct can be left out.
  */
 export type Written<L, E, T> =
   Resolved<L, E, T> extends infer R
     ? R extends { readonly fields: infer Fields }
-      ? Flat<
-          {
-            readonly [K in keyof Fields as Needs<L, E, Fields[K], K>]: Written<L, E, Fields[K]>
-          } & {
-            readonly [
-              K in Exclude<
-                keyof Fields,
-                { [N in keyof Fields]: Needs<L, E, Fields[N], N> }[keyof Fields]
-              >
-            ]?: Written<L, E, Fields[K]> | undefined
-          }
-        >
+      ? { readonly [K in keyof Fields]?: Written<L, E, Fields[K]> | undefined }
       : R extends { readonly of: infer Item }
         ? Iterable<Written<L, E, Item>>
         : R extends { readonly value: unknown }
           ? ValueOf<L, E, T>
           : R extends { readonly basic: infer B }
-            ? Value<B>
+            ? Fills<B>
             : never
     : never
-/** The name of a field, if the struct's layout cannot do without it */
-type Needs<L, E, F, Name> = [Param<L, E, F>] extends [never]
-  ? never
-  : F extends { readonly optional: true }
-    ? never
-    : Name
 
 /** `true`, if something in the type `T` cannot be written; `never`, if all of it can */
 export type Unwritable<L, E, T> =
@@ -391,9 +368,8 @@ export type Unwritable<L, E, T> =
     : never
 
 /** What can be written to a field or an item of the type `T`: `never`, if nothing can */
-type Writes<L, E, T> = T extends { readonly readonly: true }
-  ? never
-  : Resolved<L, E, T> extends infer R
+type Writes<L, E, T> =
+  Resolved<L, E, T> extends infer R
     ? R extends { readonly value: unknown }
       ? never
       : R extends { readonly basic: infer B }
@@ -477,55 +453,6 @@ export type StructSource =
       readonly byteLength?: number
     }
 
-/** What `alloc` takes, or a struct's caller gives it, as arguments: none, if it needs nothing */
-export type ParamArguments<P> = [keyof P] extends [never]
-  ? [params?: { readonly [name: string]: never }]
-  : {} extends P
-    ? [params?: P]
-    : [params: P]
-
-/**
- * What `alloc` takes for a field or an item of the type `T`: the value of a read-only field; for a
- * struct, what the fields in it take, by name; for an array, a list of what each item takes; and
- * `never` for what takes nothing
- */
-type Param<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly fields: infer Fields }
-      ? Flat<StructParams<L, E, Fields>> extends infer P
-        ? [keyof P] extends [never]
-          ? never
-          : P
-        : never
-      : R extends { readonly of: infer Item }
-        ? [Param<L, E, Item>] extends [never]
-          ? never
-          : readonly Param<L, E, Item>[]
-        : R extends { readonly value: unknown }
-          ? never
-          : R extends { readonly basic: infer B }
-            ? T extends { readonly readonly: true }
-              ? Fills<B>
-              : never
-            : never
-    : never
-type StructParams<L, E, Fields> = {
-  readonly [
-    K in keyof Fields as [Param<L, E, Fields[K]>] extends [never]
-      ? never
-      : Fields[K] extends { readonly optional: true }
-        ? never
-        : K
-  ]: Param<L, E, Fields[K]>
-} & {
-  readonly [
-    K in keyof Fields as [Param<L, E, Fields[K]>] extends [never] ? never : IfOptional<Fields[K], K>
-  ]?: Param<L, E, Fields[K]>
-}
-
-/** What `alloc` takes for the struct type `T` of the library `L` */
-export type ParamsFor<L, E, T> = [Param<L, E, T>] extends [never] ? {} : Param<L, E, T>
-
 // ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
 
@@ -595,12 +522,10 @@ export type Placed<L, E, F> = {
       }
     : R extends { readonly of: unknown }
       ? unknown
-      : F & R extends { readonly readonly: true } | { readonly value: unknown }
-        ? {
-            /** What it holds. Only a field that is read-only has one: the layout is settled by it. */
-            readonly value: ValueOf<L, E, F>
-          }
-        : unknown
+      : {
+          /** What it holds. If that changes later, the layout of a view that is there does not. */
+          readonly value: ValueOf<L, E, F>
+        }
   : never)
 
 /** `undefined` is for an optional one that is not there */

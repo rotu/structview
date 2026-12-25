@@ -8,8 +8,6 @@ import type {
   EnvironmentFor,
   KindOf,
   Library,
-  ParamArguments,
-  ParamsFor,
   Reads,
   SequenceView,
   StructSource,
@@ -44,7 +42,7 @@ export interface ValueWriter<Written> {
    * whatever `value` has for them. To change some fields of what is there, use a view, or
    * `assign`.
    *
-   * @throws {TypeError} If `value` lacks a field that the layout needs, or has one there is not
+   * @throws {TypeError} If `value` has a field that there is not
    * @throws {RangeError} If something cannot hold what it is given, or it does not take all of
    *   `target`. Then nothing is written.
    */
@@ -95,7 +93,7 @@ export interface Viewer<T> {
  *   }
  *   new Point(bytes).norm
  */
-export interface StructClass<View, Params> {
+export interface StructClass<View, Values> {
   /**
    * A view of `source`, which must hold exactly one
    *
@@ -121,19 +119,16 @@ export interface StructClass<View, Params> {
    */
   measure(source: StructSource): number
   /**
-   * A view of a new struct, with the fields given here and those whose value is fixed written, and
-   * the rest 0. Fill those in on the view, and then `update` it.
+   * A view of a new struct, with what `values` has and fixed values written, and the rest 0. Fill
+   * that in on the view, and then `update` it.
    *
-   * @param params Its read-only fields, by name; what the structs and arrays in it need, by the
-   *   member's name: for an array, a list with that of each item
+   * @param values What its fields hold, by name, as `write` takes them. Those that the layout
+   *   depends on are to be here: a view keeps the layout it is made with.
    * @param size Its size, for one that takes the space it is given
-   * @throws {TypeError} If one is missing, or is not one that it takes
+   * @throws {TypeError} If `values` has a field that there is not
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
-  alloc<T>(
-    this: new (source: StructSource) => T,
-    ...params: [...ParamArguments<Params>, size?: number]
-  ): T
+  alloc<T>(this: new (source: StructSource) => T, values?: Values, size?: number): T
 }
 
 /** What `StreamReader.readItems` goes through a sequence with */
@@ -162,7 +157,7 @@ export type Bound<L, E> = L extends { readonly types: infer T }
         L,
         T[K]
       > extends "struct"
-        ? StructClass<Reads<L, E, K>, ParamsFor<L, E, K>>
+        ? StructClass<Reads<L, E, K>, Written<L, E, K>>
         : Reads<L, E, K> extends infer List extends SequenceView<unknown>
           ? ListViewer<List>
           : never) &
@@ -267,7 +262,7 @@ export function bind(library: Library, environment: unknown): unknown {
       View[SOURCE] = {
         locate,
         measure: measured,
-        allocate: (params, size) => allocate(plan, params, size),
+        allocate: (values, size) => allocate(plan, values, size),
       }
       bound[name] = Object.assign(View, values)
     } else {

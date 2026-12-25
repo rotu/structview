@@ -42,8 +42,6 @@ export interface Entry {
   /** Says where it is, if the library does not, and nor does the struct's `onLayout` */
   readonly onPlace: Hook | undefined
   readonly optional: boolean
-  /** Whether it is decided when the struct is made: `alloc` takes it, and nothing else writes it */
-  readonly isStatic: boolean
 }
 
 /** A function of the environment's that a struct names */
@@ -73,8 +71,6 @@ export interface StructPlan {
   readonly onLayout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
   readonly onFinish: Hook | undefined
-  /** Whether making it takes anything, for itself or for what is in it */
-  readonly needsParams: boolean
   /** Whether something in it should have some value */
   readonly expects: boolean
 }
@@ -89,7 +85,6 @@ export interface ArrayPlan {
   /** Bytes from the start of one item to the start of the next */
   readonly stride: number | undefined
   readonly fixedSize: number | undefined
-  readonly needsParams: boolean
   readonly expects: boolean
 }
 
@@ -105,7 +100,6 @@ export interface SequencePlan {
   /** Says where the item after another starts, or that there is none */
   readonly onNext: Hook | undefined
   readonly fixedSize: undefined
-  readonly needsParams: boolean
   readonly expects: boolean
 }
 
@@ -163,7 +157,6 @@ function arrayOf(
     length,
     stride,
     fixedSize: length === undefined || stride === undefined ? undefined : length * stride,
-    needsParams: item.kind !== "basic" && item.needsParams,
     expects: expectsSomething(item),
   }
 }
@@ -175,7 +168,6 @@ function sequenceOf(
   onNext: Hook | undefined,
 ): SequencePlan {
   if (length !== undefined) sizeOf(length, `The length of ${path}`)
-  const { needsParams } = item
   // That its items fill its place is something to expect too, if both say how long it is
   const expects = true
   return {
@@ -185,7 +177,6 @@ function sequenceOf(
     length,
     onNext,
     fixedSize: undefined,
-    needsParams,
     expects,
   }
 }
@@ -328,7 +319,6 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       onSize,
       onLayout,
       onFinish: hook(type.onFinish, name),
-      needsParams: entries.some(takesParams),
       expects: type.onFinish !== undefined || entries.some((e) => expectsSomething(e.plan)),
     }
   }
@@ -371,7 +361,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
   ): Entry {
     // JavaScript puts such keys before the others, whatever order they were written in
     if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
-    const plan = expression(field, what, ["at", "onPlace", "readonly", "optional"])
+    const plan = expression(field, what, ["at", "onPlace", "optional"])
     const onPlace = hook(field.onPlace, what)
     if (onPlace !== undefined && (field.at !== undefined || onLayout !== undefined)) {
       const other = onLayout === undefined ? `an "at"` : "a struct with an onLayout hook"
@@ -392,9 +382,6 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (at !== undefined && field.optional === true) {
       throw new TypeError(`${what} is optional, so its "at" is for a hook to give`)
     }
-    if (field.readonly === true && plan.kind !== "basic") {
-      throw new TypeError(`${what} is read-only, which only a value can be`)
-    }
     return {
       name,
       path: what,
@@ -403,17 +390,12 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       at,
       onPlace,
       optional: field.optional === true,
-      isStatic: field.readonly === true && (plan as BasicPlan).fixed === undefined,
     }
   }
 
   for (const name of Object.keys(library.types)) named(name)
   return plans
 }
-
-/** Whether a field takes something from `alloc`, or something in it does */
-export const takesParams = ({ isStatic, plan }: Entry): boolean =>
-  isStatic || (plan.kind !== "basic" && plan.needsParams)
 
 const isStruct = (type: StructExpression | TypeExpression): type is StructExpression =>
   type?.type === "struct"

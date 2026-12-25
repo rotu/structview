@@ -1,15 +1,18 @@
 /**
  * @file Making a struct, and what its fields should hold: `allocate` gives the bytes of a new one
- *   from its params; `check` says which fields do not hold what they should, and `update` writes
- *   those whose value is fixed, or given by a struct's `onFinish` hook.
+ *   from what its fields hold; `check` says which fields do not hold what they should, and `update`
+ *   writes those whose value is fixed, or given by a struct's `onFinish` hook.
  */
 
 import { structBytes, type Struct } from "./core.ts"
 import {
+  atMost,
   exactly,
   fieldFrame,
   frameOf,
   isList,
+  itemsIn,
+  NeedsBytes,
   placeIn,
   type Filling,
   type Frame,
@@ -18,7 +21,6 @@ import {
 import {
   arranged,
   expectsSomething,
-  takesParams,
   type BasicPlan,
   type Entry,
   type ListPlan,
@@ -30,118 +32,55 @@ import { endOf, itemsOf } from "./library-step.ts"
 import { holds, readValue, writeValue } from "./library-values.ts"
 
 /**
- * The bytes of a new struct, with what it is made from and fixed values written, and the rest 0
+ * The bytes of a new struct, array or sequence that holds `values`, and fixed values. What they
+ * leave out is 0. It is the same walk as reading, so it reads what the layout depends on from the
+ * bytes that it is making.
  *
  * @param size Its size, which one that takes the space it is given needs
  */
 export function allocate(
   plan: StructPlan | ListPlan,
-  params: unknown = {},
-  size = Infinity,
+  values: unknown,
+  size?: number,
 ): Uint8Array<ArrayBuffer> {
-  const writes: Filling["writes"] = []
-  const space = { size, exact: size !== Infinity }
-  const { byteLength } = frameOf(plan, NO_BYTES, 0, space, { params, writes })
-  if (size !== Infinity && byteLength !== size) {
-    throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
+  const filling: Filling = { values, path: "", items: new Map() }
+  const space = size === undefined ? atMost(Infinity) : exactly(size)
+  // There is no telling how many bytes it takes before it is made, so it starts again with more
+  for (let count = size ?? 256; ;) {
+    const bytes = new Uint8Array(count)
+    try {
+      const { byteLength } = frameOf(plan, new DataView(bytes.buffer), 0, space, filling)
+      if (size !== undefined && byteLength !== size) {
+        throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
+      }
+      if (byteLength <= count) return bytes.slice(0, byteLength)
+      const all = new Uint8Array(byteLength)
+      all.set(bytes)
+      return all
+    } catch (error) {
+      if (!(error instanceof NeedsBytes)) throw error
+      count = Math.max(error.count, 2 * count)
+    }
   }
-  const bytes = new Uint8Array(byteLength)
-  const dataView = new DataView(bytes.buffer)
-  for (const write of writes) write(dataView)
-  if (plan.expects) {
-    complete(frameOf(plan, dataView, 0, exactly(byteLength)), "", false)
-  }
-  return bytes
 }
 
-/**
- * The bytes of a new struct, array or sequence that holds `values`, and what `update` writes. What
- * they leave out is 0.
- */
+/** As `allocate`, with what `onFinish` hooks give too */
 export function encodeAll(
   plan: StructPlan | ListPlan,
   values: unknown,
   size?: number,
 ): Uint8Array<ArrayBuffer> {
-  const params = paramsOf(plan, values, "")
+  let given = values
   let sized = plan
   if (plan.kind !== "struct" && size === undefined) {
     // It is as long as what it is made from, if nothing else says how long it is
     const isOpen = plan.length === undefined && !(plan.kind === "sequence" && plan.onNext)
-    if (isOpen) sized = arranged(plan, { length: [...(values as Iterable<unknown>)].length })
+    given = itemsIn({ values, path: "", items: new Map() })
+    if (isOpen) sized = arranged(plan, { length: (given as unknown[]).length })
   }
-  const bytes = allocate(sized, params, size)
-  const frame = frameOf(sized, new DataView(bytes.buffer), 0, exactly(bytes.length))
-  writeAll(frame, values, "")
-  complete(frame, "", true)
+  const bytes = allocate(sized, given, size)
+  complete(frameOf(sized, new DataView(bytes.buffer), 0, exactly(bytes.length)), "")
   return bytes
-}
-
-const whatIs = (path: string) => (path === "" ? "The value" : path)
-
-function membersOf(values: unknown, path: string): { readonly [name: string]: unknown } {
-  if (typeof values === "object" && values !== null) return values as { [name: string]: unknown }
-  throw new TypeError(`${whatIs(path)} must be an object`)
-}
-function itemsIn(values: unknown, path: string): unknown[] {
-  if (typeof (values as Partial<Iterable<unknown>>)?.[Symbol.iterator] === "function") {
-    if (typeof values !== "string") return [...(values as Iterable<unknown>)]
-  }
-  throw new TypeError(`${whatIs(path)} must be an array`)
-}
-const inside = (path: string, key: string | number) => (path === "" ? `${key}` : `${path}.${key}`)
-
-/** What `allocate` takes of the values that something is to hold: those that its layout needs */
-function paramsOf(plan: Plan, values: unknown, path: string): unknown {
-  if (plan.kind === "basic") return values
-  if (plan.kind !== "struct") {
-    return itemsIn(values, path).map((value, i) => paramsOf(plan.item, value, inside(path, i)))
-  }
-  const members = membersOf(values, path)
-  const params: [string, unknown][] = []
-  for (const entry of plan.entries) {
-    const value = members[entry.name]
-    if (value === undefined || !takesParams(entry)) continue
-    params.push([entry.name, paramsOf(entry.plan, value, inside(path, entry.name))])
-  }
-  return Object.fromEntries(params)
-}
-
-/** Write what is not written yet: neither what the layout needs, nor fixed values */
-function writeAll(frame: Frame, values: unknown, path: string): void {
-  const put = (plan: Plan, { at, size, frame: inner }: Part, value: unknown, where: string) => {
-    if (plan.kind !== "basic") writeAll(inner!, value, where)
-    else if (plan.fixed === undefined) {
-      writeValue(plan.type, placeIn(frame.dataView, frame.byteOffset + at, size), value, where)
-    }
-  }
-  if (isList(frame)) {
-    const items = itemsIn(values, path)
-    const parts = [...itemsOf(frame)]
-    if (parts.length !== items.length) {
-      throw new RangeError(
-        `${whatIs(path)} has ${items.length} items, but there are ${parts.length} in its place`,
-      )
-    }
-    for (const [i, part] of parts.entries()) put(frame.plan.item, part, items[i], inside(path, i))
-    return
-  }
-  const { entries } = frame.plan
-  const members = membersOf(values, path)
-  for (const name of Object.keys(members)) {
-    if (entries.some((e) => e.name === name)) continue
-    throw new TypeError(`${inside(path, name)} is not a member of the struct`)
-  }
-  for (const entry of entries) {
-    const value = members[entry.name]
-    if (value === undefined || entry.isStatic) continue
-    const where = inside(path, entry.name)
-    const part = frame.parts[entry.index]
-    if (part === undefined) throw new RangeError(`${where} is not in this struct`)
-    const { at, size } = part
-    const inner = entry.plan.kind === "basic" ? undefined : fieldFrame(frame, entry, part)
-    put(entry.plan, { at, size, frame: inner }, value, where)
-  }
 }
 
 /** The value of what is at a frame, which nothing that happens to its bytes changes */
@@ -160,9 +99,6 @@ export function readAll(frame: Frame): unknown {
   )
 }
 
-/** What a struct that is being made has: everything is read from what it is made from */
-const NO_BYTES = new DataView(new ArrayBuffer(0))
-
 /**
  * Which fields do not hold what they should, by path: `["points.0.kind", "sum"]`
  *
@@ -177,13 +113,13 @@ export function check(view: Struct): string[] {
 /**
  * Write every field whose value is fixed, or given by the `onFinish` hook of the struct it is in:
  * that of a struct in another first. A hook sees the struct as it is before anything it gives is
- * written. A field that is read-only is left as it is, for `check` to report.
+ * written. If what it writes changes the layout, that of `view` stays: view the bytes again.
  *
  * @returns `view`
  * @throws {TypeError} As `check` does, or if a hook gives what is not a field
  */
 export function update<V extends Struct>(view: V): V {
-  complete(frameOfView(view), "", true)
+  complete(frameOfView(view), "")
   return view
 }
 
@@ -255,8 +191,8 @@ function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   eachPlace(frame, prefix, place, (f, path) => checkFrame(f, path, failing))
 }
 
-/** @param all Whether to write what hooks give, or only the fixed values */
-function complete(frame: Frame, prefix: string, all: boolean): void {
+/** Write the fixed values, and what `onFinish` hooks give */
+function complete(frame: Frame, prefix: string): void {
   const fields: Place[] = []
   const place = (p: Place) => {
     const { type, fixed } = p.plan
@@ -264,13 +200,11 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
     else if (p.entry !== undefined) fields.push(p)
   }
   // What is in a struct of its own comes first: it cannot depend on what is outside
-  eachPlace(frame, prefix, place, (f, path) => complete(f, path, all))
-  if (!all) return
+  eachPlace(frame, prefix, place, (f, path) => complete(f, path))
   const finished = finishedBy(frame)
   for (const { entry, plan, path, place: at } of fields) {
     const value = finished.get(entry)
-    // Not one that was decided when the struct was made
-    if (value === undefined || entry!.isStatic) continue
+    if (value === undefined) continue
     writeValue(plan.type, at, value, path)
   }
 }

@@ -15,7 +15,7 @@ export const glb = {
       fields: {
         magic: { at: 0, type: "utf8", size: 4, value: "glTF" },
         version: { at: 4, type: "u32le", value: 2 },
-        length: { at: 8, type: "u32le", readonly: true },
+        length: { at: 8, type: "u32le" },
         json: { at: 12, type: "JsonChunk" },
         chunks: { type: "sequence", of: "Chunk" },
       },
@@ -25,7 +25,7 @@ export const glb = {
       onLayout: "glb_chunk_data",
       onFinish: "glb_padding",
       fields: {
-        length: { at: 0, type: "u32le", readonly: true },
+        length: { at: 0, type: "u32le" },
         type: { at: 4, type: "utf8", size: 4, value: "JSON" },
         data: { type: "glb.json" },
       },
@@ -36,7 +36,7 @@ export const glb = {
       onLayout: "glb_chunk_data",
       onFinish: "glb_padding",
       fields: {
-        length: { at: 0, type: "u32le", readonly: true },
+        length: { at: 0, type: "u32le" },
         type: { at: 4, type: "utf8", size: 4 },
         data: { type: "bytes" },
       },

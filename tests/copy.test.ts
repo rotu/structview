@@ -46,7 +46,7 @@ const library = {
       type: "struct",
       onLayout: "after_points",
       fields: {
-        count: { at: 0, type: "u8", readonly: true },
+        count: { at: 0, type: "u8" },
         origin: { at: 1, type: "Point" },
         points: { type: "array", of: "Point", stride: 2 },
         big: { type: "u64le" },
@@ -228,10 +228,10 @@ describe("assign", () => {
     expect(() => assign(shape, { points: "ab" })).toThrow(/^points must be an array/)
   })
 
-  test("a field that sets the layout must have the value the struct has", () => {
+  test("a field that the layout came from is written, and the layout stays", () => {
     const shape = new Shape(bytes.slice())
-    assign(shape, { count: 2 })
-    expect(() => assign(shape, { count: 3 })).toThrow(/count is 2 in this struct, not 3/)
+    assign(shape, { count: 1 })
+    expect([shape.count, shape.points.length]).toEqual([1, 2])
   })
 
   test("constants and checksums are skipped: update writes them", () => {

@@ -5,7 +5,7 @@
  */
 
 import { Struct } from "./core.ts"
-import { type IS_SEQUENCE, isArrayView, STATIC_FIELDS } from "./internals.ts"
+import { type IS_SEQUENCE, isArrayView } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
@@ -77,8 +77,7 @@ export function toObject(struct: Struct): unknown {
  * `values` leaves out, or gives as `undefined`, stay as they are. It gives back the struct.
  *
  * The struct's layout does not change, so arrays and bytes must have the length they have in the
- * struct, and a field that sets the layout the value it has. Other members that cannot be set, such
- * as computed ones, are skipped.
+ * struct. Members that cannot be set, such as computed ones, are skipped.
  *
  * If it throws, the members before the one at fault have been written.
  *
@@ -87,8 +86,8 @@ export function toObject(struct: Struct): unknown {
  *   assign(new Point({ byteLength: 8 }), { x: 0.5, y: 2 })
  *
  * @throws {TypeError} If `values` has a member the struct does not, or one of another kind
- * @throws {RangeError} If an array, bytes, or a field that sets the layout does not match the
- *   struct's, or an optional member is given that the struct does not have
+ * @throws {RangeError} If an array or bytes do not have the length of the struct's, or an optional
+ *   member is given that the struct does not have
  */
 export function assign<V extends Struct>(
   struct: V & NotBytes<V>,
@@ -97,12 +96,6 @@ export function assign<V extends Struct>(
   if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
   copyInto(struct, values, "")
   return struct
-}
-
-/** Whether a field of a struct sets its layout */
-function isStaticField(struct: Struct, name: string): boolean {
-  const { [STATIC_FIELDS]: names } = struct as { [STATIC_FIELDS]?: ReadonlySet<string> }
-  return names?.has(name) === true
 }
 
 /** The accessors of a struct's properties, by name, in the order they were defined */
@@ -174,11 +167,6 @@ function copyInto(struct: Struct, values: unknown, path: string): void {
     if (copyInPlace(current, value, path + name)) continue
     if (current === undefined) {
       throw new RangeError(`${path}${name} is not in this struct`)
-    } else if (isStaticField(struct, name) && !Object.is(current, value)) {
-      const [is, not] = [current, value] as [number, number] // a static field is a scalar
-      throw new RangeError(
-        `${path}${name} is ${is} in this struct, not ${not}: it is part of its layout`,
-      )
     }
   }
 }

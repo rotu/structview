@@ -29,7 +29,7 @@ const packets = {
       type: "struct",
       onLayout: "name_text",
       fields: {
-        n: { at: 0, type: "u8", readonly: true },
+        n: { at: 0, type: "u8" },
         text: { type: "utf8" },
       },
     },
@@ -37,9 +37,9 @@ const packets = {
       type: "struct",
       size: 3,
       fields: {
-        count: { at: 0, type: "u8", readonly: true },
-        width: { at: 1, type: "u8", readonly: true },
-        names_size: { at: 2, type: "u8", readonly: true },
+        count: { at: 0, type: "u8" },
+        width: { at: 1, type: "u8" },
+        names_size: { at: 2, type: "u8" },
       },
     },
     Packet: {
@@ -224,10 +224,8 @@ describe("a view", () => {
     expect([point.x, point.y]).toEqual([3, 4])
   })
 
-  test("members that are decided when a struct is made are read-only", () => {
+  test("members are set, but for a fixed value", () => {
     const p = Packet.view(packetBytes.slice())
-    // @ts-expect-error the library says so
-    expect(() => (p.info.count = 3)).toThrow(TypeError)
     // @ts-expect-error a fixed value
     expect(() => (p.start = 3)).toThrow(TypeError)
     // one that a hook has a value for, or only accepts or not, can be set
@@ -236,11 +234,18 @@ describe("a view", () => {
     expect(p.version).toBe(3)
   })
 
-  test("a field the layout reads keeps the value it had", () => {
-    const bytes = packetBytes.slice()
-    const p = Packet.view(bytes)
-    bytes[3] = 1
-    expect([p.info.count, p.points.length]).toEqual([2, 2])
+  test("keeps the layout it was made with, whatever is written to the fields that it came from", () => {
+    const { Name } = bind(packets, environment)
+    const bytes = new Uint8Array([2, 65, 66, 67])
+    const name = Name.viewPrefix(bytes)
+    name.n = 3
+    expect([name.n, name.text]).toEqual([3, "AB"])
+    name.text = "YZ"
+    expect(Name.view(bytes).text).toBe("YZC")
+    // The bytes can be written in other ways too
+    const other = Name.view(bytes)
+    bytes[0] = 1
+    expect([other.n, other.text, Name.viewPrefix(bytes).text]).toEqual([1, "YZC", "Y"])
   })
 
   test("array items are checked, and set only if they are values", () => {
@@ -307,7 +312,7 @@ describe("a struct type is a class", () => {
 
 // ---- where things are ---------------------------------------------------------------------------
 
-const n = { at: 0, type: "u8", readonly: true } as const
+const n = { at: 0, type: "u8" } as const
 
 /** Read a struct of these fields, over the basic types, whose `layout` places those left to it */
 function readFields(
@@ -427,7 +432,7 @@ describe("the walk", () => {
           type: "struct",
           onLayout: "pair_then_z",
           fields: {
-            z_at: { at: 0, type: "u8", readonly: true },
+            z_at: { at: 0, type: "u8" },
             pair: { type: "Pair" },
             z: { type: "u8" },
           },
@@ -475,7 +480,7 @@ describe("the walk", () => {
 
   test("a count too large for the bytes is an error before anything is read", () => {
     const fields = {
-      n: { at: 0, type: "u32le", readonly: true },
+      n: { at: 0, type: "u32le" },
       xs: { type: "array", of: "u16le", stride: 2 },
     }
     const layout = ({ fields: { n, xs } }: any) => ({
@@ -497,7 +502,7 @@ describe("an onLayout hook", () => {
     type: "struct",
     onLayout: "length_prefixed",
     fields: {
-      length: { at: 0, type: "u8", readonly: true },
+      length: { at: 0, type: "u8" },
       data: { type: "utf8" },
     },
   } as const
@@ -552,7 +557,7 @@ describe("an onLayout hook", () => {
     ])
   })
 
-  test("is the same when a struct is made: a field has a value once it has a place", () => {
+  test("is the same when a struct is made: a field is written once it has a place", () => {
     const lengths = (name: number, city: number, email: number) => ({
       name: { length: name },
       city: { length: city },
@@ -565,10 +570,8 @@ describe("an onLayout hook", () => {
     expect(structByteLength(made)).toBe(3 + 455 + 3 + 8)
     expect([...made.people][1]!.city.length).toBe(7)
     expect(() => Person.alloc(lengths(2, 300, 1))).toThrow(/cannot hold 300/)
-    // @ts-expect-error each needs its length
-    expect(() => Person.alloc({ name: { length: 1 }, city: { length: 1 } })).toThrow(
-      /Text needs length/,
-    )
+    // One that is left out is 0, for the layout too
+    expect(structByteLength(Person.alloc({ name: { length: 1 } }))).toBe(1 + 3)
   })
 
   test("can go through the fields without their names", () => {
@@ -587,7 +590,7 @@ describe("an onLayout hook", () => {
         Header: {
           type: "struct",
           size: 2,
-          fields: { size: { at: 1, type: "u8", readonly: true } },
+          fields: { size: { at: 1, type: "u8" } },
         },
         Outer: { type: "struct", size: 3, fields: { header: { at: 1, type: "Header" } } },
         S: {
@@ -615,15 +618,11 @@ describe("an onLayout hook", () => {
     const source = new Uint8Array([0, 1, 0, 0, 2, 7, 8, 9])
     const s = new S(source)
     expect(s.data).toEqual(new Uint8Array([7, 8, 9]))
-    // Each keeps the value that the layout has read
-    source[1] = 5
-    source[4] = 5
-    expect([s.header.size, s.outer.header.size]).toEqual([1, 2])
     const made = S.alloc({ header: { size: 1 }, outer: { header: { size: 2 } } })
     expect([made.header.size, made.outer.header.size, made.data.length]).toEqual([1, 2, 3])
   })
 
-  test("is typed: only a field that is read-only has a value, and one is placed once", () => {
+  test("is typed: a field has a value if it is one, and is placed once", () => {
     const library = {
       types: {
         Tag: { type: "utf8", size: 4, value: "TAG " },
@@ -632,7 +631,7 @@ describe("an onLayout hook", () => {
           onLayout: "look",
           fields: {
             tag: { at: 0, type: "Tag" },
-            size: { at: 4, type: "u64le", readonly: true },
+            size: { at: 4, type: "u64le" },
             other: { at: 12, type: "u8" },
             text: { type: "utf8" },
             list: { type: "array", of: "u8", stride: 1, length: 2 },
@@ -648,10 +647,7 @@ describe("an onLayout hook", () => {
         look({ fields: { tag, size, other, text, list } }) {
           expectTypeOf(size.value).toEqualTypeOf<bigint>()
           expect(tag.value).toBe("TAG ")
-          // @ts-expect-error it can be written later
-          expect(() => other.value).toThrow(
-            /The layout of S depends on S\.other, so that must say "readonly": true/,
-          )
+          expect(other.value).toBe(0)
           // @ts-expect-error it has a place
           expect(() => other.place({ at: 12 })).toThrow(/S\.other has a place already/)
           // @ts-expect-error it has none yet
@@ -681,8 +677,7 @@ describe("an onLayout hook", () => {
           const placed = text.place({ at: 13, size: Number(size.value) })
           expect([placed.at, placed.end]).toEqual([13, 14])
           expect(() => text.place({ at: 13, size: 1 })).toThrow(/S\.text has a place already/)
-          // @ts-expect-error it is text that can be written later
-          expect(() => placed.value).toThrow(/must say "readonly": true/)
+          expect(placed.value).toBe("")
           const { end } = list.place({ at: placed.end })
           // @ts-expect-error an array has none
           expect(() => list.value).toThrow(/S\.list is an array, not a value/)
@@ -725,7 +720,7 @@ describe("an onLayout hook", () => {
           type: "struct",
           onLayout: "planes",
           fields: {
-            width: { at: 0, type: "u8", readonly: true },
+            width: { at: 0, type: "u8" },
             planes: {
               type: "array",
               of: { type: "array", of: { type: "array", of: "u8" }, length: 2 },
@@ -791,7 +786,7 @@ describe("an onLayout hook", () => {
           type: "struct",
           onLayout: "before",
           fields: {
-            size: { at: 0, type: "u8", readonly: true },
+            size: { at: 0, type: "u8" },
             report: { type: "Report" },
             sum: { type: "u8" },
           },
@@ -874,7 +869,7 @@ describe("an onLayout hook", () => {
           type: "struct",
           onLayout: "leaves",
           fields: {
-            n: { at: 0, type: "u8", readonly: true },
+            n: { at: 0, type: "u8" },
             one: { type: "Leaf" },
             more: { type: "array", of: "Leaf", length: 2 },
           },
@@ -950,7 +945,7 @@ describe("fields with onPlace hooks", () => {
         type: "struct",
         onSize: "text_size",
         fields: {
-          length: { at: 0, type: "u8", readonly: true },
+          length: { at: 0, type: "u8" },
           data: { type: "utf8", onPlace: "text_data" },
         },
       },
@@ -963,7 +958,7 @@ describe("fields with onPlace hooks", () => {
           email: { type: "Text", onPlace: "after_city" },
           city: { type: "Text", onPlace: "after_name" },
           name: { at: 1, type: "Text" },
-          has_note: { at: 0, type: "bool", readonly: true },
+          has_note: { at: 0, type: "bool" },
         },
       },
       People: { type: "sequence", of: "Person", length: 2 },
@@ -998,7 +993,7 @@ describe("fields with onPlace hooks", () => {
     expect(structBytes(assign(made, toObject(new Person(noted))))).toEqual(noted)
     expect(structByteLength(Person.alloc({ has_note: false, ...lengths }))).toBe(7)
     expect(() => Person.alloc({ has_note: false, ...lengths, note: { length: 2 } })).toThrow(
-      /Person\.note is given, but it is not in the struct/,
+      /^note is not in this struct/,
     )
     for (let i = 0; i < noted.length; i++) {
       const needed = Person.measure(noted.subarray(0, i))
@@ -1037,7 +1032,7 @@ describe("fields with onPlace hooks", () => {
           type: "struct",
           size: 6,
           fields: {
-            offset: { at: 0, type: "u8", readonly: true },
+            offset: { at: 0, type: "u8" },
             entry: { type: "u16be", onPlace: "at_offset" },
           },
         },
@@ -1067,8 +1062,8 @@ describe("fields with onPlace hooks", () => {
       bind(library, { types, hooks: { ...hooks, text_size: () => "1" } }),
       // @ts-expect-error a field there is not
       ({ nope }: PersonFields) => nope,
-      // @ts-expect-error it can be written later
-      ({ data }: TextFields) => data.value,
+      // @ts-expect-error a struct is not a value
+      ({ name }: PersonFields) => name.value,
     ]
     expect(wrong).toBeTypeOf("function")
     const text = (given: unknown) => () => {
@@ -1201,7 +1196,7 @@ describe("an array has a stride, and a sequence has none", () => {
       type: "struct",
       onSize: "all",
       fields: {
-        size: { at: 0, type: "u8", readonly: true },
+        size: { at: 0, type: "u8" },
         names: { type: "sequence", of: "Name", onPlace: "two" },
       },
     } as const
@@ -1439,7 +1434,7 @@ describe("a value, apart from a view", () => {
         onFinish: "shape_sum",
         fields: {
           magic: { at: 0, type: "u8", value: 7 },
-          count: { at: 1, type: "u8", readonly: true },
+          count: { at: 1, type: "u8" },
           sum: { at: 2, type: "u16be" },
           key: { at: 4, type: "bytes", size: 2 },
           points: { type: "array", of: "Point", stride: 4, onPlace: "shape_points" },
@@ -1505,8 +1500,10 @@ describe("a value, apart from a view", () => {
     expect(wrong({ key: new Uint8Array(3) })).toThrow(/^key: It is 2 bytes, but its value is 3/)
     expect(wrong({ other: 1 })).toThrow(/^other is not a member/)
     expect(wrong({ points: 3 })).toThrow(/^points must be an array/)
-    // @ts-expect-error the layout needs the count
-    expect(() => Shape.write(target, { points: [] })).toThrow(/Shape needs count/)
+    // The count that is left out is 0
+    expect(() => Shape.write(target, { points: [{ x: 1 }] })).toThrow(
+      /points has 1 items, but there/,
+    )
     expect(target).toEqual(before)
   })
 
@@ -1570,7 +1567,7 @@ describe("a value, apart from a view", () => {
       size: 2,
       fields: {
         version: { at: 0, type: "high", value: 4 },
-        size: { at: 0, type: "low", readonly: true },
+        size: { at: 0, type: "low" },
         a: { at: 1, type: "high" },
         b: { at: 1, type: "low" },
       },
@@ -1591,16 +1588,29 @@ describe("a value, apart from a view", () => {
     expect([...structBytes(update(wrong))]).toEqual([0x45, 0x67])
   })
 
-  test("what the layout depends on cannot be changed through a view", () => {
+  test("a layout can depend on a field through another one over the same bytes", () => {
     const S = {
       type: "struct",
-      size: 2,
-      fields: { a: { at: 0, type: "bytes", size: 1, readonly: true }, b: { at: 1, type: "u8" } },
+      onSize: "all",
+      fields: {
+        count: { at: 0, type: "u16be" },
+        low: { at: 1, type: "u8" },
+        items: { type: "array", of: "u8", stride: 1, onPlace: "counted" },
+      },
     } as const
-    const { S: Bound } = bind({ types: { S } } as const, standard)
-    const s = Bound.view(new Uint8Array([1, 2]))
-    s.a.fill(9)
-    expect([...s.a, ...structBytes(s)]).toEqual([1, 1, 2])
+    const { S: Bound } = bind({ types: { S } } as const, {
+      types: standard.types,
+      hooks: {
+        all: ({ items }) => items.end,
+        counted: ({ low }) => ({ at: 2, length: low.value }),
+      },
+    })
+    expect([...Bound.encode({ count: 3, items: [7, 8, 9] })]).toEqual([0, 3, 7, 8, 9])
+    expect(Bound.alloc({ low: 300 - 256 }).items.length).toBe(44)
+    // However many bytes it takes, and even if its values can be gone through only once
+    const many = Array.from({ length: 255 }, (_, i) => i)
+    const once = { count: 255, items: many.values() }
+    expect(Bound.read(Bound.encode(once)).items).toEqual(many)
   })
 })
 
@@ -1613,7 +1623,7 @@ describe("alloc", () => {
     names: [{ n: 2 }, { n: 3 }],
   }
 
-  test("makes a struct from its read-only fields, and the caller fills in the rest", () => {
+  test("makes a struct from some of its fields, and the caller fills in the rest", () => {
     const p = Packet.alloc(params, 32)
     expect(p).toBeInstanceOf(Packet)
     expect(structByteLength(p)).toBe(32)
@@ -1640,24 +1650,21 @@ describe("alloc", () => {
   })
 
   test("what it takes is typed from the library and the environment", () => {
-    type Params = NonNullable<Parameters<typeof Packet.alloc>[0]>
-    expectTypeOf<Params>().toEqualTypeOf<{
-      readonly info: {
-        readonly count: number
-        readonly width: number
-        readonly names_size: number
-      }
-      readonly names: readonly { readonly n: number }[]
-    }>()
     const { Point, Name } = bind(packets, environment)
     expect(structByteLength(Point.alloc())).toBe(2)
     expectTypeOf(Name.alloc({ n: 1 }).text).toBeString()
-    // @ts-expect-error a param is missing
-    expect(() => Name.alloc({})).toThrow(/Name needs n/)
-    // @ts-expect-error it takes none
-    expect(() => Name.alloc()).toThrow(/Name needs n/)
-    // @ts-expect-error not a param: other fields are set on the view
-    expect(() => Name.alloc({ n: 1, text: "a" })).toThrow(/Name does not take text/)
+    type Values = NonNullable<Parameters<typeof Name.alloc>[0]>
+    expectTypeOf<Values>().toEqualTypeOf<{
+      readonly n?: number | undefined
+      readonly text?: string | undefined
+    }>()
+    expect(toObject(Name.alloc({ n: 1, text: "a" }))).toEqual({ n: 1, text: "a" })
+    expect(toObject(Name.alloc())).toEqual({ n: 0, text: "" })
+    expect(() => Name.alloc({ text: "a" })).toThrow(/^text: The text is 1 bytes, too long for 0/)
+    // @ts-expect-error there is none
+    expect(() => Name.alloc({ size: 1 })).toThrow(/^size is not a member of the struct/)
+    // @ts-expect-error it is a number
+    expect(() => Name.alloc({ n: "1" })).toThrow(/^n: u8 cannot hold 1/)
   })
 
   test("a class that extends one makes its own", () => {
@@ -1721,7 +1728,7 @@ describe("alloc", () => {
     expect(() => Packet.alloc(params, 20)).toThrow(RangeError)
     expect(() => Packet.alloc(params, -1)).toThrow(RangeError)
     expect(() => Packet.alloc({ ...params, names: [{ n: 2 }] }, 32)).toThrow(
-      /names has 2 items|Name needs n/,
+      /names has 1 items, but there are more in its place/,
     )
     // more than its field can hold
     const { Name } = bind(packets, environment)
@@ -1838,19 +1845,16 @@ describe("check and update", () => {
     expect(check(s)).toEqual(["sum"])
   })
 
-  test("a read-only field is checked, but not written", () => {
+  test("a field that a layout depends on can be given by a hook too", () => {
     const S = {
       type: "struct",
       size: 1,
       onFinish: "four",
-      fields: { n: { at: 0, type: "u8", readonly: true } },
+      fields: { n: { at: 0, type: "u8" } },
     } as const
     const { S: Bound } = bind({ types: { S } }, { types, hooks: { four: () => ({ n: 4 }) } })
     const s = Bound.alloc({ n: 2 })
-    expect(check(update(s))).toEqual(["n"])
-    expect(s.n).toBe(2)
-    // @ts-expect-error so making one takes it, though no layout reads it
-    expect(() => Bound.alloc()).toThrow(/S needs n/)
+    expect([check(s), check(update(s)), s.n]).toEqual([["n"], [], 4])
   })
 
   test("a hook gives values of the struct's own fields", () => {
@@ -1959,7 +1963,7 @@ describe("what a basic type's set takes", () => {
       type: "struct",
       size: 4,
       fields: {
-        a: { at: 0, type: "tag", readonly: true },
+        a: { at: 0, type: "tag" },
         list: { at: 2, type: "array", of: "tag", stride: 2, length: 1 },
       },
     } as const
@@ -1977,7 +1981,7 @@ describe("the environment says which values are valid", () => {
   const R = {
     type: "struct",
     size: 1,
-    fields: { a: { at: 0, type: "u8", readonly: true } },
+    fields: { a: { at: 0, type: "u8" } },
   } as const
   const library = { types: { S, R } } as const
 
@@ -2142,10 +2146,6 @@ describe("binding checks a library", () => {
       /The stride of S\.x must be at least 2, not 1/,
     )
     fails(S({}, { size: -1 }), /The size of S is -1, which is not a non-negative/)
-    fails(
-      { Point: packets.types.Point, ...S({ p: { at: 0, type: "Point", readonly: true } }) },
-      /S\.p is read-only, which only a value can be/,
-    )
   })
 
   test("every struct has a name", () => {

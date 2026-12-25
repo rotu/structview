@@ -15,7 +15,7 @@ export const tls = {
       onSize: "tls_message_size",
       fields: {
         type: { at: 0, type: "u8", value: 1 },
-        length: { at: 1, type: "tls.u24be", readonly: true },
+        length: { at: 1, type: "tls.u24be" },
         legacy_version: { at: 4, type: "u16be", value: 0x0303 },
         random: { at: 6, type: "bytes", size: 32 },
         legacy_session_id: { at: 38, type: "Opaque" },
@@ -28,7 +28,7 @@ export const tls = {
       type: "struct",
       onSize: "tls_vector_size",
       fields: {
-        length: { at: 0, type: "u8", readonly: true },
+        length: { at: 0, type: "u8" },
         data: { type: "bytes", onPlace: "tls_vector" },
       },
     },
@@ -36,7 +36,7 @@ export const tls = {
       type: "struct",
       onSize: "tls_vector_size",
       fields: {
-        length: { at: 0, type: "u16be", readonly: true },
+        length: { at: 0, type: "u16be" },
         data: { type: "array", of: "u16be", stride: 2, onPlace: "tls_vector_of_u16" },
       },
     },
@@ -44,7 +44,7 @@ export const tls = {
       type: "struct",
       onSize: "tls_vector_size",
       fields: {
-        length: { at: 0, type: "u16be", readonly: true },
+        length: { at: 0, type: "u16be" },
         data: { type: "sequence", of: "Extension", onPlace: "tls_vector" },
       },
     },
@@ -53,7 +53,7 @@ export const tls = {
       onSize: "tls_vector_size",
       fields: {
         type: { at: 0, type: "u16be" },
-        length: { at: 2, type: "u16be", readonly: true },
+        length: { at: 2, type: "u16be" },
         data: { type: "bytes", onPlace: "tls_vector" },
       },
     },

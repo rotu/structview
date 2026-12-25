@@ -4,7 +4,7 @@
  *   header ends. The total length is the packet's size, so the payload is the rest of the packet.
  *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
  */
-import { structByteLength } from "#src/mod.ts"
+import { structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { check, update } from "#src/library-write.ts"
 import { standard } from "#src/library-standard.ts"
@@ -75,14 +75,13 @@ describe("IPv4", () => {
     expect(structByteLength(ip)).toBe(32)
   })
 
-  test("the fields the lengths come from are read-only; the others can be edited in place", () => {
+  test("its fields can be edited in place", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
     ip.ttl -= 1
     expect(ip.ttl).toBe(63)
-    // @ts-expect-error read-only: the options' length reads it
-    expect(() => (ip.version_ihl = 0x46)).toThrow(TypeError)
-    // @ts-expect-error read-only: the packet's size reads it
-    expect(() => (ip.total_length = 100)).toThrow(TypeError)
+    // Those that the layout came from too: it is another when the bytes are viewed again
+    ip.version_ihl = 0x46
+    expect([ip.options.length, new Ipv4(structBytes(ip)).options.length]).toEqual([0, 4])
   })
 
   test("a header length, or a total length, too short for the header is an error", () => {
@@ -107,8 +106,8 @@ describe("IPv4", () => {
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
     const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
     expect(withOptions.options.length).toBe(4)
-    // @ts-expect-error it needs both
-    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/Ipv4 needs total_length/)
+    // One of them is not enough
+    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/The size of Ipv4\.payload is -20/)
   })
 
   test("the header's checksum counts itself as 0", () => {

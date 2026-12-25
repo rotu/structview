@@ -18,7 +18,7 @@ export const tcp = {
         sequence: { at: 4, type: "u32be" },
         acknowledgment: { at: 8, type: "u32be" },
         /** The high nibble is the header's length in 32-bit words */
-        data_offset: { at: 12, type: "u8", readonly: true },
+        data_offset: { at: 12, type: "u8" },
         flags: { at: 13, type: "u8" },
         window: { at: 14, type: "u16be" },
         checksum: { at: 16, type: "u16be" },
@@ -32,8 +32,8 @@ export const tcp = {
       type: "struct",
       onSize: "tcp_option_size",
       fields: {
-        kind: { at: 0, type: "u8", readonly: true },
-        length: { type: "u8", readonly: true, optional: true, onPlace: "tcp_option_length" },
+        kind: { at: 0, type: "u8" },
+        length: { type: "u8", optional: true, onPlace: "tcp_option_length" },
         data: { type: "bytes", optional: true, onPlace: "tcp_option_data" },
       },
     },

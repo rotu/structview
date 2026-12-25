@@ -10,7 +10,6 @@ import {
   LENGTH as importedLENGTH,
   OFFSET as importedOFFSET,
   registerArrayView,
-  STATIC_FIELDS,
 } from "./internals.ts"
 import type { BasicType, SequenceView, StructSource } from "./library.ts"
 import {
@@ -33,7 +32,6 @@ import type {
   StructPlan,
 } from "./library-plan.ts"
 import { endOf, itemsOf } from "./library-step.ts"
-import { readValue } from "./library-values.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -109,14 +107,13 @@ const canSet = ({ type, fixed }: BasicPlan): boolean =>
 /**
  * A member: a getter, and a setter if it can be set, which read and write the bytes
  *
- * @param extent Where it is, if that is the same in every struct. One that is read-only still keeps
- *   to the value that a layout had it at.
+ * @param extent Where it is, if that is the same in every struct
  */
 function memberOf(
   e: Entry,
   extent: Extent | undefined,
 ): PropertyDescriptor & ThisType<Framed<StructFrame>> {
-  const { name, plan, isStatic, index } = e
+  const { name, plan, index } = e
   if (plan.kind !== "basic") {
     const { make } = viewsOf(plan)
     return {
@@ -127,7 +124,7 @@ function memberOf(
     }
   }
   const { type } = plan
-  if (extent !== undefined && !isStatic) {
+  if (extent !== undefined) {
     return fixedMember(type, canSet(plan), extent, DATAVIEW, OFFSET)
   }
   return {
@@ -135,24 +132,16 @@ function memberOf(
       const { parts, dataView, byteOffset } = this[FRAME]
       const part = parts[index]
       if (part === undefined) return undefined
-      // One that the layout read keeps the value it had then
-      const known = isStatic && type.read === undefined ? part.value : undefined
-      if (known !== undefined) return known
-      // The layout depends on one that is read-only, so what it gives is no way to change it
-      const start = byteOffset + part.at
-      return isStatic
-        ? readValue(type, dataView, start, part.size)
-        : type.get(dataView, start, part.size)
+      return type.get(dataView, byteOffset + part.at, part.size)
     },
-    ...(!isStatic &&
-      canSet(plan) && {
-        set(value: unknown) {
-          const { parts, dataView, byteOffset } = this[FRAME]
-          const part = parts[index]
-          if (part === undefined) throw new RangeError(`${name} is not in this struct`)
-          type.set!(dataView, byteOffset + part.at, value, part.size)
-        },
-      }),
+    ...(canSet(plan) && {
+      set(value: unknown) {
+        const { parts, dataView, byteOffset } = this[FRAME]
+        const part = parts[index]
+        if (part === undefined) throw new RangeError(`${name} is not in this struct`)
+        type.set!(dataView, byteOffset + part.at, value, part.size)
+      },
+    }),
   }
 }
 
@@ -183,7 +172,7 @@ export interface Source {
   /** How many bytes the struct at the start of it takes, as far as they tell */
   readonly measure: (source: StructSource) => number
   /** The bytes of a new one */
-  readonly allocate: (params?: object, size?: number) => Uint8Array<ArrayBuffer>
+  readonly allocate: (values?: object, size?: number) => Uint8Array<ArrayBuffer>
 }
 export const SOURCE: unique symbol = Symbol("structview.source")
 
@@ -214,8 +203,8 @@ function structClass({ path, entries, extents }: StructPlan) {
   }
   // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
   Object.defineProperty(View, "alloc", {
-    value(this: typeof View, params?: object, size?: number) {
-      return new this(View[SOURCE]!.allocate(params, size))
+    value(this: typeof View, values?: object, size?: number) {
+      return new this(View[SOURCE]!.allocate(values, size))
     },
     writable: true,
     configurable: true,
@@ -228,8 +217,6 @@ function structClass({ path, entries, extents }: StructPlan) {
       configurable: true,
     })
   }
-  const statics = new Set(entries.filter((e) => e.isStatic).map((e) => e.name))
-  Object.defineProperty(View.prototype, STATIC_FIELDS, { value: statics })
   return View
 }
 

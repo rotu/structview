@@ -12,9 +12,9 @@ export const ipv4 = {
       onSize: "ipv4_size",
       onFinish: "ipv4_checksum",
       fields: {
-        version_ihl: { at: 0, type: "u8", readonly: true },
+        version_ihl: { at: 0, type: "u8" },
         dscp_ecn: { at: 1, type: "u8" },
-        total_length: { at: 2, type: "u16be", readonly: true },
+        total_length: { at: 2, type: "u16be" },
         identification: { at: 4, type: "u16be" },
         flags_fragment_offset: { at: 6, type: "u16be" },
         ttl: { at: 8, type: "u8" },

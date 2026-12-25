@@ -65,7 +65,7 @@ export type Step =
 /**
  * The next item of a sequence or an array
  *
- * @param filling What the item is made from, if it is being made: then no bytes are needed
+ * @param filling What the item is made from, if it is being made
  * @throws {RangeError} If what is there cannot be the sequence, whatever follows
  */
 export function step(plan: ListPlan, region: Region, cursor: Cursor, filling?: Filling): Step {
@@ -134,7 +134,7 @@ function sequenceStep(
   }
   if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
   const end = start + frame.byteLength
-  if (filling === undefined && dataView.byteLength < origin + end) return more(end)
+  if (dataView.byteLength < origin + end) return more(end)
   const part = partOf(start, frame)
   return { kind: "item", part, next: { at: end, index: index + 1, previous: part } }
 }

@@ -115,10 +115,8 @@ describe("BMP", () => {
     expect(bmp.rows.item(1).length).toBe(2)
   })
 
-  test("fields the layout reads are read-only, in the nested struct too", () => {
+  test("other fields can be edited in place", () => {
     const bmp = new Bitmap(bitmapBytes(pixels))
-    // @ts-expect-error read-only: the rows' width and stride read it
-    expect(() => (bmp.info.width = 5)).toThrow(TypeError)
     bmp.info.x_pixels_per_meter = 2835
     expect(bmp.info.x_pixels_per_meter).toBe(2835)
   })
