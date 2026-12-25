@@ -8,16 +8,8 @@
  */
 
 import type { StructSource } from "./library.ts"
-import {
-  Frame,
-  frameOf,
-  itemSpace,
-  itemStart,
-  type ArrayPlan,
-  type Entry,
-  type Plan,
-  type StructPlan,
-} from "./library-plan.ts"
+import { fieldFrame, itemFrame, itemStart, sizeIn, startIn, type Frame } from "./library-frame.ts"
+import type { ArrayPlan, BasicPlan, Entry, Plan, StructPlan } from "./library-plan.ts"
 
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
@@ -63,21 +55,12 @@ export interface Interpretation {
   entry?(name: string, make: (struct: Frame) => unknown, source: Source): unknown
 }
 
-export interface Allocated {
-  readonly bytes: Uint8Array<ArrayBuffer>
-  readonly vars: object
-}
-
 /** Where the bytes of a struct come from */
 export interface Source {
-  /**
-   * Where everything is in the bytes it is read from, which it must fill if `exact`
-   *
-   * @param vars Those that a struct around it would give
-   */
-  readonly locate: (source: StructSource, exact: boolean, vars?: object) => Frame
-  /** The bytes of a new one, and the vars to read it with, which are not in them */
-  readonly allocate: (params?: object, size?: number) => Allocated
+  /** Where everything is in the bytes it is read from, which it must fill if `exact` */
+  readonly locate: (source: StructSource, exact: boolean) => Frame
+  /** The bytes of a new one */
+  readonly allocate: (params?: object, size?: number) => Uint8Array<ArrayBuffer>
 }
 
 /** What makes a struct or an array of a plan, from its frame */
@@ -104,66 +87,38 @@ export function interpret(
   return make
 }
 
-function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const member = presentMember(e, interpretation, made)
-  if (!e.optional) return member
-  const { index, name, path } = e
-  const { isStatic } = member
-  const { get, set } = member
-  const isThere = (struct: Frame) => 0 <= struct.sizes![index]!
-  return {
-    name,
-    isStatic,
-    get: (struct) => (isThere(struct) ? get(struct) : undefined),
-    ...(set && {
-      set(struct, value) {
-        if (!isThere(struct)) throw new RangeError(`${path} is not in this struct: it is too short`)
-        set(struct, value)
-      },
-    }),
-  }
-}
+/** Whether a field or an item of a basic type can be written by itself */
+const canWrite = ({ type, fixed }: BasicPlan): boolean =>
+  fixed === undefined && type.write !== undefined
 
-/** A member that is there */
-function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, index, plan, isStatic, at, constSize } = e
-  const startOf: (struct: Frame) => number =
-    at === undefined
-      ? (struct) => struct.byteOffset + struct.offsets![index]!
-      : (struct) => struct.byteOffset + at
-  const sizeOf: (struct: Frame) => number =
-    constSize === undefined ? (struct) => struct.sizes![index]! : () => constSize
+function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
+  const { name, plan, isStatic, index } = e
+  const isThere = (struct: Frame) => !e.optional || 0 <= sizeIn(struct, e)
   if (plan.kind !== "basic") {
     const make = interpret(plan, interpretation, made)
     return {
       name,
       isStatic,
-      get: (struct) =>
-        make(
-          struct.children?.[index] ??
-            frameOf(plan, struct.dataView, startOf(struct), sizeOf(struct), struct.scope),
-        ),
+      get: (struct) => (isThere(struct) ? make(fieldFrame(struct, e)) : undefined),
     }
   }
   const { type } = plan
-  const get = (struct: Frame) => type.read(struct.dataView, startOf(struct), sizeOf(struct))
-  // One that the layout read keeps the value it had then
-  if (isStatic) {
-    return {
-      name,
-      isStatic,
-      get(struct) {
-        const known = struct.values?.[index]
-        return known === undefined ? get(struct) : known
-      },
-    }
-  }
-  if (e.readOnly) return { name, isStatic, get }
   return {
     name,
     isStatic,
-    get,
-    set: (struct, value) => type.write!(struct.dataView, startOf(struct), value, sizeOf(struct)),
+    get(struct) {
+      if (!isThere(struct)) return undefined
+      // One that the layout read keeps the value it had then
+      const known = isStatic ? struct.values?.[index] : undefined
+      return known ?? type.read(struct.dataView, startIn(struct, e), sizeIn(struct, e))
+    },
+    ...(!isStatic &&
+      canWrite(plan) && {
+        set(struct, value) {
+          if (!isThere(struct)) throw new RangeError(`${name} is not in this struct`)
+          type.write!(struct.dataView, startIn(struct, e), value, sizeIn(struct, e))
+        },
+      }),
   }
 }
 
@@ -172,19 +127,15 @@ function itemsOf(plan: ArrayPlan, interpretation: Interpretation, made: Map<Plan
   const count = (array: Frame) => array.count
   if (item.kind !== "basic") {
     const make = interpret(item, interpretation, made)
-    return {
-      count,
-      get: (array, i) =>
-        make(frameOf(item, array.dataView, itemStart(array, i), itemSpace(array, i), array.scope)),
-    }
+    return { count, get: (array, i) => make(itemFrame(array, i)) }
   }
   const { type } = item
   const size = item.fixedSize!
-  const get = (array: Frame, i: number) => type.read(array.dataView, itemStart(array, i), size)
-  if (item.readOnly) return { count, get }
   return {
     count,
-    get,
-    set: (array, i, value) => type.write!(array.dataView, itemStart(array, i), value, size),
+    get: (array, i) => type.read(array.dataView, itemStart(array, i), size),
+    ...(canWrite(item) && {
+      set: (array, i, value) => type.write!(array.dataView, itemStart(array, i), value, size),
+    }),
   }
 }

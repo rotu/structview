@@ -1,9 +1,8 @@
 /**
  * @file A 24-bit, uncompressed BMP image, read and written through its schema file: a file header,
  *   an info header (`BITMAPINFOHEADER`), and the pixels, where each row is padded to a multiple of
- *   4 bytes. The rows' count, width, and stride come from fields of the info header, a struct
- *   written in place. The pixels start where the file header says, whatever lies between the
- *   headers and the pixels.
+ *   4 bytes. The rows' count, width, and stride come from fields of the info header. The pixels
+ *   start where the file header says, whatever lies between the headers and the pixels.
  */
 import { structByteLength } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
@@ -61,10 +60,10 @@ describe("BMP", () => {
     const bmp = new Bitmap(bitmapBytes(pixels))
     expect(bmp.rows.length).toBe(2)
     const top = bmp.rows.item(1)
-    expect(top.pixels.length).toBe(3)
-    const pixel = top.pixels.item(2)
+    expect(top.length).toBe(3)
+    const pixel = top.item(2)
     expect([pixel.b, pixel.g, pixel.r]).toEqual([16, 17, 18])
-    expect([...bmp.rows].map((row) => [...row.pixels].map((p) => p.r))).toEqual([
+    expect([...bmp.rows].map((row) => [...row].map((p) => p.r))).toEqual([
       [3, 6, 9],
       [12, 15, 18],
     ])
@@ -73,7 +72,7 @@ describe("BMP", () => {
   test("edits pixels in place", () => {
     const bytes = bitmapBytes(pixels)
     const bmp = new Bitmap(bytes)
-    bmp.rows.item(1).pixels.item(2).r = 255
+    bmp.rows.item(1).item(2).r = 255
     expect(bytes[54 + 12 + 8]).toBe(255)
   })
 
@@ -91,13 +90,13 @@ describe("BMP", () => {
       ]),
     )
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
-    expect(bmp.rows.item(1).pixels.item(0).b).toBe(7)
+    expect(bmp.rows.item(1).item(0).b).toBe(7)
   })
 
   test("a newer, longer info header reads as its first 40 bytes; the pixels start after it", () => {
     const bmp = new Bitmap(bitmapBytes(pixels, { headerSize: 124 })) // BITMAPV5HEADER
     expect(bmp.info.header_size).toBe(124)
-    expect(bmp.rows.item(0).pixels.item(0).b).toBe(1)
+    expect(bmp.rows.item(0).item(0).b).toBe(1)
     expect(structByteLength(bmp)).toBe(14 + 124 + 2 * 12)
   })
 
@@ -113,7 +112,7 @@ describe("BMP", () => {
     expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)
     expect([bmp.info.planes, bmp.info.bits_per_pixel]).toEqual([1, 24])
-    expect(bmp.rows.item(1).pixels.length).toBe(2)
+    expect(bmp.rows.item(1).length).toBe(2)
   })
 
   test("fields the layout reads are read-only, in the nested struct too", () => {

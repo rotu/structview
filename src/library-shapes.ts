@@ -14,7 +14,8 @@ import {
 } from "./internals.ts"
 import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
 import type { Shape, StructSource } from "./library.ts"
-import type { Frame, Plan } from "./library-plan.ts"
+import type { Frame } from "./library-frame.ts"
+import type { Plan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -169,28 +170,27 @@ export function viewOfFrame(frame: Frame): Struct {
  */
 function structClass() {
   class View extends Struct {
-    /** Only a named type has one: a struct written in place is not made by itself */
+    /** Given once the library is bound */
     static [SOURCE]: Source | undefined
 
-    constructor(source: StructSource, vars?: object) {
-      const frame = View[SOURCE]!.locate(source, true, vars)
+    constructor(source: StructSource) {
+      const frame = View[SOURCE]!.locate(source, true)
       const { dataView, byteOffset, byteLength } = frame
       super({ buffer: dataView.buffer, byteOffset, byteLength })
       ;(this as unknown as Framed)[FRAME] = frame
     }
-    static read(source: StructSource, vars?: object): unknown {
-      return new this(source, vars)
+    static read(source: StructSource): unknown {
+      return new this(source)
     }
-    static readPrefix(source: StructSource, vars?: object): unknown {
-      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false, vars)
-      return new this({ buffer: dataView.buffer, byteOffset, byteLength }, vars)
+    static readPrefix(source: StructSource): unknown {
+      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
+      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
     }
   }
   // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
   Object.defineProperty(View, "alloc", {
     value(this: typeof View, params?: object, size?: number) {
-      const { bytes, vars } = View[SOURCE]!.allocate(params, size)
-      return new this(bytes, vars)
+      return new this(View[SOURCE]!.allocate(params, size))
     },
     writable: true,
     configurable: true,

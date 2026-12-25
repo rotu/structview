@@ -11,73 +11,52 @@ import type { MixinFromProps } from "./types.ts"
 // ---------------------------------------------------------------------------------------------
 // The data
 
-/** The name of a var. It starts with `$`, so that it is never taken for that of a field. */
-export type VarName = `$${string}`
-
-/** A size or a count: a number, or one of the struct's `vars` */
-export type Value = number | VarName
-
-/** A type: the name of one, which the library declares or the environment has, or one written out */
-export type TypeRef = string | TypeExpression
-
-/** Fields. Each says where it is, or in a struct with an `onLayout` hook, can leave that to it. */
-export type StructExpression = StructOptions &
-  (
-    | {
-        /** Its fields, by name */
-        readonly fields: { readonly [name: string]: PlacedField }
-        readonly onLayout?: never
-      }
-    | {
-        /** Its fields, by name */
-        readonly fields: { readonly [name: string]: FieldDeclaration }
-        /** The environment's hook that places the fields without an `at`, and ends the struct */
-        readonly onLayout: string
-      }
-  )
-/** What a struct says besides its fields, and where they are */
-export interface StructOptions {
+/** A struct. It is declared under a name: other types refer to it by that. */
+export type StructExpression = {
   readonly type: "struct"
-  /** Its size, if it is not where its last field ends. With an `onLayout` hook, that says. */
-  readonly size?: Value
-  /**
-   * What it takes from the struct it is in, as a template takes parameters: numbers, which sizes in
-   * it can be, and its hook can read. Each is what the struct around it has under the same name, or
-   * what that one's hook gives. A struct written in place has none of its own: it shares those of
-   * the struct it is in.
-   */
-  readonly vars?: readonly VarName[]
   /** The environment's hook that says what fields should hold once the rest are filled in */
   readonly onFinish?: string
-}
+} & (
+  | {
+      /** Its fields, by name. Each says where it is, and has a size that is always the same. */
+      readonly fields: { readonly [name: string]: PlacedField }
+      /** Its size, if it is not where its last field ends */
+      readonly size?: number
+      readonly onLayout?: never
+    }
+  | {
+      /** Its fields, by name */
+      readonly fields: { readonly [name: string]: FieldDeclaration }
+      /** The environment's hook that places the fields without an `at`, and ends the struct */
+      readonly onLayout: string
+      readonly size?: never
+    }
+)
 /** Items of one type, one after another */
 export interface ArrayExpression {
   readonly type: "array"
   /** The items' type */
-  readonly of: TypeRef
-  /** Number of items. Without one, as many as fill the space left. */
-  readonly length?: Value
+  readonly of: string | TypeExpression
+  /** Number of items. Without one, an `onLayout` hook says, or it is as many as fill the space. */
+  readonly length?: number
   /** Bytes from the start of one item to the start of the next. Defaults to the item's size. */
-  readonly stride?: Value
-  /** The size of its place, for a field */
-  readonly size?: Value
+  readonly stride?: number
 }
 /** A type with a name, and what is particular to this use of it */
 export interface NamedExpression {
   readonly type: string
   /** What it should always hold */
   readonly value?: unknown
-  /** The size of its place, for a type that takes the size it is given. Only a field's can be a var. */
-  readonly size?: Value
+  /** Its size, for a basic type that takes the size it is given */
+  readonly size?: number
   // So that TypeScript does not take a mistaken struct or array for one
   readonly fields?: never
   readonly of?: never
 }
 /** A type written out: `type` says what kind it is, and the rest is what that kind takes */
-export type TypeExpression = StructExpression | ArrayExpression | NamedExpression
+export type TypeExpression = ArrayExpression | NamedExpression
 
-/** What a field says besides its type */
-export interface Placement {
+export type FieldDeclaration = TypeExpression & {
   /** Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says. */
   readonly at?: number
   /**
@@ -85,17 +64,16 @@ export interface Placement {
    * So an `onLayout` hook can read it, as it can a field with a `value`.
    */
   readonly readonly?: boolean
-  /** Whether it is there only if the space left can hold it, or the hook places it */
+  /** Whether the hook can leave it out. It has no `at`. */
   readonly optional?: boolean
 }
-export type FieldDeclaration = TypeExpression & Placement
 /** A field that says where it is */
-export type PlacedField = FieldDeclaration & { readonly at: number }
+export type PlacedField = FieldDeclaration & { readonly at: number; readonly optional?: never }
 
 /** A format, as plain data */
 export interface Library {
   /** The types that are made of others, by name. The rest are the environment's. */
-  readonly types: { readonly [name: string]: TypeExpression }
+  readonly types: { readonly [name: string]: StructExpression | TypeExpression }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -326,17 +304,12 @@ export type ArrayView<Item, Written> = Struct & {
 /** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
 type FinishedFor<L, E, D> = D extends { readonly fields: infer Fields }
   ? {
-      readonly [
-        K in keyof Fields as Fields[K] extends { readonly fields: unknown }
-          ? K
-          : KindOf<L, Fields[K]> extends "basic"
-            ? K
-            : never
-      ]?: Resolved<L, E, Fields[K]> extends { readonly basic: infer B }
-        ? Fills<B> | undefined
-        : FinishedFor<L, E, Fields[K]>
+      readonly [K in keyof Fields as KindOf<L, Fields[K]> extends "basic" ? K : never]?:
+        | FillsOf<Resolved<L, E, Fields[K]>>
+        | undefined
     }
   : never
+type FillsOf<R> = R extends { readonly basic: infer B } ? Fills<B> : never
 
 // ---------------------------------------------------------------------------------------------
 // What a struct is made from
@@ -356,17 +329,6 @@ export type ParamArguments<P> = [keyof P] extends [never]
   : {} extends P
     ? [params?: P]
     : [params: P]
-
-/** The vars that a struct lists */
-type VarsIn<D> = D extends { readonly vars: readonly (infer V extends string)[] } ? V : never
-
-/**
- * What the type `T` of the library `L` takes from the struct around it, which its caller gives if
- * it is read by itself
- */
-export type VarsFor<L, T> = {
-  readonly [K in VarsIn<Resolved<L, unknown, T>>]: number
-}
 
 /**
  * What `alloc` takes for a field or an item of the type `T`: the value of a read-only field; for a
@@ -407,10 +369,8 @@ type StructParams<L, E, Fields> = {
   ]?: Param<L, E, Fields[K]>
 }
 
-/** What `alloc` takes for the struct type `T` of the library `L`; and as it is by itself, its vars */
-export type ParamsFor<L, E, T> = Flat<
-  ([Param<L, E, T>] extends [never] ? unknown : Param<L, E, T>) & VarsFor<L, T>
->
+/** What `alloc` takes for the struct type `T` of the library `L` */
+export type ParamsFor<L, E, T> = [Param<L, E, T>] extends [never] ? {} : Param<L, E, T>
 
 // ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
@@ -428,10 +388,8 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
       readonly fields: {
         readonly [K in keyof F]: F[K] extends { readonly at: unknown }
           ? PlacedMember<L, E, F[K]>
-          : Unplaced<PlaceOptions<L, E, F[K], VarsIn<D>>, Placed<L, E, F[K]>>
+          : Unplaced<PlaceOptions<Resolved<L, E, F[K]>, L, E>, Placed<L, E, F[K]>>
       }
-      /** Its vars, by name */
-      readonly vars: { readonly [K in VarsIn<D>]: number }
       /**
        * The size of the space that it is given: the rest of what it is in, or as many bytes as its
        * caller says
@@ -478,25 +436,20 @@ export type Placed<L, E, F> = {
 /** `undefined` is for an optional one that is not there */
 type PlacedMember<L, E, F> = Placed<L, E, F> | IfOptional<F, undefined>
 
-/** What a hook says of the place of the field `F`, in a struct of the vars `Vars` */
-type PlaceOptions<L, E, F, Vars> = {
+/** What a hook says of the place of a field that is an `R`: what the library does not */
+type PlaceOptions<R, L, E> = {
   /** Where it starts, from the start of the struct */
   readonly at: number
-} & (Resolved<L, E, F> extends infer R
-  ? (R extends { readonly basic: infer B }
-      ? R extends { readonly size: unknown }
+} & (R extends { readonly of: unknown }
+  ? ItemOptions<R, L, E> &
+      (R extends { readonly length: unknown }
         ? NoSize
-        : B extends { readonly size: number }
-          ? NoSize
-          : SomeSize
-      : F extends { readonly size: unknown }
-        ? NoSize
-        : SomeSize | NoSize) &
-      (R extends { readonly of: unknown }
-        ? { readonly [K in Exclude<"length" | "stride", keyof R>]?: number }
-        : unknown)
-  : never) &
-  VarsOption<TakenVars<L, F>, Vars>
+        : SomeSize | (NoSize & { readonly length: number }))
+  : R extends { readonly fields: unknown }
+    ? SomeSize | NoSize
+    : R extends { readonly size: unknown } | { readonly basic: { readonly size: number } }
+      ? NoSize
+      : SomeSize)
 
 /** Its size, or where it ends */
 type SomeSize =
@@ -504,21 +457,16 @@ type SomeSize =
   | { readonly to: number; readonly size?: never }
 type NoSize = { readonly size?: never; readonly to?: never }
 
-/** What the struct around it lists too, a struct in it has without being given it */
-type VarsOption<Taken extends string, Vars> = [Taken] extends [never]
-  ? { readonly vars?: never }
-  : [Exclude<Taken, Vars>] extends [never]
-    ? { readonly vars?: { readonly [K in Taken]?: number } }
-    : {
-        /** What the struct takes, or each of an array's items */
-        readonly vars: { readonly [K in Exclude<Taken, Vars>]: number } & {
-          readonly [K in Extract<Taken, Vars>]?: number
+/** What a hook says of the items of the array `R` */
+type ItemOptions<R, L, E> = {
+  readonly [K in Exclude<"length" | "stride", keyof R>]?: number
+} & (R extends { readonly of: infer Item }
+  ? Resolved<L, E, Item> extends infer Inner
+    ? Inner extends { readonly of: unknown }
+      ? {
+          /** The same of each item, which is an array too */
+          readonly of?: ItemOptions<Inner, L, E>
         }
-      }
-/** The vars that a hook can give a member of the type `T`: a struct with a name, or items */
-type TakenVars<L, T> =
-  Resolved<L, unknown, T> extends infer R
-    ? R extends { readonly of: infer Item }
-      ? TakenVars<L, Item>
-      : VarsIn<R>
+      : unknown
     : never
+  : never)

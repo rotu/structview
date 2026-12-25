@@ -6,19 +6,16 @@
 
 import type { Struct } from "./core.ts"
 import {
+  fieldFrame,
   frameOf,
-  itemSpace,
+  itemFrame,
   itemStart,
-  memberFrame,
   sizeIn,
   startIn,
-  type BasicPlan,
-  type Entry,
+  type Filling,
   type Frame,
-  type StructPlan,
-  type Write,
-} from "./library-plan.ts"
-import type { Allocated } from "./library-interpret.ts"
+} from "./library-frame.ts"
+import type { BasicPlan, Entry, StructPlan } from "./library-plan.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
 import { encodeValue, sameBytes } from "./library-values.ts"
 
@@ -27,26 +24,20 @@ import { encodeValue, sameBytes } from "./library-values.ts"
  *
  * @param size Its size, which one that takes the space it is given needs
  */
-export function allocate(plan: StructPlan, params: object = {}, size = Infinity): Allocated {
-  const own: Record<string, unknown> = { ...params }
-  /** What a struct around it would give */
-  const vars: Record<string, unknown> = {}
-  for (const name of plan.vars) {
-    if (own[name] === undefined) throw new TypeError(`${plan.path} needs ${name}`)
-    vars[name] = own[name]
-    delete own[name]
-  }
-  const writes: Write[] = []
-  const { byteLength } = frameOf(plan, NO_BYTES, 0, size, vars, { params: own, writes })
+export function allocate(
+  plan: StructPlan,
+  params: object = {},
+  size = Infinity,
+): Uint8Array<ArrayBuffer> {
+  const writes: Filling["writes"] = []
+  const { byteLength } = frameOf(plan, NO_BYTES, 0, size, { params, writes })
   if (size !== Infinity && byteLength !== size) {
     throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
   }
   const bytes = new Uint8Array(byteLength)
   for (const write of writes) bytes.set(write.bytes, write.start)
-  if (plan.expects) {
-    complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, vars), "", false)
-  }
-  return { bytes, vars }
+  if (plan.expects) complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength), "", false)
+  return bytes
 }
 
 /** What a struct that is being made has: everything is read from what it is made from */
@@ -55,12 +46,11 @@ const NO_BYTES = new DataView(new ArrayBuffer(0))
 /**
  * Which fields do not hold what they should, by path: `["points.0.kind", "sum"]`
  *
- * @throws {TypeError} If `view` is not one that `bind` makes, or is a struct written in place in
- *   another, whose fields can depend on that one's
+ * @throws {TypeError} If `view` is not one that `bind` makes
  */
 export function check(view: Struct): string[] {
   const failing: string[] = []
-  checkFrame(rootOf(view), "", failing)
+  checkFrame(frameOfView(view), "", failing)
   return failing
 }
 
@@ -75,16 +65,8 @@ export function check(view: Struct): string[] {
  *   not a field
  */
 export function update<V extends Struct>(view: V): V {
-  complete(rootOf(view), "", true)
+  complete(frameOfView(view), "", true)
   return view
-}
-
-function rootOf(view: Struct): Frame {
-  const frame = frameOfView(view)
-  if (frame.plan.kind === "struct" && !frame.plan.root) {
-    throw new TypeError(`${frame.plan.path} is a part of a struct: use the whole of that`)
-  }
-  return frame
 }
 
 /** A field, or an item, with its value in the bytes */
@@ -102,9 +84,8 @@ const bytesAt = ({ dataView }: Frame, start: number, size: number) =>
 /**
  * Go through what is in a struct or an array, in order
  *
- * @param place Is given each field and item of a basic type, those of structs written in place too
- * @param inner Is given each struct and array that has a scope of its own, or items, if something
- *   in it should hold some value
+ * @param place Is given each field and item of a basic type
+ * @param inner Is given each struct and array, if something in it should hold some value
  */
 function eachPlace(
   frame: Frame,
@@ -112,18 +93,15 @@ function eachPlace(
   place: (place: Place) => void,
   inner: (frame: Frame, prefix: string) => void,
 ): void {
-  const { plan, dataView } = frame
+  const { plan } = frame
   if (plan.kind === "array") {
-    const { item } = plan
-    if (!plan.expects) return
-    for (let i = 0; i < frame.count; i++) {
+    const { item, expects } = plan
+    for (let i = 0; expects && i < frame.count; i++) {
       const path = `${prefix}${i}`
-      const start = itemStart(frame, i)
-      if (item.kind === "basic") {
-        const bytes = bytesAt(frame, start, item.fixedSize!)
+      if (item.kind !== "basic") inner(itemFrame(frame, i), `${path}.`)
+      else {
+        const bytes = bytesAt(frame, itemStart(frame, i), item.fixedSize!)
         place({ plan: item, entry: undefined, path, bytes })
-      } else {
-        inner(frameOf(item, dataView, start, itemSpace(frame, i), frame.scope), `${path}.`)
       }
     }
     return
@@ -134,23 +112,14 @@ function eachPlace(
     if (size < 0) continue
     if (entry.plan.kind === "basic") {
       place({ plan: entry.plan, entry, path, bytes: bytesAt(frame, startIn(frame, entry), size) })
-    } else if (entry.plan.kind === "struct" && !entry.plan.root) {
-      eachPlace(memberFrame(frame, entry), `${path}.`, place, inner)
-    } else if (entry.plan.expects) {
-      inner(memberFrame(frame, entry), `${path}.`)
-    }
+    } else if (entry.plan.expects) inner(fieldFrame(frame, entry), `${path}.`)
   }
-}
-
-/** The bytes of the value that a place always has, if it has one */
-function fixedBytes({ plan: { type, fixed }, path, bytes }: Place): Uint8Array | undefined {
-  return fixed && (fixed.bytes ?? encodeValue(type, fixed.value, bytes.length, path))
 }
 
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   const finished = finishedBy(frame)
   const place = (p: Place) => {
-    const fixed = fixedBytes(p)
+    const { fixed } = p.plan
     const isFixed = fixed === undefined || sameBytes(fixed, p.bytes)
     const isFinished = !finished.has(p.entry) || holds(p, finished.get(p.entry))
     if (!(isFixed && isFinished)) failing.push(p.path)
@@ -167,7 +136,7 @@ function holds({ plan, path, bytes }: Place, value: unknown): boolean {
 function complete(frame: Frame, prefix: string, all: boolean): void {
   const fields: Place[] = []
   const place = (p: Place) => {
-    const fixed = fixedBytes(p)
+    const { fixed } = p.plan
     if (fixed !== undefined) p.bytes.set(fixed)
     else if (p.entry !== undefined) fields.push(p)
   }
@@ -200,19 +169,18 @@ function finishedBy(frame: Frame): ReadonlyMap<Entry | undefined, unknown> {
   const { plan } = frame
   if (plan.kind !== "struct" || plan.onFinish === undefined) return finished
   const { name, run } = plan.onFinish
-  const add = ({ entries, path }: StructPlan, values: unknown) => {
-    if (typeof values !== "object" || values === null) {
-      throw new TypeError(`The hook ${name} must give an object for ${path}, not ${String(values)}`)
-    }
-    for (const [key, value] of Object.entries(values)) {
-      const entry = entries.find((e) => e.name === key)
-      if (entry?.plan.kind === "basic") finished.set(entry, value)
-      else if (entry?.plan.kind === "struct" && !entry.plan.root) add(entry.plan, value)
-      else {
-        throw new TypeError(`The hook ${name} gives ${key}, which is not a value in ${path}`)
-      }
-    }
+  const values = run(viewOfFrame(frame), bytesAt(frame, frame.byteOffset, frame.byteLength))
+  if (typeof values !== "object" || values === null) {
+    throw new TypeError(
+      `The hook ${name} must give an object for ${plan.path}, not ${String(values)}`,
+    )
   }
-  add(plan, run(viewOfFrame(frame), bytesAt(frame, frame.byteOffset, frame.byteLength)))
+  for (const [key, value] of Object.entries(values)) {
+    const entry = plan.entries.find((e) => e.name === key)
+    if (entry?.plan.kind !== "basic") {
+      throw new TypeError(`The hook ${name} gives ${key}, which is not a value in ${plan.path}`)
+    }
+    finished.set(entry, value)
+  }
   return finished
 }

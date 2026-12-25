@@ -17,31 +17,24 @@ export const wav = {
         riff: { at: 0, type: "utf8", size: 4, value: "RIFF" },
         riff_size: { at: 4, type: "u32le" },
         wave: { at: 8, type: "utf8", size: 4, value: "WAVE" },
-        format: {
-          at: 12,
-          type: "struct",
-          fields: {
-            id: { at: 0, type: "utf8", size: 4, value: "fmt " },
-            size: { at: 4, type: "u32le", value: 16 },
-            audio_format: { at: 8, type: "u16le", value: 1 },
-            channels: { at: 10, type: "u16le", readonly: true },
-            sample_rate: { at: 12, type: "u32le" },
-            byte_rate: { at: 16, type: "u32le" },
-            block_align: { at: 20, type: "u16le", readonly: true },
-            bits_per_sample: { at: 22, type: "u16le" },
-          },
-        },
+        format: { at: 12, type: "Format" },
         data_id: { at: 36, type: "utf8", size: 4, value: "data" },
         data_size: { at: 40, type: "u32le", readonly: true },
-        frames: { type: "array", of: "Frame" },
+        /** Each is an array with a sample for each channel */
+        frames: { type: "array", of: { type: "array", of: "i16le" } },
       },
     },
-    /** A sample for each channel. The file it is in says how many there are. */
-    Frame: {
+    Format: {
       type: "struct",
-      vars: ["$channels"],
       fields: {
-        samples: { at: 0, type: "array", of: "i16le", length: "$channels" },
+        id: { at: 0, type: "utf8", size: 4, value: "fmt " },
+        size: { at: 4, type: "u32le", value: 16 },
+        audio_format: { at: 8, type: "u16le", value: 1 },
+        channels: { at: 10, type: "u16le", readonly: true },
+        sample_rate: { at: 12, type: "u32le" },
+        byte_rate: { at: 16, type: "u32le" },
+        block_align: { at: 20, type: "u16le", readonly: true },
+        bits_per_sample: { at: 22, type: "u16le" },
       },
     },
   },
@@ -58,7 +51,7 @@ export const wavEnvironment = {
         at: data_size.end,
         size: data_size.value,
         stride: block_align.value,
-        vars: { $channels: channels.value },
+        of: { length: channels.value },
       })
       return { end }
     },

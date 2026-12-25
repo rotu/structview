@@ -15,27 +15,22 @@ import type {
   Shape,
   StructSource,
   TypesFor,
-  VarsFor,
 } from "./library.ts"
-import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
+import { frameOf, type Frame } from "./library-frame.ts"
+import { planLibrary, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
 
-/**
- * What reads the structs and arrays of one type of a library
- *
- * @template Vars What it takes from a struct that it is in: by itself, the caller gives it
- */
-export interface Reader<T, Vars = {}> {
+/** What reads the structs and arrays of one type of a library */
+export interface Reader<T> {
   /**
    * What the interpretation makes of `source`, which must hold exactly one
    *
    * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
    *   is not a non-negative integer
-   * @throws {TypeError} If a var is missing, or is not one that it takes
    */
-  read(source: StructSource, ...vars: ParamArguments<Vars>): T
+  read(source: StructSource): T
   /** As `read`, for the start of a `source` that may hold more */
-  readPrefix(source: StructSource, ...vars: ParamArguments<Vars>): T
+  readPrefix(source: StructSource): T
 }
 
 /**
@@ -51,40 +46,31 @@ export interface Reader<T, Vars = {}> {
  *   }
  *   new Point(bytes).norm
  */
-export interface StructClass<View, Params, Vars = {}> {
+export interface StructClass<View, Params> {
   /**
    * A view of `source`, which must hold exactly one
    *
-   * @param vars What it takes from a struct that it is in, which the caller gives here
    * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
    *   is not a non-negative integer
    */
-  new (source: StructSource, ...vars: ParamArguments<Vars>): View
+  new (source: StructSource): View
   readonly prototype: View
   /** The same as `new` */
-  read<T>(
-    this: new (source: StructSource, ...vars: ParamArguments<Vars>) => T,
-    source: StructSource,
-    ...vars: ParamArguments<Vars>
-  ): T
+  read<T>(this: new (source: StructSource) => T, source: StructSource): T
   /** As `new`, for the start of a `source` that may hold more */
-  readPrefix<T>(
-    this: new (source: StructSource, ...vars: ParamArguments<Vars>) => T,
-    source: StructSource,
-    ...vars: ParamArguments<Vars>
-  ): T
+  readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
    * A view of a new struct, with the fields given here and those whose value is fixed written, and
    * the rest 0. Fill those in on the view, and then `update` it.
    *
    * @param params Its read-only fields, by name; what the structs and arrays in it need, by the
-   *   member's name: for an array, a list with that of each item; and its vars
+   *   member's name: for an array, a list with that of each item
    * @param size Its size, for one that takes the space it is given
    * @throws {TypeError} If one is missing, or is not one that it takes
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
   alloc<T>(
-    this: new (source: StructSource, ...vars: ParamArguments<Vars>) => T,
+    this: new (source: StructSource) => T,
     ...params: [...ParamArguments<Params>, size?: number]
   ): T
 }
@@ -96,19 +82,18 @@ export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
         K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
       ]: S extends "view"
         ? KindOf<L, T[K]> extends "struct"
-          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>, VarsFor<L, K>>
+          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>>
           : Reader<Reads<L, E, K, S>>
-        : Reader<Reads<L, E, K, S>, VarsFor<L, K>>
+        : Reader<Reads<L, E, K, S>>
     }
   : never
 
 /** What `bind` gives with an interpretation of your own, whose results TypeScript cannot infer */
 export type BoundUnknown<L> = L extends { readonly types: infer T }
   ? {
-      readonly [K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never]: Reader<
-        unknown,
-        VarsFor<L, K>
-      >
+      readonly [
+        K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
+      ]: Reader<unknown>
     }
   : never
 
@@ -193,7 +178,7 @@ export function bind(
       continue
     }
     const make = interpret(plan, interpretation, made)
-    const locate: Source["locate"] = (source, exact, vars): Frame => {
+    const locate: Source["locate"] = (source, exact): Frame => {
       // Checks the source, as other structs do
       if (typeof source !== "object" || source === null) {
         throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
@@ -201,7 +186,7 @@ export function bind(
       const region = new Struct("buffer" in source ? source : { buffer: source })
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
       const space = structByteLength(region)
-      const frame = frameOf(plan, dataView, start, space, { ...vars })
+      const frame = frameOf(plan, dataView, start, space)
       if (exact && frame.byteLength !== space) {
         throw new RangeError(
           `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use readPrefix to read the start of the bytes.`,
@@ -216,8 +201,8 @@ export function bind(
             allocate: (params, size) => allocate(plan, params, size),
           })
         : Object.freeze({
-            read: (source: StructSource, vars?: object) => make(locate(source, true, vars)),
-            readPrefix: (source: StructSource, vars?: object) => make(locate(source, false, vars)),
+            read: (source: StructSource) => make(locate(source, true)),
+            readPrefix: (source: StructSource) => make(locate(source, false)),
           })
     known.set(plan, bound[name])
   }
