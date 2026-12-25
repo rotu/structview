@@ -9,9 +9,6 @@ import type { LayoutContext } from "#src/library-standard.ts"
 /** The format, as data */
 export const glb = {
   types: {
-    u32le: { size: 4 },
-    utf8: {},
-    bytes: {},
     "glb.json": {},
     Glb: {
       type: "struct",

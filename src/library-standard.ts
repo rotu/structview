@@ -192,34 +192,6 @@ export const standard: {
   }),
 })
 
-/** Declarations of the standard basic types, for the `types` of a library that uses them */
-export const standardTypes = {
-  u8: { size: 1 },
-  i8: { size: 1 },
-  bool: { size: 1 },
-  u16le: { size: 2 },
-  u16be: { size: 2 },
-  i16le: { size: 2 },
-  i16be: { size: 2 },
-  u32le: { size: 4 },
-  u32be: { size: 4 },
-  i32le: { size: 4 },
-  i32be: { size: 4 },
-  u64le: { size: 8 },
-  u64be: { size: 8 },
-  i64le: { size: 8 },
-  i64be: { size: 8 },
-  f16le: { size: 2 },
-  f16be: { size: 2 },
-  f32le: { size: 4 },
-  f32be: { size: 4 },
-  f64le: { size: 8 },
-  f64be: { size: 8 },
-  bytes: {},
-  utf8: {},
-  cstring: {},
-} as const
-
 /**
  * What the `onLayout` hook of a struct is given, with the types of the ready-made environment: for
  * a hook that is written apart from the call to `bind`, in a schema file

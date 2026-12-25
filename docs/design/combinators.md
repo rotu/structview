@@ -37,9 +37,6 @@ const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
 ```json
 {
   "types": {
-    "u8": { "size": 1 },
-    "u16le": { "size": 2 },
-    "bytes": {},
     "Magic": { "type": "u16le", "value": 21058 },
     "Tile": {
       "type": "struct",
@@ -67,10 +64,10 @@ const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
 
 The spelling is a sketch. What it settles:
 
-- **Everything is a type, in one list,** and there are two sorts of name in it. A **basic** type, `{ "size": 2 }`, is one that the environment reads and writes. The rest have a **`type`**, and are made of others, so they need nothing from the environment.
+- **Everything is a type, in one list,** and there are two sorts of name. A **basic** type, such as `u16le`, is one that the environment reads and writes. The rest have a **`type`**, and are made of others, so they need nothing from the environment.
 - **A type is written one way everywhere: `"type"` says what kind it is, and the rest is what that kind takes.** A `struct` takes `fields`, an `array` takes `of`, and the name of another type takes a `value` that it holds, or a `size`. It is the same in a field, in an array's `of`, and under a name of its own, so a struct in a struct needs no notation of its own. An option that a kind does not take is an error.
 - **A field is a type that also says where it is,** with `"at"`, and `readonly` and `optional` if it needs them. Its size is its type's, or its place's, which it says with a `size`, or with `to`, where the place ends. Formats often store where something ends.
-- **A library is complete.** A type that it uses and does not declare is an error when it is bound.
+- **A type that neither the library nor the environment has is an error** when the library is bound.
 - **Fields are what the bytes hold, and a struct exposes them.** Something worked out from them, such as where a header ends, is not a field.
 - **A size or a position is a number, or the name of a [var](#vars),** and nothing else. Where a field's place depends on what the bytes hold, it has no `at`, and the struct's `onLayout` [hook](#hooks) places it. So data gets into a layout in one way only: a hook reads it, on purpose.
 - **[Vars](#vars) are to a struct what parameters are to a template:** named numbers that it is given by what it is in.
@@ -79,7 +76,7 @@ The spelling is a sketch. What it settles:
 - **The order of the keys means nothing,** since JSON does not promise to keep it. Fields that are placed by their order need another kind of type, whose fields are a list, which is [not decided](#not-decided-yet).
 - **Fields do not overlap,** which is what happens to one that should have moved and did not. It is an error when the library is bound, or for fields that a hook places, a `RangeError` when a struct is read or made. A gap is not an error, since padding is one. Overlapping on purpose, as a C `union` does, waits for unions and [bitfields](#not-decided-yet).
 - **A struct written in place has its own `size`,** as a named one does, and it can be more than its fields need. On a field whose type is a name, or an array, `size` is that of its place, which the type must fill.
-- **Basic types are declared, not known.** The core has no `u16` and no `string`. A library declares each one it uses, with its size if that is fixed, so that offsets can be worked out from the library alone. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and fixed values.
+- **Basic types are the environment's, and the core knows none:** it has no `u16` and no `string`. A library need not declare the ones it uses: a name that it does not have is the environment's. It can declare one, with its size if that is fixed, `"tls.u24be": { "size": 3 }`, which the environment's must then have. That is worth doing for a type of the format's own, so that offsets can be worked out from the library alone: the size of a standard one follows from its name. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and fixed values.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
 - **Types can be written in place.** `{ "at": 3, "type": "u8", "value": 0 }` is a constant used once, and needs no name. Nor does a struct used once, or an array. A type that needs something from the environment has a name, since that is how the environment finds it.
 - **There is no arithmetic in the data.** It is all in [hooks](#hooks), which a struct names. The data says which fields a hook places. It does not say where the bytes put a field, or what a checksum covers, which a tool would need the hooks for: even for bytes that start with their own length, though one hook can do that for all of them. An expression language could be added later as another way to say it; it is not wanted now.
@@ -170,13 +167,13 @@ const environment = {
 }
 ```
 
-- **`bind` checks it:** everything the library needs is there, and each basic type's size is the one the library declares. In TypeScript, one that is missing is a type error too. `Magic` needs nothing: the library says all there is to say.
+- **`bind` checks it:** everything the library needs is there, and each basic type's size is the one the library declares, if it does. In TypeScript, one that is missing is a type error too. `Magic` needs nothing: the library says all there is to say.
 - **A basic type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
 - **A basic type turns a fixed value into bytes:** its `parse` gives the value that the JSON stands for, if that is not the value itself. `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and a value its type cannot hold is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
 - **The environment decides what values are.** One can read a `u64le` as a `bigint`, and another as a `number`. The same library binds to either.
 - **A size is a number.** A type that reads as something else, such as a `bigint`, is for the hook to turn into one.
 - **Other languages are other environments.** To declare a struct in WGSL, a basic type is its WGSL name and alignment: a struct that needs a type WGSL does not have cannot be declared in it. A declared struct has only fixed offsets, so it needs no hooks.
-- **The package has a ready-made environment,** with the usual integers, floats, and text, and declarations of the same types for a library to copy (`standardTypes`). It is an ordinary environment: the core does not use it, and a program can extend or replace it.
+- **The package has a ready-made environment,** with the usual integers, floats, and text. It is an ordinary environment: the core does not use it, and a program can extend or replace it.
 
 ### Schema files
 
@@ -295,9 +292,9 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. The one object model is `View`, live over the bytes.
 
 - **TypeScript has to see the library's exact strings,** so a library is exported `as const` from a TypeScript module (see [Schema files](#schema-files)). One written in the call to `bind` works too.
-- **A library that a package publishes is written out in full.** TypeScript's `isolatedDeclarations`, which this package's build keeps to, writes the exact type of an object `as const` into the `.d.ts` file, but not of one with a spread (`...standardTypes`) or with `satisfies`: each is an error. Nothing is lost without `satisfies`, since `bind` checks a library's shape.
+- **A library that a package publishes is written out in full.** TypeScript's `isolatedDeclarations`, which this package's build keeps to, writes the exact type of an object `as const` into the `.d.ts` file, but not of one with a spread or with `satisfies`: each is an error. Nothing is lost without `satisfies`, since `bind` checks a library's shape.
 - **Elsewhere the types are lost, not the library.** TypeScript widens the strings of an ordinary `.json` import, so a `"u16le"` is only a `string`, and knows nothing of JSON parsed at run time. Such a library can be bound and read, but its members have no types.
-- **A name that is not declared is a type error,** as well as an error when the library is bound.
+- **A name that neither the library nor the environment has is a type error,** as well as an error when the library is bound. TypeScript reports it at the environment, as a type that is missing there: `Property 'u16bee' is missing`.
 
 These were checked in throwaway prototypes: a round trip of IPv4 and BMP structs through JSON, inference through references between structs, hooks checked by the fields they read and place, a recursive struct written by hand, one library bound to two environments, WGSL as a third, and fixed values in place and by name.
 
@@ -330,7 +327,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Vars from outside | **A var has its value in the struct around it,** by its name, if both list it, or the one that the hook gives in `place`. So a name for what a struct passes to one in it can differ from its own: the hook says which is which. |
 | Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which are the environment's to give, so that the core knows no language's rules; how is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to a library (see [Kaitai import](#kaitai-import)). |
 | Positions and sizes of structs | **A position is a number, a var, or the hook's to give.** `"at"` gives a member's, from the struct's start, and a member without one is placed by the hook. There is no way to say in the data that a member starts where another ends: the `onLayout` hook does that, and can align it. `"to"` is where a member's place ends, in place of its size, and must not be before its start. Members must not overlap. A struct covers every member. A struct's `"size"`, or the end that its hook gives, sets its size instead: its members must fit, bytes past them are not read, and with a `"size"`, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. |
-| Byte order | Part of what a type is, so the environment's: a library declares `u16le` and `u16be` as two types, and the core knows neither. The standard names say their byte order. |
+| Byte order | Part of what a type is, so the environment's: `u16le` and `u16be` are two types, and the core knows neither. The standard names say their byte order. |
 | Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
 | C layout | C's own rules, with GCC and Clang's `packed` and C's `alignas`, for members and for whole structs. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
@@ -382,10 +379,6 @@ A schema file:
 ```ts
 export const surveyor = {
   types: {
-    u8: { size: 1 },
-    u16le: { size: 2 },
-    f32le: { size: 4 },
-    bytes: {},
     Start: { type: "u16le", value: 0x5242 }, // "BR"
     Packet: {
       type: "struct",

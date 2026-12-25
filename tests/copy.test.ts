@@ -25,12 +25,6 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 
 const library = {
   types: {
-    u8: { size: 1 },
-    u16le: { size: 2 },
-    u64le: { size: 8 },
-    f64le: { size: 8 },
-    cstring: {},
-    bytes: {},
     Point: {
       type: "struct",
       fields: {

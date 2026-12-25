@@ -9,10 +9,6 @@ import type { LayoutContext } from "#src/library-standard.ts"
 /** The format, as data */
 export const wav = {
   types: {
-    u16le: { size: 2 },
-    i16le: { size: 2 },
-    u32le: { size: 4 },
-    utf8: {},
     Wave: {
       type: "struct",
       onLayout: "wav_frames",

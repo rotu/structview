@@ -102,8 +102,6 @@ describe("GLB", () => {
     const { byteStride } = bufferViews[0]!
     const mesh = {
       types: {
-        u8: { size: 1 },
-        f32le: { size: 4 },
         Vec3: {
           type: "struct",
           fields: {

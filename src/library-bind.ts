@@ -9,7 +9,6 @@ import type {
   EnvironmentFor,
   KindOf,
   Library,
-  NamesDeclared,
   ParamArguments,
   ParamsFor,
   Reads,
@@ -119,7 +118,6 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  * @example
  *   const library = {
  *     types: {
- *       ...standardTypes,
  *       Point: {
  *         type: "struct",
  *         fields: {
@@ -136,21 +134,21 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
  *
  * @param interpretation What structs and arrays become: `structView`, `object`, `json`, or one of
  *   your own
- * @throws {TypeError} If the library uses what it does not declare, the environment lacks something
- *   the library needs, or a field does not say where it starts
+ * @throws {TypeError} If the library uses a type that neither it nor the environment has, the
+ *   environment lacks something the library needs, or a field does not say where it starts
  * @throws {RangeError} If fields overlap
  */
 export function bind<const L extends Library, const T extends TypesFor<L>>(
-  library: L & NamesDeclared<L>,
+  library: L,
   environment: EnvironmentFor<L, T>,
 ): Bound<L, { readonly types: T }, "view">
 export function bind<const L extends Library, const T extends TypesFor<L>, const S extends Shape>(
-  library: L & NamesDeclared<L>,
+  library: L,
   environment: EnvironmentFor<L, T>,
   interpretation: ShapedInterpretation<S>,
 ): Shape extends S ? BoundUnknown<L> : Bound<L, { readonly types: T }, S>
 export function bind<const L extends Library, const T extends TypesFor<L>>(
-  library: L & NamesDeclared<L>,
+  library: L,
   environment: EnvironmentFor<L, T>,
   interpretation: Interpretation,
 ): BoundUnknown<L>

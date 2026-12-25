@@ -194,8 +194,9 @@ interface Names {
 /**
  * Plan every type of a library
  *
- * @throws {TypeError} If the library uses what it does not declare, a size or an offset reads what
- *   is not a var of its struct, a type contains itself, or the environment lacks something
+ * @throws {TypeError} If the library uses a type that neither it nor the environment has, a size or
+ *   an offset reads what is not a var of its struct, a type contains itself, or the environment
+ *   lacks something
  */
 export function planLibrary(library: Library, environment: Environment): Map<string, Plan> {
   return new Planner(library, environment).all()
@@ -222,7 +223,12 @@ class Planner {
     const known = this.plans.get(name)
     if (known !== undefined) return known
     if (!Object.hasOwn(this.library.types, name)) {
-      throw new TypeError(`The library has no type ${name}`)
+      if (!Object.hasOwn(this.environment.types, name)) {
+        throw new TypeError(`Neither the library nor the environment has a type ${name}`)
+      }
+      const plan = this.basic(undefined, name)
+      this.plans.set(name, plan)
+      return plan
     }
     if (this.open.includes(name)) {
       throw new TypeError(
@@ -304,13 +310,14 @@ class Planner {
     return path === "" ? (name ?? "The type") : `${this.open.at(-1) ?? ""}.${path}`
   }
 
-  basic(type: BasicDeclaration, name: string): BasicPlan {
-    checkOptions(name, type, ["size"])
+  /** @param type What the library says of it, if it does: the environment must agree */
+  basic(type: BasicDeclaration | undefined, name: string): BasicPlan {
+    if (type !== undefined) checkOptions(name, type, ["size"])
     const given = this.environment.types[name] as BasicType | undefined
     if (typeof given?.read !== "function") {
       throw new TypeError(`The environment has no basic type ${name}`)
     }
-    if (given.size !== type.size) {
+    if (type !== undefined && given.size !== type.size) {
       const size = (n: number | undefined) => (n === undefined ? "no fixed size" : `${n} bytes`)
       throw new TypeError(
         `${name} has ${size(type.size)} in the library, but ${size(given.size)} in the environment`,
@@ -320,9 +327,9 @@ class Planner {
       kind: "basic",
       type: given,
       readOnly: typeof given.write !== "function",
-      fixedSize: type.size,
-      minSize: type.size ?? 0,
-      takesRest: type.size === undefined,
+      fixedSize: given.size,
+      minSize: given.size ?? 0,
+      takesRest: given.size === undefined,
       fixed: undefined,
     }
   }

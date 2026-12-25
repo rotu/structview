@@ -8,7 +8,7 @@ import { decode, encode, Struct, structByteLength, structBytes, type Plain } fro
 import { bind } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
 import { json, object, structView } from "#src/library-shapes.ts"
-import { standard, standardTypes, type LayoutContext } from "#src/library-standard.ts"
+import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
@@ -19,11 +19,6 @@ import { ipv4, ipv4Hooks } from "./formats/ipv4.schema.ts"
 
 const packets = {
   types: {
-    u8: { size: 1 },
-    u16le: { size: 2 },
-    u64le: { size: 8 },
-    utf8: {},
-    bytes: {},
     Magic: { type: "u16le", value: 21058 },
     Point: {
       type: "struct",
@@ -456,7 +451,7 @@ function readFields(
     fields,
     ...(layout !== undefined && { onLayout: "layout" }),
   }
-  const library = { types: { ...standardTypes, S } } as unknown as Library & {
+  const library = { types: { S } } as unknown as Library & {
     types: { S: { type: "struct"; fields: {} } }
   }
   const bound = bind(library, { ...standard, hooks: { layout } } as never, object)
@@ -977,7 +972,7 @@ describe("an onLayout hook", () => {
     // @ts-expect-error it reads a field there is not
     expect(() => bind(people, { types, hooks: wrong })).not.toThrow()
     const fails = (S: object, error: RegExp) => {
-      const other = { types: { ...standardTypes, S: { type: "struct", ...S } } }
+      const other = { types: { S: { type: "struct", ...S } } }
       const given = { hook: () => ({ end: 0 }) }
       expect(() => bind(other as unknown as Library, { types, hooks: given } as never)).toThrow(
         error,
@@ -1129,7 +1124,7 @@ describe("vars", () => {
 
   test("so each struct in between lists it, unless a hook gives it", () => {
     const fails = (more: object, error: RegExp) => {
-      const library = { types: { ...standardTypes, Leaf, ...more } } as unknown as Library
+      const library = { types: { Leaf, ...more } } as unknown as Library
       expect(() => bind(library, standard as never, object)).toThrow(error)
     }
     fails(
@@ -1141,7 +1136,7 @@ describe("vars", () => {
     fails({ Middle, S }, /Middle\.leaf is a Leaf, which needs \$n, so Middle must list/)
     fails({ All: { type: "array", of: "Leaf" } }, /an array with a name has no vars/)
     // another name for one is not a use of it
-    const again = { ...standardTypes, Leaf, Again: { type: "Leaf" } } as unknown as Library["types"]
+    const again = { Leaf, Again: { type: "Leaf" } } as unknown as Library["types"]
     expect(() => bind({ types: again }, standard as never)).not.toThrow()
   })
 })
@@ -1405,7 +1400,6 @@ describe("check and update", () => {
   test("fixed values are written as JSON can", () => {
     const fixed = (base: string, value: unknown, more: object = {}) => ({
       types: {
-        ...standardTypes,
         S: { type: "struct", fields: { a: { at: 0, type: base, value, ...more } } },
       },
     })
@@ -1441,24 +1435,43 @@ describe("check and update", () => {
 
 describe("binding checks a library", () => {
   const fails = (types: object, error: RegExp, more: object = {}) => {
-    const library = { types: { ...standardTypes, ...types }, ...more } as unknown as Library
+    const library = { types: { ...types }, ...more } as unknown as Library
     expect(() => bind(library, standard as never, object)).toThrow(error)
   }
 
-  test("everything it uses is declared, and given", () => {
+  test("a basic type is the environment's, and what the library says of one must agree", () => {
     fails(
       { S: { type: "struct", fields: { a: { at: 0, type: "u24" } } } },
-      /The library has no type u24/,
+      /Neither the library nor the environment has a type u24/,
     )
     fails({ angle: { size: 2 } }, /The environment has no basic type angle/)
     fails({ u8: { size: 2 } }, /u8 has 2 bytes in the library, but 1 bytes in the environment/)
     const { u8: _, ...types } = environment.types
     // @ts-expect-error u8 is missing
-    expect(() => bind(packets, { ...environment, types })).toThrow(/no basic type u8/)
+    expect(() => bind(packets, { ...environment, types })).toThrow(/has a type u8/)
     // @ts-expect-error a hook is missing
     expect(() => bind(packets, { types: environment.types, hooks: {} })).toThrow(
       /no hook name_text, which Name names/,
     )
+  })
+
+  test("a library need not declare the basic types that it uses", () => {
+    const S = {
+      type: "struct",
+      fields: { a: { at: 0, type: "u16le" }, b: { at: 2, type: "array", of: "u64le", length: 1 } },
+    } as const
+    const declared = { types: { u16le: { size: 2 }, S } } as const
+    for (const library of [{ types: { S } } as const, declared]) {
+      const s = bind(library, standard).S.alloc()
+      expectTypeOf(s.b.item(0)).toBeBigInt()
+      expect(structByteLength(s)).toBe(10)
+    }
+    const { u16le: _, ...others } = standard.types
+    // @ts-expect-error u16le is missing
+    expect(() => bind({ types: { S } }, { types: others })).toThrow(/has a type u16le/)
+    // and a type of its own hides one of the environment's
+    const own = { types: { u16le: { type: "u8", value: 7 }, S: { ...S, size: 10 } } } as const
+    expect(bind(own, standard, object).S.read(new Uint8Array(10)).a).toBe(0)
   })
 
   test("a misspelled type is a type error too, wherever it is", () => {
@@ -1467,7 +1480,7 @@ describe("binding checks a library", () => {
       types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "u9" } } } },
     } as const
     // @ts-expect-error no type u9
-    expect(() => bind(field, standard)).toThrow(/no type u9/)
+    expect(() => bind(field, standard)).toThrow(/environment has a type u9/)
     const item = {
       types: {
         u8,
@@ -1478,11 +1491,11 @@ describe("binding checks a library", () => {
       },
     } as const
     // @ts-expect-error no type u9
-    expect(() => bind(item, standard, object)).toThrow(/no type u9/)
+    expect(() => bind(item, standard, object)).toThrow(/environment has a type u9/)
     const inCall = () =>
       // @ts-expect-error a library written in the call
       bind({ types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "S2" } } } } }, standard)
-    expect(inCall).toThrow(/no type S2/)
+    expect(inCall).toThrow(/environment has a type S2/)
   })
 
   test("sizes and positions are numbers or the vars that a struct lists", () => {

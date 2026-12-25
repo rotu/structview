@@ -10,10 +10,7 @@ import type { LayoutContext } from "#src/library-standard.ts"
 /** The format, as data */
 export const tls = {
   types: {
-    u8: { size: 1 },
-    u16be: { size: 2 },
     "tls.u24be": { size: 3 },
-    bytes: {},
     ClientHello: {
       type: "struct",
       onLayout: "tls_client_hello_parts",

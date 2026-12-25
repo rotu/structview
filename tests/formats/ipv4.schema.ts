@@ -7,10 +7,6 @@ import type { LayoutContext } from "#src/library-standard.ts"
 /** The format, as data */
 export const ipv4 = {
   types: {
-    u8: { size: 1 },
-    u16be: { size: 2 },
-    u32be: { size: 4 },
-    bytes: {},
     Ipv4: {
       type: "struct",
       onLayout: "ipv4_layout",

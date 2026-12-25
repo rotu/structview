@@ -15,7 +15,7 @@ export type VarName = `$${string}`
 /** A size, a count, or a position: a number, or one of the struct's `vars` */
 export type Value = number | VarName
 
-/** A type: the name of one the library declares, or that and what is particular to this use of it */
+/** A type: the name of one, which the library declares or the environment has, or one written out */
 export type TypeRef = string | TypeExpression
 
 /** Fields. Each says where it is, or in a struct with an `onLayout` hook, can leave that to it. */
@@ -61,7 +61,7 @@ export interface ArrayExpression {
   /** The size of its place, for a field */
   readonly size?: Value
 }
-/** One of the library's types, and what is particular to this use of it */
+/** A type with a name, and what is particular to this use of it */
 export interface NamedExpression {
   readonly type: string
   /** What it should always hold */
@@ -96,7 +96,11 @@ export type FieldDeclaration = TypeExpression & Placement
 /** A field that says where it is */
 export type PlacedField = FieldDeclaration & { readonly at: Value }
 
-/** A type the environment reads and writes. Without a size, its place gives it one. */
+/**
+ * A type the environment reads and writes. Without a size, its place gives it one. A library can
+ * use one that it does not declare; saying its size checks the environment's, and tells a reader of
+ * the library alone.
+ */
 export interface BasicDeclaration {
   readonly size?: number
   readonly type?: never
@@ -129,11 +133,20 @@ export interface BasicType {
   parse?(value: unknown): unknown
 }
 
-/** The types an environment must have for the library `L`: its basic types */
+/**
+ * The types an environment must have for the library `L`: those that it declares as basic, and
+ * those that it uses and does not declare
+ */
 export type TypesFor<L> = L extends { readonly types: infer T }
-  ? {
-      readonly [K in keyof T as T[K] extends { readonly type: unknown } ? never : K]: BasicType
-    }
+  ? string extends keyof T // a library whose names are not known
+    ? unknown
+    : {
+        readonly [
+          K in
+            | { [D in keyof T]: T[D] extends { readonly type: unknown } ? never : D }[keyof T]
+            | (Exclude<NamesIn<T[keyof T]>, keyof T> & string)
+        ]: BasicType
+      }
   : unknown
 
 type HookName<D, Kind extends string> = D extends {
@@ -197,18 +210,6 @@ type NamesIn<T> = T extends string
         ? Name
         : never
 
-/**
- * An error, for TypeScript, if a type of the library `L` refers to one it does not declare: its
- * argument is then missing a property that says which
- */
-export type NamesDeclared<L> = L extends { readonly types: infer T }
-  ? string extends keyof T // a library whose names are not known
-    ? unknown
-    : [Exclude<NamesIn<T[keyof T]>, keyof T>] extends [never]
-      ? unknown
-      : { readonly "The library does not declare": Exclude<NamesIn<T[keyof T]>, keyof T> }
-  : unknown
-
 // ---------------------------------------------------------------------------------------------
 // What a type reads as
 
@@ -221,11 +222,11 @@ export type NamesDeclared<L> = L extends { readonly types: infer T }
  */
 export type Shape = "object" | "json" | "view"
 
-/** What the library `L` says of a name */
+/** What the library `L` says of a name: nothing, for one that only the environment knows */
 type Named<L, Name> = L extends { readonly types: infer Types }
   ? Name extends keyof Types
     ? Types[Name]
-    : never
+    : {}
   : never
 
 /** What a type of the library `L` is made of: a struct, an array, or what the environment gives */
@@ -468,7 +469,7 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
       readonly fields: {
         readonly [K in keyof F]: F[K] extends { readonly at: unknown }
           ? PlacedMember<L, E, F[K]>
-          : Unplaced<PlaceOptions<L, F[K], D>, Placed<L, E, F[K]>>
+          : Unplaced<PlaceOptions<L, E, F[K], D>, Placed<L, E, F[K]>>
       }
       /** Its vars, by name */
       readonly vars: { readonly [K in VarsIn<D>]: number }
@@ -514,10 +515,10 @@ type PlacedMember<L, E, F> =
   | (F extends { readonly optional: true } ? undefined : never)
 
 /** What a hook says of the place of the field `F`, in the struct `D`: what the library does not */
-type PlaceOptions<L, F, D> = {
+type PlaceOptions<L, E, F, D> = {
   /** Where it starts, from the start of the struct */
   readonly at: number
-} & SizeOption<L, F, D> &
+} & SizeOption<L, E, F, D> &
   (Structure<L, F> extends { readonly of: unknown }
     ? {
         readonly [
@@ -534,16 +535,24 @@ type SomeSize =
   | { readonly size: number; readonly to?: never }
   | { readonly to: number; readonly size?: never }
 type NoSize = { readonly size?: never; readonly to?: never }
-type SizeOption<L, F, D> =
-  HasSize<L, F> extends true
+type SizeOption<L, E, F, D> =
+  HasSize<L, E, F> extends true
     ? NoSize
     : Structure<L, F> extends { readonly fields: unknown } | { readonly of: unknown }
       ? SomeSize | NoSize
       : SomeSize | ("$space" extends VarsIn<D> ? NoSize : never) // or the rest of the space
 
 /** Whether a field or a type `T` says its size, for one of a basic type */
-type HasSize<L, T> = T extends string
-  ? HasSize<L, Named<L, T>>
+type HasSize<L, E, T> = T extends string
+  ? Named<L, T> extends { readonly type: unknown }
+    ? HasSize<L, E, Named<L, T>>
+    : Named<L, T> extends { readonly size: number }
+      ? true
+      : [InEnvironment<E, T>] extends [never] // for a hook written apart from the environment
+        ? false
+        : InEnvironment<E, T> extends { readonly size: number }
+          ? true
+          : false
   : T extends { readonly fields: unknown }
     ? false
     : T extends { readonly size: unknown }
@@ -553,7 +562,7 @@ type HasSize<L, T> = T extends string
         : T extends { readonly type: infer Name }
           ? Structure<L, Name> extends { readonly fields: unknown } | { readonly of: unknown }
             ? false
-            : HasSize<L, Name>
+            : HasSize<L, E, Name>
           : false
 
 /** What the struct `D` lists too, a struct in it has without being given it */
