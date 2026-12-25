@@ -1,9 +1,10 @@
 /**
  * @file From a library and an environment to plans: what each type is, with names followed, sizes
  *   worked out where they are always the same, and everything checked that can be without bytes.
- *   Finding where things are in some bytes is library-frame.ts. A struct without an `onLayout` hook
- *   has a fixed layout: it says its size, and each of its fields says where it is, and has a size
- *   that is always the same. Any other layout is the work of the struct's hook.
+ *   Finding where things are in some bytes is library-frame.ts. A struct without hooks has a fixed
+ *   layout: it says its size, and each of its fields says where it is, and has a size that is
+ *   always the same. Any other layout is the work of hooks: an `onPlace` for each field that needs
+ *   one and an `onSize` for the struct, or one `onLayout` for all of it.
  */
 
 import { encodeValue } from "./library-values.ts"
@@ -36,8 +37,10 @@ export interface Entry {
   readonly path: string
   readonly index: number
   readonly plan: Plan
-  /** Where it starts: `undefined` if the struct's hook says */
+  /** Where it starts: `undefined` if a hook says */
   readonly at: number | undefined
+  /** Says where it is, if the library does not, and nor does the struct's `onLayout` */
+  readonly onPlace: Hook | undefined
   readonly optional: boolean
   /** Whether it is decided when the struct is made: `alloc` takes it, and nothing else writes it */
   readonly isStatic: boolean
@@ -60,10 +63,12 @@ export interface StructPlan {
   /** Its name */
   readonly path: string
   readonly entries: readonly Entry[]
-  /** Where each field is. With an `onLayout` hook, that depends on the bytes. */
+  /** Where each field is. With a hook that says that of any, it depends on the bytes. */
   readonly extents: readonly Extent[] | undefined
-  /** Without an `onLayout` hook, it always has one */
+  /** Without an `onLayout` or an `onSize` hook, it always has one */
   readonly fixedSize: number | undefined
+  /** Gives its size, from its fields */
+  readonly onSize: Hook | undefined
   /** Places the fields that the library does not, and says where the struct ends */
   readonly onLayout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
@@ -266,15 +271,16 @@ export function planLibrary(library: Library, environment: Environment): Map<str
   }
 
   function struct(type: StructExpression, name: string): StructPlan {
-    checkOptions(name, type, ["type", "fields", "size", "onLayout", "onFinish"])
+    checkOptions(name, type, ["type", "fields", "size", "onSize", "onLayout", "onFinish"])
     const onLayout = hook(type.onLayout, name)
+    const onSize = hook(type.onSize, name)
     const entries = Object.entries(type.fields).map(([key, field], index) =>
-      entry(key, index, field, `${name}.${key}`, onLayout !== undefined),
+      entry(key, index, field, `${name}.${key}`, type),
     )
-    const extents =
-      onLayout === undefined
-        ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
-        : undefined
+    const isFixed = (onLayout ?? onSize) === undefined && entries.every((e) => e.at !== undefined)
+    const extents = isFixed
+      ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
+      : undefined
     const fixedSize = structSize(type, name)
     for (const [i, { at, size }] of (extents ?? []).entries()) {
       if (fixedSize! < at + size) {
@@ -289,6 +295,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       entries,
       extents,
       fixedSize,
+      onSize,
       onLayout,
       onFinish: hook(type.onFinish, name),
       needsParams: entries.some(takesParams),
@@ -296,14 +303,24 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     }
   }
 
-  /** What a struct says its size is: `undefined` if its hook gives where it ends */
-  function structSize({ size, onLayout }: StructExpression, name: string): number | undefined {
-    if (onLayout === undefined) {
+  /** What a struct says its size is: `undefined` if a hook does */
+  function structSize(
+    { size, onSize, onLayout }: StructExpression,
+    name: string,
+  ): number | undefined {
+    if (onSize !== undefined && onLayout !== undefined) {
+      throw new TypeError(`${name} has an onSize hook, but its onLayout hook gives where it ends`)
+    }
+    if (onSize === undefined && onLayout === undefined) {
       if (size !== undefined) return sizeOf(size, `The size of ${name}`)
-      throw new TypeError(`${name} must say its size, or have an onLayout hook to give its end`)
+      throw new TypeError(`${name} must say its size, or have an onSize or an onLayout hook`)
     }
     if (size === undefined) return undefined
-    throw new TypeError(`${name} says its size, but its onLayout hook gives where it ends`)
+    throw new TypeError(
+      onSize === undefined
+        ? `${name} says its size, but its onLayout hook gives where it ends`
+        : `${name} says its size, but has an onSize hook too`,
+    )
   }
 
   function hook(name: string | undefined, what: string): Hook | undefined {
@@ -320,24 +337,30 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     index: number,
     field: FieldDeclaration,
     what: string,
-    hasHook: boolean,
+    { onSize, onLayout }: StructExpression,
   ): Entry {
     // JavaScript puts such keys before the others, whatever order they were written in
     if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
-    const plan = expression(field, what, ["at", "readonly", "optional"])
+    const plan = expression(field, what, ["at", "onPlace", "readonly", "optional"])
+    const onPlace = hook(field.onPlace, what)
+    if (onPlace !== undefined && (field.at !== undefined || onLayout !== undefined)) {
+      const other = onLayout === undefined ? `an "at"` : "a struct with an onLayout hook"
+      throw new TypeError(`${what} has an onPlace hook and ${other}, which place it too`)
+    }
     const at = field.at === undefined ? undefined : sizeOf(field.at, `The offset of ${what}`)
     // The hook of its struct could only say more of it with its place
     if (at !== undefined) checkArrays(plan)
-    if (!hasHook && (at === undefined || plan.fixedSize === undefined)) {
-      throw new TypeError(
-        `${what} has no fixed ${at === undefined ? "place" : "size"}, so its struct needs an onLayout hook`,
-      )
+    if (at === undefined && onPlace === undefined && onLayout === undefined) {
+      throw new TypeError(`${what} does not say where it is: it needs an "at" or an onPlace hook`)
     }
     if (at !== undefined && takesRest(plan)) {
-      throw new TypeError(`${what} does not say its size: leave its "at" to the onLayout hook too`)
+      throw new TypeError(`${what} does not say its size: leave its "at" to a hook too`)
+    }
+    if (at !== undefined && plan.fixedSize === undefined && (onSize ?? onLayout) === undefined) {
+      throw new TypeError(`${what} has no fixed size, so its struct needs an onSize hook`)
     }
     if (at !== undefined && field.optional === true) {
-      throw new TypeError(`${what} is optional, so its "at" is for an onLayout hook to give`)
+      throw new TypeError(`${what} is optional, so its "at" is for a hook to give`)
     }
     if (field.readonly === true && plan.kind !== "basic") {
       throw new TypeError(`${what} is read-only, which only a value can be`)
@@ -348,6 +371,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       index,
       plan,
       at,
+      onPlace,
       optional: field.optional === true,
       isStatic: field.readonly === true && (plan as BasicPlan).fixed === undefined,
     }

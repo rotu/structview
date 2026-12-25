@@ -1,9 +1,9 @@
 /**
  * @file From a plan and some bytes to a frame, which says where everything is in those bytes. What
  *   a struct or an array becomes is in library-shapes.ts. The fields that the library places come
- *   first, and then a struct's `onLayout` hook places the others, through `FieldPlace`. Making a
- *   struct is the same walk: what `alloc` is given stands in for the bytes, so a field has a value
- *   once it has a place, whichever of the two it is.
+ *   first. Then hooks place the others: each its own (`onPlace`), or a struct's `onLayout` all of
+ *   them, through `FieldPlace`. Making a struct is the same walk: what `alloc` is given stands in
+ *   for the bytes, so a field has a value once it has a place, whichever of the two it is.
  */
 
 import {
@@ -131,8 +131,10 @@ function structFrame(
   for (const e of entries) {
     parts.push(e.at === undefined ? undefined : partOf(frame, filling, e, e.plan, e.at))
   }
-  const size =
-    onLayout === undefined ? fixedSize! : runLayout(frame, space, parts, filling, onLayout)
+  let size: number
+  if (extents !== undefined) size = fixedSize!
+  else if (onLayout === undefined) size = settle(frame, parts, filling)
+  else size = runLayout(frame, space, parts, filling, onLayout)
   if (most < size) throwTooShort(path, size, most)
   for (const { name, index, path: field } of entries) {
     const part = parts[index]
@@ -287,6 +289,113 @@ export const countOf = (list: ListFrame): number =>
 const isSequence = (list: ListFrame): list is SequenceFrame => list.plan.kind === "sequence"
 
 // ---------------------------------------------------------------------------------------------
+// Fields with hooks of their own
+
+/** A struct whose fields' hooks are placing them */
+interface Settling {
+  readonly struct: StructFrame
+  readonly placing: Placing
+  /** The fields whose hooks have run, or are running: some may turn out not to be there */
+  readonly begun: Entry[]
+  /** Those that are running, each for the one before it */
+  readonly open: Entry[]
+}
+const SETTLING: unique symbol = Symbol("structview.settling")
+type SettlingFields = { readonly [SETTLING]: Settling }
+
+/** Have the hook of each field that has one place it, in the order they need, and give the size */
+function settle(
+  struct: StructFrame,
+  parts: (Part | undefined)[],
+  filling: Filling | undefined,
+): number {
+  const { path, entries, fixedSize, onSize } = struct.plan
+  const settling: Settling = { struct, placing: { parts, filling }, begun: [], open: [] }
+  const Fields = settlingFields(struct.plan)
+  const fields = new Fields(settling)
+  for (const e of entries) if (e.onPlace !== undefined) settleField(fields, e)
+  return onSize === undefined ? fixedSize! : sizeOf(onSize.run(fields), `The size of ${path}`)
+}
+
+/** Place a field, if its hook has not */
+function settleField(fields: SettlingFields, e: Entry): void {
+  const { struct, placing, begun, open } = fields[SETTLING]
+  if (open.includes(e)) {
+    const circle = [...open.slice(open.indexOf(e)), e].map(({ name }) => name).join(" > ")
+    throw new TypeError(`Where ${e.path} is depends on itself: ${circle}`)
+  }
+  if (begun.includes(e)) return
+  begun.push(e)
+  open.push(e)
+  const { name, run } = e.onPlace!
+  const place = run(fields) as Place | undefined
+  open.pop()
+  if (place === undefined && e.optional) return
+  if (typeof place !== "object" || place === null) {
+    throw new TypeError(
+      `The hook ${name} must say where ${e.path} is, as { at: 8 }, not ${JSON.stringify(place)}`,
+    )
+  }
+  putAt(struct, placing, e, place)
+}
+
+const settlingClasses = new WeakMap<StructPlan, new (settling: Settling) => SettlingFields>()
+
+/**
+ * What the hooks of a struct's fields are given: the fields, by name. To get one is to place it, if
+ * it has a hook too. A class for each struct, so that making one makes no getters.
+ */
+function settlingFields(plan: StructPlan): new (settling: Settling) => SettlingFields {
+  let Fields = settlingClasses.get(plan)
+  if (Fields === undefined) {
+    Fields = class {
+      readonly [SETTLING]: Settling
+      constructor(settling: Settling) {
+        this[SETTLING] = settling
+      }
+    }
+    for (const e of plan.entries) {
+      Object.defineProperty(Fields.prototype, e.name, {
+        get(this: SettlingFields) {
+          if (e.onPlace !== undefined) settleField(this, e)
+          const { struct } = this[SETTLING]
+          return struct.parts[e.index] && new FieldPlace(struct, e, undefined)
+        },
+      })
+    }
+    settlingClasses.set(plan, Fields)
+  }
+  return Fields
+}
+
+/** What a hook says of the place of a field */
+type Place = ListOptions & {
+  readonly at: number
+  readonly size?: number
+  readonly to?: number
+}
+
+function putAt(struct: StructFrame, { parts, filling }: Placing, e: Entry, options: Place): void {
+  const at = placeNumber(options.at, "offset", e)
+  const { to, size = to === undefined ? to : to - at } = options
+  if (size !== undefined) placeNumber(size, "size", e)
+  const plan = arranged(e.plan, options)
+  checkArrays(plan)
+  if (size === undefined && takesRest(plan)) {
+    throw new TypeError(
+      `${e.path} would take the rest of the space: give it a size, or "to", where it ends`,
+    )
+  }
+  parts[e.index] = partOf(struct, filling, e, plan, at, size)
+}
+
+/** A size or a position. The text of an error takes longer to make than all the rest. */
+function placeNumber(value: number, name: string, { path }: Entry): number {
+  if (Number.isSafeInteger(value) && 0 <= value) return value
+  return sizeOf(value, `The ${name} of ${path}`)
+}
+
+// ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
 
 /** Have a struct's hook place the fields that the library does not, and say where it ends */
@@ -407,29 +516,13 @@ class FieldPlace {
   }
 
   /** Say where it is */
-  place(
-    options: ListOptions & {
-      readonly at: number
-      readonly size?: number
-      readonly to?: number
-    },
-  ): this {
+  place(options: Place): this {
     const placing = this.#placing
     const e = this.#entry
     if (placing === undefined || this.#struct.parts[e.index] !== undefined) {
-      throw new TypeError(`${this.#entry.path} has a place already`)
+      throw new TypeError(`${e.path} has a place already`)
     }
-    const at = this.#number(options.at, "offset")
-    const { to, size = to === undefined ? to : to - at } = options
-    if (size !== undefined) this.#number(size, "size")
-    const plan = arranged(e.plan, options)
-    checkArrays(plan)
-    if (size === undefined && takesRest(plan)) {
-      throw new TypeError(
-        `${this.#entry.path} would take the rest of the space: give it a size, or "to", which can be the space of its struct`,
-      )
-    }
-    placing.parts[e.index] = partOf(this.#struct, placing.filling, e, plan, at, size)
+    putAt(this.#struct, placing, e, options)
     return this
   }
 
@@ -437,12 +530,6 @@ class FieldPlace {
     const part = this.#struct.parts[this.#entry.index]
     if (part === undefined) throw new TypeError(`${this.#entry.path} has no place yet`)
     return part
-  }
-
-  /** A size or a position. The text of an error takes longer to make than all the rest. */
-  #number(value: number, name: string): number {
-    if (Number.isSafeInteger(value) && 0 <= value) return value
-    return sizeOf(value, `The ${name} of ${this.#entry.path}`)
   }
 }
 

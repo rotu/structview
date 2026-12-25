@@ -27,7 +27,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import type { ContextOf } from "./library.ts"
+import type { ContextOf, PlacedFields } from "./library.ts"
 import type { ScalarType } from "./types.ts"
 
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
@@ -245,11 +245,33 @@ export type LayoutContext<L, Name extends TypeName<L>, Types = {}> = L extends {
   readonly types: infer T
 }
   ? Name extends keyof T
-    ? ContextOf<
-        L,
-        { readonly types: Types & Omit<(typeof standard)["types"], keyof Types> },
-        T[Name]
-      >
+    ? ContextOf<L, StandardWith<Types>, T[Name]>
     : never
   : never
+
+/**
+ * As `LayoutContext`, for the `onPlace` hook of a field and the `onSize` hook of a struct: the
+ * struct's fields
+ *
+ * @example
+ *   export const hooks = {
+ *     text_data: ({ length }: FieldsOf<typeof library, "Text">) => ({
+ *       at: length.end,
+ *       size: length.value,
+ *     }),
+ *     text_size: ({ data }: FieldsOf<typeof library, "Text">) => data.end,
+ *   }
+ */
+export type FieldsOf<L, Name extends TypeName<L>, Types = {}> = L extends {
+  readonly types: infer T
+}
+  ? Name extends keyof T
+    ? PlacedFields<L, StandardWith<Types>, T[Name]>
+    : never
+  : never
+
+/** The ready-made environment, with other basic types */
+type StandardWith<Types> = {
+  readonly types: Types & Omit<(typeof standard)["types"], keyof Types>
+}
 type TypeName<L> = L extends { readonly types: infer T } ? keyof T : never

@@ -155,6 +155,37 @@ What data cannot say about a struct is in functions of the environment's, **hook
 - **It is given a view of the struct, and its bytes,** and gives an object with the values that fields should hold, by name: `{ sum: 153 }`. It gives those of its own fields, and not of what is in a struct in it, which has hooks of its own. Fields it leaves out are not its concern.
 - **`undefined` says that a field is wrong, and that there is no telling what it should be:** `version` in a packet of an unknown version. `check` reports it, and `update` leaves it.
 
+### Hooks for each field (a trial)
+
+In place of one `onLayout` for a struct, each field that the library does not place can name a hook of its own. IPv4 and TLS are written this way, and the other formats with `onLayout`, to compare the two. One of them is to go.
+
+|  | When it runs | What it gives |
+| --- | --- | --- |
+| `onPlace`, of a field | when a struct is read or made | where the field is: `at`, and what the data does not say of its size |
+| `onSize`, of a struct | after its fields have their places | its size, if the data does not say it |
+
+```ts
+Text: {
+  type: "struct",
+  onSize: "text_size",
+  fields: {
+    length: { at: 0, type: "u8", readonly: true },
+    data: { type: "utf8", onPlace: "text_data" },
+  },
+},
+```
+
+```ts
+text_data: ({ length }) => ({ at: length.end, size: length.value }),
+text_size: ({ data }) => data.end,
+```
+
+- **A field's size is settled where the field is,** by the data or its hook. Neither hook is told the space that the struct is given, so no field takes its size from what it is in, and a struct has the same layout wherever it is. What this gives up is a layout that depends on the size of a buffer, such as a report whose last field is there if there is room for it. If it is kept, `c.space`, `alloc`'s size, and `readRest` can go.
+- **Hooks are given the struct's fields, each in its place.** Reading one that has a hook runs that first, once. So the fields can be listed in any order, and there is no `place` to call or to forget. Fields that depend on each other in a circle are a `TypeError` when a struct is read or made.
+- **A field without an `at` or a hook is an error when the library is bound.** With `onLayout`, one that the hook forgets is found when a struct is read or made.
+- **An optional field's hook gives `undefined`** if it is not there.
+- **There are more hooks, and each is smaller:** three for IPv4's layout in place of one, and seven for TLS in place of three. Many structs need one that only says that they end where their last field does.
+
 ### What fields should hold
 
 A field can have a value that it should hold: a fixed one, which the library says with `value`, or one that an `onFinish` hook gives. This is one idea in place of constants, derived fields, checksums, and validation.
