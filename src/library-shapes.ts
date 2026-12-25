@@ -74,7 +74,11 @@ export function viewsOf(plan: StructPlan | ListPlan): ViewType {
     const View = plan.kind === "struct" ? structClass(plan) : listClass(plan)
     if (plan.kind !== "struct") registerArrayView(View.prototype)
     const Maker = framedMaker(View.prototype as object, DATAVIEW, OFFSET, LENGTH, FRAME)
-    type = { View: View as ReturnType<typeof structClass>, make: (frame) => new Maker(frame) }
+    // The same function twice on purpose: V8 shares what it learns about one among all the closures
+    // made from it, and items are made faster when lists and structs do not share
+    const make: ViewType["make"] =
+      plan.kind === "struct" ? (frame) => new Maker(frame) : (frame) => new Maker(frame)
+    type = { View: View as ReturnType<typeof structClass>, make }
     viewTypes.set(plan, type)
   }
   return type
@@ -184,11 +188,16 @@ function structClass({ path, entries }: StructPlan) {
 
 function listClass({ item }: ListPlan): { readonly prototype: object } {
   const frameOfList = (list: object) => (list as Framed<ListFrame>)[FRAME]
-  const get: (list: ListFrame, index: number) => unknown =
-    item.kind === "basic"
-      ? (list, i) =>
-          item.type.read(list.dataView, itemStart(list as ArrayFrame, i), item.fixedSize!)
-      : (list, i) => viewsOf(item).make(itemFrame(list, i))
+  let get: (list: ListFrame, index: number) => unknown
+  if (item.kind === "basic") {
+    const { type } = item
+    const size = item.fixedSize!
+    get = (list, i) => type.read(list.dataView, itemStart(list as ArrayFrame, i), size)
+  } else {
+    // Looked up once, and not for each item
+    const { make } = viewsOf(item)
+    get = (list, i) => make(itemFrame(list, i))
+  }
   /** The frame of an array, if it has an item `index` */
   const frameAt = (list: object, index: number): ListFrame => {
     const frame = frameOfList(list)
