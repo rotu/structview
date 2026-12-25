@@ -27,6 +27,7 @@ const library = {
   types: {
     Point: {
       type: "struct",
+      size: 2,
       fields: {
         x: { at: 0, type: "u8" },
         y: { at: 1, type: "u8" },
@@ -35,6 +36,7 @@ const library = {
     Points: { type: "array", of: "Point" },
     Wide: {
       type: "struct",
+      size: 16,
       fields: {
         y: { at: 0, type: "f64le" },
         x: { at: 8, type: "f64le" },
@@ -56,6 +58,7 @@ const library = {
     },
     Packet: {
       type: "struct",
+      size: 3,
       onFinish: "sum",
       fields: {
         start: { at: 0, type: "u8", value: 0x7e },
@@ -168,7 +171,7 @@ describe("decode", () => {
       ["__proto__"]: { at: 0, type: "u8" },
       a: { at: 1, type: "u8" },
     } as const
-    const { S } = bind({ types: { S: { type: "struct", fields } } }, standard)
+    const { S } = bind({ types: { S: { type: "struct", size: 2, fields } } }, standard)
     const s = decode(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([
       ["__proto__", 1],

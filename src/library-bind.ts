@@ -143,6 +143,7 @@ export function extend(environment: Partial<Environment>, more: Partial<Environm
  *     types: {
  *       Point: {
  *         type: "struct",
+ *         size: 4,
  *         fields: {
  *           x: { at: 0, type: "u16le" },
  *           y: { at: 2, type: "u16le" },
@@ -155,7 +156,9 @@ export function extend(environment: Partial<Environment>, more: Partial<Environm
  *   p.x += 1
  *
  * @throws {TypeError} If the library uses a type that neither it nor the environment has, the
- *   environment lacks something the library needs, or a field does not say where it starts
+ *   environment lacks something the library needs, a field does not say where it starts, or a
+ *   struct does not say its size
+ * @throws {RangeError} If a field goes past the end of its struct
  */
 export function bind<const L extends Library, const T extends TypesFor<L>>(
   library: L,

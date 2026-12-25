@@ -2,8 +2,8 @@
  * @file From a library and an environment to plans: what each type is, with names followed, sizes
  *   worked out where they are always the same, and everything checked that can be without bytes.
  *   Finding where things are in some bytes is library-frame.ts. A struct without an `onLayout` hook
- *   has a fixed layout: each of its fields says where it is, and has a size that is always the
- *   same. Any other layout is the work of the struct's hook.
+ *   has a fixed layout: it says its size, and each of its fields says where it is, and has a size
+ *   that is always the same. Any other layout is the work of the struct's hook.
  */
 
 import { encodeValue } from "./library-values.ts"
@@ -267,7 +267,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
   }
 
   function struct(type: StructExpression, name: string): StructPlan {
-    checkOptions(name, type, ["type", "fields", "onLayout", "onFinish"])
+    checkOptions(name, type, ["type", "fields", "size", "onLayout", "onFinish"])
     const onLayout = hook(type.onLayout, name)
     const entries = Object.entries(type.fields).map(([key, field], index) =>
       entry(key, index, field, `${name}.${key}`, onLayout !== undefined),
@@ -276,17 +276,35 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       onLayout === undefined
         ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
         : undefined
+    const fixedSize = structSize(type, name)
+    for (const [i, { at, size }] of (extents ?? []).entries()) {
+      if (fixedSize! < at + size) {
+        throw new RangeError(
+          `${entries[i]!.path} ends at ${at + size}, but ${name} at ${fixedSize}`,
+        )
+      }
+    }
     return {
       kind: "struct",
       path: name,
       entries,
       extents,
-      fixedSize: extents && Math.max(0, ...extents.map(({ at, size }) => at + size)),
+      fixedSize,
       onLayout,
       onFinish: hook(type.onFinish, name),
       needsParams: entries.some(takesParams),
       expects: type.onFinish !== undefined || entries.some((e) => expectsSomething(e.plan)),
     }
+  }
+
+  /** What a struct says its size is: `undefined` if its hook gives where it ends */
+  function structSize({ size, onLayout }: StructExpression, name: string): number | undefined {
+    if (onLayout === undefined) {
+      if (size !== undefined) return sizeOf(size, `The size of ${name}`)
+      throw new TypeError(`${name} must say its size, or have an onLayout hook to give its end`)
+    }
+    if (size === undefined) return undefined
+    throw new TypeError(`${name} says its size, but its onLayout hook gives where it ends`)
   }
 
   function hook(name: string | undefined, what: string): Hook | undefined {

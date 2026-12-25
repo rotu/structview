@@ -16,6 +16,7 @@ const log = {
   types: {
     Header: {
       type: "struct",
+      size: 3,
       fields: { magic: { at: 0, type: "u16be", value: 0x4c47 }, version: { at: 2, type: "u8" } },
     },
     Message: {
@@ -253,7 +254,10 @@ describe("a StreamReader", () => {
     await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(
       /Rest takes all the space it is given/,
     )
-    const { Nothing } = bind({ types: { Nothing: { type: "struct", fields: {} } } }, standard)
+    const { Nothing } = bind(
+      { types: { Nothing: { type: "struct", size: 0, fields: {} } } },
+      standard,
+    )
     await expect(new StreamReader([messageBytes]).read(Nothing)).rejects.toThrow(/takes no bytes/)
   })
 })

@@ -9,6 +9,7 @@ export const bmp = {
   types: {
     Bgr: {
       type: "struct",
+      size: 3,
       fields: {
         b: { at: 0, type: "u8" },
         g: { at: 1, type: "u8" },
@@ -17,6 +18,7 @@ export const bmp = {
     },
     FileHeader: {
       type: "struct",
+      size: 14,
       fields: {
         magic: { at: 0, type: "u16le", value: 0x4d42 },
         file_size: { at: 2, type: "u32le" },
@@ -26,6 +28,7 @@ export const bmp = {
     },
     InfoHeader: {
       type: "struct",
+      size: 40,
       fields: {
         header_size: { at: 0, type: "u32le" },
         width: { at: 4, type: "i32le", readonly: true },

@@ -26,6 +26,7 @@ export const wav = {
     },
     Format: {
       type: "struct",
+      size: 24,
       fields: {
         id: { at: 0, type: "utf8", size: 4, value: "fmt " },
         size: { at: 4, type: "u32le", value: 16 },

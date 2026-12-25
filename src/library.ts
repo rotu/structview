@@ -11,8 +11,8 @@ import type { MixinFromProps } from "./types.ts"
 // The data
 
 /**
- * A struct. It is declared under a name: other types refer to it by that. Without an `onLayout`
- * hook, it ends where the last of its fields does.
+ * A struct. It is declared under a name: other types refer to it by that. It says its size, or has
+ * an `onLayout` hook that gives where it ends.
  */
 export type StructExpression = {
   readonly type: "struct"
@@ -22,6 +22,8 @@ export type StructExpression = {
   | {
       /** Its fields, by name. Each says where it is, and has a size that is always the same. */
       readonly fields: { readonly [name: string]: PlacedField }
+      /** Its size in bytes. Its fields need not fill it. */
+      readonly size: number
       readonly onLayout?: never
     }
   | {
@@ -29,6 +31,7 @@ export type StructExpression = {
       readonly fields: { readonly [name: string]: FieldDeclaration }
       /** The environment's hook that places the fields without an `at`, and ends the struct */
       readonly onLayout: string
+      readonly size?: never
     }
 )
 /**
