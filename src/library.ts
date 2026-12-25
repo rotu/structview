@@ -36,12 +36,11 @@ export type StructExpression = {
 )
 /**
  * Items of one type at equal distances, so that where each one is follows from its index. They have
- * one size, or something says the distance. They are not values: many of those are one value of a
- * basic type, such as `u8[]`.
+ * one size, or something says the distance.
  */
 export interface ArrayExpression {
   readonly type: "array"
-  /** The items' type: a struct, a sequence, or another array */
+  /** The items' type */
   readonly of: string | TypeExpression
   /** Number of items. Without one, an `onLayout` hook says, or it is as many as fill the space. */
   readonly length?: number
@@ -227,7 +226,7 @@ export type Reads<L, E, T> =
     ? R extends { readonly fields: infer Fields }
       ? StructOf<L, E, Fields>
       : R extends { readonly of: infer Item }
-        ? ArrayView<Reads<L, E, Item>>
+        ? ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
         : R extends { readonly basic: { read(...args: any[]): infer V } }
           ? V
           : unknown
@@ -243,7 +242,7 @@ type Value<B> = B extends {
     : never
   : never
 
-/** What can be written to a field of the type `T`: `never`, if nothing can */
+/** What can be written to a field or an item of the type `T`: `never`, if nothing can */
 type Writes<L, E, T> = T extends { readonly readonly: true }
   ? never
   : Resolved<L, E, T> extends infer R
@@ -278,14 +277,22 @@ type StructOf<L, E, Fields> = Flat<
  * An array or a sequence in a struct view: its items are read when asked for. Those of a sequence
  * were found when the view was made, so it has an `item(i)` too.
  *
- * @template Item What an item reads as. It is changed through itself.
+ * @template Item What an item reads as
+ * @template Written What an item can be set to: `never`, if it cannot be set
  */
-export type ArrayView<Item> = Struct & {
+export type ArrayView<Item, Written> = Struct & {
   readonly length: number
   /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
   item(index: number): Item
   [Symbol.iterator](): IterableIterator<Item>
-}
+} & ([Written] extends [never]
+    ? unknown
+    : {
+        /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
+        setItem(index: number, value: Written): void
+        /** Write every item from as many values, as `encode` does */
+        set(values: Iterable<Written> & { readonly length: number }): void
+      })
 
 /** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
 type FinishedFor<L, E, D> = D extends { readonly fields: infer Fields }

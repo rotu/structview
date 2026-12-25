@@ -50,7 +50,7 @@ const library = {
         origin: { at: 1, type: "Point" },
         points: { type: "array", of: "Point" },
         big: { type: "u64le" },
-        tags: { type: "u16le[]", size: 4 },
+        tags: { type: "array", of: "u16le", length: 2 },
         name: { type: "cstring", size: 4 },
         raw: { type: "bytes", size: 2 },
         more: { type: "u8", optional: true },

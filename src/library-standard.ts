@@ -4,7 +4,6 @@
  *   environment, which nothing else here uses.
  */
 
-import { defineArray, type ScalarArray } from "./arrays.ts"
 import {
   bool,
   f16,
@@ -60,13 +59,6 @@ export interface Bytes {
   read(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
   /** For a fixed value: hexadecimal text, `"89504e47"` */
   parse(value: unknown): Uint8Array
-}
-
-/** Many values of one type, of the size their place gives them */
-export interface Values<T> {
-  readonly size?: undefined
-  /** A view of the values, to change in place */
-  read(dataView: DataView, byteOffset: number, byteLength: number): ScalarArray<T>
 }
 
 function wrong(value: unknown, expected: string): never {
@@ -170,107 +162,59 @@ function endOfCString(bytes: Uint8Array): number {
 }
 
 /**
- * A basic type for as many values of another, one after another, as fill the space it is given:
- * `u8[]` in the ready-made environment, or for a format's own type, `"tls.u24be[]":
- * valuesOf(u24be)`
- */
-export function valuesOf<T>(type: Scalar<T, number>): Values<T> {
-  const { size } = type
-  const View = defineArray({
-    of: {
-      BYTE_LENGTH: size,
-      decode: (dataView: DataView, byteOffset: number): T => type.read(dataView, byteOffset),
-      encode: (dataView: DataView, byteOffset: number, value: T) =>
-        type.write(dataView, byteOffset, value),
-    },
-  })
-  return Object.freeze({
-    read(dataView: DataView, byteOffset: number, byteLength: number) {
-      if (byteLength % size !== 0) {
-        throw new RangeError(`${byteLength} bytes are not a whole number of values of ${size}`)
-      }
-      const { buffer, byteOffset: start } = dataView
-      return new View({ buffer, byteOffset: start + byteOffset, byteLength }) as ScalarArray<T>
-    },
-  })
-}
-
-// Not an interface: that would not be an environment's types, whatever they are named
-type Scalars = {
-  readonly u8: Scalar<number, 1>
-  readonly i8: Scalar<number, 1>
-  readonly bool: Scalar<boolean, 1>
-  readonly u16le: Scalar<number, 2>
-  readonly u16be: Scalar<number, 2>
-  readonly i16le: Scalar<number, 2>
-  readonly i16be: Scalar<number, 2>
-  readonly u32le: Scalar<number, 4>
-  readonly u32be: Scalar<number, 4>
-  readonly i32le: Scalar<number, 4>
-  readonly i32be: Scalar<number, 4>
-  readonly u64le: Scalar<bigint, 8>
-  readonly u64be: Scalar<bigint, 8>
-  readonly i64le: Scalar<bigint, 8>
-  readonly i64be: Scalar<bigint, 8>
-  readonly f16le: Scalar<number, 2>
-  readonly f16be: Scalar<number, 2>
-  readonly f32le: Scalar<number, 4>
-  readonly f32be: Scalar<number, 4>
-  readonly f64le: Scalar<number, 8>
-  readonly f64be: Scalar<number, 8>
-}
-const scalars: Scalars = {
-  u8: int("u8", u8, 1),
-  i8: int("i8", i8, 1),
-  bool: scalar(bool, 1, boolean),
-  u16le: int("u16le", u16, 2),
-  u16be: int("u16be", u16be, 2),
-  i16le: int("i16le", i16, 2),
-  i16be: int("i16be", i16be, 2),
-  u32le: int("u32le", u32, 4),
-  u32be: int("u32be", u32be, 4),
-  i32le: int("i32le", i32, 4),
-  i32be: int("i32be", i32be, 4),
-  u64le: int64("u64le", u64),
-  u64be: int64("u64be", u64be),
-  i64le: int64("i64le", i64),
-  i64be: int64("i64be", i64be),
-  f16le: scalar(f16, 2, number),
-  f16be: scalar(f16be, 2, number),
-  f32le: scalar(f32, 4, number),
-  f32be: scalar(f32be, 4, number),
-  f64le: scalar(f64, 8, number),
-  f64be: scalar(f64be, 8, number),
-}
-
-/** For each scalar type, one of many of its values: `u16be[]` for `u16be` */
-type ValuesOfScalars = {
-  readonly [K in keyof Scalars as `${K}[]`]: Scalars[K] extends Scalar<infer T, number>
-    ? Values<T>
-    : never
-}
-const valuesOfScalars = Object.fromEntries(
-  Object.entries(scalars).map(([name, type]) => [
-    `${name}[]`,
-    valuesOf(type as Scalar<unknown, number>),
-  ]),
-) as ValuesOfScalars
-
-/**
  * The standard basic types, for JavaScript: 64-bit integers read as `bigint`. Writing an integer
  * that its type cannot hold is a `RangeError`; a number is rounded to what its float can hold.
  */
 export const standard: {
-  readonly types: Scalars &
-    ValuesOfScalars & {
-      readonly bytes: Bytes
-      readonly utf8: Text
-      readonly cstring: Text
-    }
+  readonly types: {
+    readonly u8: Scalar<number, 1>
+    readonly i8: Scalar<number, 1>
+    readonly bool: Scalar<boolean, 1>
+    readonly u16le: Scalar<number, 2>
+    readonly u16be: Scalar<number, 2>
+    readonly i16le: Scalar<number, 2>
+    readonly i16be: Scalar<number, 2>
+    readonly u32le: Scalar<number, 4>
+    readonly u32be: Scalar<number, 4>
+    readonly i32le: Scalar<number, 4>
+    readonly i32be: Scalar<number, 4>
+    readonly u64le: Scalar<bigint, 8>
+    readonly u64be: Scalar<bigint, 8>
+    readonly i64le: Scalar<bigint, 8>
+    readonly i64be: Scalar<bigint, 8>
+    readonly f16le: Scalar<number, 2>
+    readonly f16be: Scalar<number, 2>
+    readonly f32le: Scalar<number, 4>
+    readonly f32be: Scalar<number, 4>
+    readonly f64le: Scalar<number, 8>
+    readonly f64be: Scalar<number, 8>
+    readonly bytes: Bytes
+    readonly utf8: Text
+    readonly cstring: Text
+  }
 } = Object.freeze({
   types: Object.freeze({
-    ...scalars,
-    ...valuesOfScalars,
+    u8: int("u8", u8, 1),
+    i8: int("i8", i8, 1),
+    bool: scalar(bool, 1, boolean),
+    u16le: int("u16le", u16, 2),
+    u16be: int("u16be", u16be, 2),
+    i16le: int("i16le", i16, 2),
+    i16be: int("i16be", i16be, 2),
+    u32le: int("u32le", u32, 4),
+    u32be: int("u32be", u32be, 4),
+    i32le: int("i32le", i32, 4),
+    i32be: int("i32be", i32be, 4),
+    u64le: int64("u64le", u64),
+    u64be: int64("u64be", u64be),
+    i64le: int64("i64le", i64),
+    i64be: int64("i64be", i64be),
+    f16le: scalar(f16, 2, number),
+    f16be: scalar(f16be, 2, number),
+    f32le: scalar(f32, 4, number),
+    f32be: scalar(f32be, 4, number),
+    f64le: scalar(f64, 8, number),
+    f64be: scalar(f64be, 8, number),
     bytes: Object.freeze({
       read: (dataView: DataView, byteOffset: number, byteLength: number) =>
         new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength),

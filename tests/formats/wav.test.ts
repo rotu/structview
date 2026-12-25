@@ -1,7 +1,7 @@
 /**
- * @file A canonical 16-bit PCM WAV file, read and written through its schema file. A frame's size
- *   comes from the `fmt ` chunk. The data chunk's size is the frames' size in bytes, and the RIFF
- *   size follows from it: `update` writes it once the rest is filled in.
+ * @file A canonical 16-bit PCM WAV file, read and written through its schema file. A frame's number
+ *   of samples comes from the `fmt ` chunk. The data chunk's size is the frames' size in bytes, and
+ *   the RIFF size follows from it: `update` writes it once the rest is filled in.
  */
 import { structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
@@ -49,38 +49,37 @@ describe("WAV", () => {
     expect(wav.format.channels).toBe(2)
     expect(wav.format.sample_rate).toBe(44100)
     expect(wav.frames.length).toBe(3)
-    expect([...wav.frames].map((frame) => [...frame.samples])).toEqual(stereo)
+    expect([...wav.frames].map((frame) => [...frame])).toEqual(stereo)
     expect(structByteLength(wav)).toBe(44 + 12)
   })
 
   test("reads a mono file with the same type", () => {
     const wav = new Wave(waveBytes([[5], [6], [7], [8]]))
     expect(wav.frames.length).toBe(4)
-    expect(wav.frames.item(3).samples.item(0)).toBe(8)
+    expect(wav.frames.item(3).item(0)).toBe(8)
   })
 
   test("edits samples in place", () => {
     const bytes = waveBytes(stereo)
-    new Wave(bytes).frames.item(2).samples.setItem(1, 1000)
+    new Wave(bytes).frames.item(2).setItem(1, 1000)
     expect(new DataView(bytes.buffer).getInt16(44 + 10, true)).toBe(1000)
   })
 
-  test("alloc makes a file from the bytes per frame and the data's size", () => {
-    const wav = Wave.alloc({ format: { block_align: 4 }, data_size: 12 })
+  test("alloc makes a file from the channels, the bytes per frame, and the data's size", () => {
+    const wav = Wave.alloc({ format: { channels: 2, block_align: 4 }, data_size: 12 })
     expect(structByteLength(wav)).toBe(44 + 12)
-    expect([wav.format.block_align, wav.data_size]).toEqual([4, 12])
+    expect([wav.format.channels, wav.format.block_align, wav.data_size]).toEqual([2, 4, 12])
     expect(wav.frames.length).toBe(3)
-    wav.format.channels = 2
     wav.format.sample_rate = 8000
     wav.format.byte_rate = 32000
     wav.format.bits_per_sample = 16
-    wav.frames.item(2).samples.set([5, 6])
-    expect([...wav.frames.item(2).samples]).toEqual([5, 6])
+    wav.frames.item(2).set([5, 6])
+    expect([...wav.frames.item(2)]).toEqual([5, 6])
     expect(check(wav)).toEqual(["riff_size"]) // the constants are written; riff_size is not yet
     expect(update(wav).riff_size).toBe(48)
     expect(check(wav)).toEqual([])
     const again = new Wave(structBytes(wav))
-    expect([...again.frames.item(2).samples]).toEqual([5, 6])
+    expect([...again.frames.item(2)]).toEqual([5, 6])
   })
 
   test("a RIFF size that does not match is reported, and update writes it", () => {

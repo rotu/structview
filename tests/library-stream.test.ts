@@ -28,8 +28,7 @@ const log = {
       },
     },
     Messages: { type: "sequence", of: "Message" },
-    Byte: { type: "struct", size: 1, fields: { value: { at: 0, type: "u8" } } },
-    Pair: { type: "array", of: "Byte", length: 2 },
+    Pair: { type: "array", of: "u8", length: 2 },
     Rest: { type: "struct", onLayout: "rest", fields: { all: { type: "bytes" } } },
   },
 } as const
@@ -85,7 +84,7 @@ const allocated = (() => {
     ["IPv4", Ipv4, Ipv4.alloc({ version_ihl: 0x46, total_length: 28 })],
     ["TLS", ClientHello, hello],
     ["BMP", Bitmap, Bitmap.alloc({ file: { pixel_offset: 56 }, info: { width: 3, height: 2 } })],
-    ["WAV", Wave, Wave.alloc({ format: { block_align: 4 }, data_size: 8 })],
+    ["WAV", Wave, Wave.alloc({ format: { channels: 2, block_align: 4 }, data_size: 8 })],
     ["GLB", Glb, Glb.alloc({ length: 12 + 12 + 16, json: { length: 4 }, chunks: [{ length: 8 }] })],
   ] as const
 })()
@@ -238,7 +237,7 @@ describe("a StreamReader", () => {
     expect(shout?.loud).toBe("ONE")
     const pair = await new StreamReader([messageBytes]).read(Pair)
     expectTypeOf(pair).toEqualTypeOf<ReturnType<(typeof Pair)["read"]> | undefined>()
-    expect([...pair!].map((byte) => byte.value)).toEqual([0, 3])
+    expect([...pair!]).toEqual([0, 3])
   })
 
   test("a stream that ends early, or says too much, is an error", async () => {

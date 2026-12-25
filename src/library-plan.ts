@@ -79,7 +79,7 @@ export interface ArrayPlan {
   readonly kind: "array"
   /** Its name, or the path to it from that of the type it is written in */
   readonly path: string
-  readonly item: ItemPlan
+  readonly item: Plan
   readonly length: number | undefined
   /** If it says one: see `strideOf` */
   readonly stride: number | undefined
@@ -92,7 +92,7 @@ export interface ArrayPlan {
 export interface SequencePlan {
   readonly kind: "sequence"
   readonly path: string
-  readonly item: ItemPlan
+  readonly item: StructPlan | ListPlan
   readonly length: number | undefined
   readonly fixedSize: undefined
   readonly needsParams: boolean
@@ -100,8 +100,6 @@ export interface SequencePlan {
 }
 
 export type ListPlan = ArrayPlan | SequencePlan
-/** What the items of either are: many values are one value of a basic type, such as `u8[]` */
-export type ItemPlan = StructPlan | ListPlan
 export type Plan = BasicPlan | StructPlan | ListPlan
 
 /** What an `onLayout` hook says of an array or a sequence: what the library does not */
@@ -131,7 +129,7 @@ export function throwVaries({ path }: ArrayPlan): never {
 
 function arrayOf(
   path: string,
-  item: ItemPlan,
+  item: Plan,
   length: number | undefined,
   stride: number | undefined,
 ): ArrayPlan {
@@ -148,12 +146,16 @@ function arrayOf(
     length,
     stride,
     fixedSize: length === undefined || each === undefined ? undefined : length * each,
-    needsParams: item.needsParams,
-    expects: item.expects,
+    needsParams: item.kind !== "basic" && item.needsParams,
+    expects: expectsSomething(item),
   }
 }
 
-function sequenceOf(path: string, item: ItemPlan, length: number | undefined): SequencePlan {
+function sequenceOf(
+  path: string,
+  item: SequencePlan["item"],
+  length: number | undefined,
+): SequencePlan {
   if (length !== undefined) sizeOf(length, `The length of ${path}`)
   const { needsParams, expects } = item
   return { kind: "sequence", path, item, length, fixedSize: undefined, needsParams, expects }
@@ -242,23 +244,26 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     return narrowed(named(type.type), type, what)
   }
 
-  function itemOf({ of }: ArrayExpression | SequenceExpression, path: string): ItemPlan {
+  function itemOf({ of }: ArrayExpression | SequenceExpression, path: string): Plan {
     const item = typeof of === "string" ? named(of) : expression(of, `${path}[]`)
-    if (item.kind === "basic") {
-      throw new TypeError(
-        `The items of ${path} are values: use a basic type that holds many of them, such as "u8[]"`,
-      )
-    }
     if (item.fixedSize === 0) throw new TypeError(`The items of ${path} take no bytes`)
     return item
   }
 
   function array(type: ArrayExpression, path: string): ArrayPlan {
-    return arrayOf(path, itemOf(type, path), type.length, type.stride)
+    const item = itemOf(type, path)
+    if (item.kind === "basic" && item.fixedSize === undefined) {
+      throw new TypeError(`The items of ${path} must have a size`)
+    }
+    return arrayOf(path, item, type.length, type.stride)
   }
 
   function sequence(type: SequenceExpression, path: string): SequencePlan {
-    return sequenceOf(path, itemOf(type, path), type.length)
+    const item = itemOf(type, path)
+    if (item.kind === "basic") {
+      throw new TypeError(`The items of ${path} are values, which only an array can have`)
+    }
+    return sequenceOf(path, item, type.length)
   }
 
   function struct(type: StructExpression, name: string): StructPlan {

@@ -16,11 +16,13 @@ import {
   countOf,
   fieldFrame,
   itemFrame,
+  itemStart,
+  type ArrayFrame,
   type Frame,
   type ListFrame,
   type StructFrame,
 } from "./library-frame.ts"
-import type { Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
+import type { BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -89,6 +91,10 @@ export function frameOfView(view: Struct): Frame {
   return frame
 }
 
+/** Whether a field or an item of a basic type can be written by itself */
+const canWrite = ({ type, fixed }: BasicPlan): boolean =>
+  fixed === undefined && type.write !== undefined
+
 /** A member: a getter, and a setter if it can be set, which read and write the bytes */
 function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
   const { name, plan, isStatic, index } = e
@@ -101,7 +107,7 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
       },
     }
   }
-  const { type, fixed } = plan
+  const { type } = plan
   return {
     get() {
       const { parts, dataView, byteOffset } = this[FRAME]
@@ -112,8 +118,7 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
       return known ?? type.read(dataView, byteOffset + part.at, part.size)
     },
     ...(!isStatic &&
-      fixed === undefined &&
-      type.write !== undefined && {
+      canWrite(plan) && {
         set(value: unknown) {
           const { parts, dataView, byteOffset } = this[FRAME]
           const part = parts[index]
@@ -183,22 +188,48 @@ function structClass({ path, entries }: StructPlan) {
 
 function listClass({ item }: ListPlan): { readonly prototype: object } {
   const frameOfList = (list: object) => (list as Framed<ListFrame>)[FRAME]
-  // Looked up once, and not for each item
-  const { make } = viewsOf(item)
-  return class extends Struct {
+  let get: (list: ListFrame, index: number) => unknown
+  if (item.kind === "basic") {
+    const { type } = item
+    const size = item.fixedSize!
+    get = (list, i) => type.read(list.dataView, itemStart(list as ArrayFrame, i), size)
+  } else {
+    // Looked up once, and not for each item
+    const { make } = viewsOf(item)
+    get = (list, i) => make(itemFrame(list, i))
+  }
+  /** The frame of an array, if it has an item `index` */
+  const frameAt = (list: object, index: number): ListFrame => {
+    const frame = frameOfList(list)
+    if (!(Number.isInteger(index) && 0 <= index && index < countOf(frame))) {
+      throw new RangeError(`Index ${index} is out of range`)
+    }
+    return frame
+  }
+  class ArrayView extends Struct {
     get length(): number {
       return countOf(frameOfList(this))
     }
     item(index: number): unknown {
-      const frame = frameOfList(this)
-      if (!(Number.isInteger(index) && 0 <= index && index < countOf(frame))) {
-        throw new RangeError(`Index ${index} is out of range`)
-      }
-      return make(itemFrame(frame, index))
+      return get(frameAt(this, index), index)
     }
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
       const frame = frameOfList(this)
-      for (let i = 0; i < countOf(frame); i++) yield make(itemFrame(frame, i))
+      for (let i = 0; i < countOf(frame); i++) yield get(frame, i)
+    }
+  }
+  if (item.kind !== "basic" || !canWrite(item)) return ArrayView
+  return class extends ArrayView {
+    setItem(index: number, value: unknown): void {
+      const list = frameAt(this, index) as ArrayFrame
+      item.type.write!(list.dataView, itemStart(list, index), value, item.fixedSize!)
+    }
+    set(values: Iterable<unknown> & { readonly length: number }): void {
+      if (values.length !== this.length) {
+        throw new RangeError(`The array has ${this.length} items, but is given ${values.length}`)
+      }
+      let i = 0
+      for (const value of values) this.setItem(i++, value)
     }
   }
 }
