@@ -12,6 +12,7 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
+  registerArrayView,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -182,19 +183,6 @@ type DeprecatedDefineArrayOptions<
 type Layout = { readonly of: ArrayItemType; readonly byteStride: number }
 /** The layout of each class made by `defineArray`, keyed by its prototype */
 const layouts = new WeakMap<object, Layout>()
-
-/** Prototypes of arrays that are not from `defineArray`: see library-shapes.ts */
-const otherArrays = new WeakSet<object>()
-
-/** Have the instances of a class count as arrays, for `isArrayView` */
-export function registerArrayView(prototype: object): void {
-  otherArrays.add(prototype)
-}
-
-/** Whether a struct is an array: an instance of a class made by `defineArray`, or one registered */
-export function isArrayView(struct: object): boolean {
-  return layoutOf(struct) !== undefined || otherArrays.has(Object.getPrototypeOf(struct) as object)
-}
 
 /** The layout of `array`, if it is an instance of a class made by `defineArray` */
 function layoutOf(array: unknown): Layout | undefined {
@@ -713,6 +701,7 @@ function structArrayClassWith<Item extends object>(
   }
   defineLength(StructArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(StructArray.prototype, { of: struct, byteStride })
+  registerArrayView(StructArray.prototype)
   return StructArray
 }
 
@@ -823,5 +812,6 @@ function scalarArrayClassWith<T>(
   }
   defineLength(ScalarArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(ScalarArray.prototype, { of: type, byteStride })
+  registerArrayView(ScalarArray.prototype)
   return ScalarArray
 }

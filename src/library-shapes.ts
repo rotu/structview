@@ -3,12 +3,12 @@
  *   when asked for
  */
 
-import { registerArrayView } from "./arrays.ts"
 import { Struct } from "./core.ts"
 import {
   DATAVIEW as importedDATAVIEW,
   LENGTH as importedLENGTH,
   OFFSET as importedOFFSET,
+  registerArrayView,
   STATIC_FIELDS,
 } from "./internals.ts"
 import type { StructSource } from "./library.ts"

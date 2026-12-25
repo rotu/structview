@@ -31,6 +31,22 @@ export const COUNT: unique symbol = Symbol("structview.count")
  */
 export const STATIC_FIELDS: unique symbol = Symbol("structview.staticFields")
 
+/** The prototypes of array classes: those `defineArray` makes, and those in library-shapes.ts */
+const arrayPrototypes = new WeakSet<object>()
+
+/** Have the instances of a class count as arrays, for `isArrayView` */
+export function registerArrayView(prototype: object): void {
+  arrayPrototypes.add(prototype)
+}
+
+/** Whether a struct is an array: an instance of a class that is registered, or of one extending it */
+export function isArrayView(struct: object): boolean {
+  for (let p = Object.getPrototypeOf(struct) as object | null; p; p = Object.getPrototypeOf(p)) {
+    if (arrayPrototypes.has(p)) return true
+  }
+  return false
+}
+
 /** A struct, seen from inside the library */
 export interface StructInternals {
   [DATAVIEW]: DataView

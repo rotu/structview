@@ -4,9 +4,8 @@
  *   are laid out or accessed.
  */
 
-import { isArrayView } from "./arrays.ts"
 import { Struct } from "./core.ts"
-import { STATIC_FIELDS } from "./internals.ts"
+import { isArrayView, STATIC_FIELDS } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 

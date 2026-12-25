@@ -391,6 +391,13 @@ test("a property's type follows its descriptor", () => {
   }).toThrow(TypeError)
 })
 
+test("the package does not export what is internal", async () => {
+  const names = Object.keys(await import("#src/mod.ts"))
+  const internals = Object.keys(await import("#src/internals.ts"))
+  expect(names.filter((name) => internals.includes(name))).toEqual([])
+  expect(names).not.toContain("isArrayView")
+})
+
 test("alloc", () => {
   class Unsized extends defineStruct({}) {}
   class Sized extends defineStruct({ x: u8(0) }) {
