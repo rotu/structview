@@ -6,23 +6,25 @@
 import { Struct } from "./core.ts"
 import {
   DATAVIEW as importedDATAVIEW,
+  IS_SEQUENCE,
   LENGTH as importedLENGTH,
   OFFSET as importedOFFSET,
   registerArrayView,
   STATIC_FIELDS,
 } from "./internals.ts"
-import type { StructSource } from "./library.ts"
+import type { SequenceView, StructSource } from "./library.ts"
 import {
-  countOf,
   fieldFrame,
+  isSequence,
   itemFrame,
   itemStart,
   type ArrayFrame,
   type Frame,
-  type ListFrame,
+  type SequenceFrame,
   type StructFrame,
 } from "./library-frame.ts"
-import type { BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
+import type { ArrayPlan, BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
+import { endOf, framesOf } from "./library-step.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -186,42 +188,71 @@ function structClass({ path, entries }: StructPlan) {
   return View
 }
 
-function listClass({ item }: ListPlan): { readonly prototype: object } {
-  const frameOfList = (list: object) => (list as Framed<ListFrame>)[FRAME]
-  let get: (list: ListFrame, index: number) => unknown
+function listClass(plan: ListPlan): { readonly prototype: object } {
+  if (plan.kind === "array") return arrayClass(plan)
+  const { make } = viewsOf(plan.item)
+  class SequenceView extends Struct {
+    *[Symbol.iterator](): Generator<unknown, void, undefined> {
+      for (const frame of framesOf((this as unknown as Framed<SequenceFrame>)[FRAME])) {
+        yield make(frame)
+      }
+    }
+  }
+  Object.defineProperty(SequenceView.prototype, IS_SEQUENCE, { value: true })
+  return SequenceView
+}
+
+/**
+ * The bytes that a sequence was given and that are not part of it: those after its last item, if
+ * its length or its hook ends it before its place does. It goes through the items to find out.
+ *
+ * @throws {RangeError} If the items are not what they should be
+ */
+export function remainder(sequence: SequenceView<unknown>): Uint8Array {
+  const frame = frameOfView(sequence)
+  if (!isSequence(frame)) throw new TypeError("Expected a sequence")
+  const { dataView, byteOffset, byteLength } = frame
+  const end = endOf(frame)
+  const { buffer, byteOffset: origin } = dataView
+  return new Uint8Array(buffer, origin + byteOffset + end, byteLength - end)
+}
+
+function arrayClass({ item }: ArrayPlan): { readonly prototype: object } {
+  const frameOfList = (list: object) => (list as Framed<ArrayFrame>)[FRAME]
+  let get: (list: ArrayFrame, index: number) => unknown
   if (item.kind === "basic") {
     const { type } = item
     const size = item.fixedSize!
-    get = (list, i) => type.read(list.dataView, itemStart(list as ArrayFrame, i), size)
+    get = (list, i) => type.read(list.dataView, itemStart(list, i), size)
   } else {
     // Looked up once, and not for each item
     const { make } = viewsOf(item)
     get = (list, i) => make(itemFrame(list, i))
   }
   /** The frame of an array, if it has an item `index` */
-  const frameAt = (list: object, index: number): ListFrame => {
+  const frameAt = (list: object, index: number): ArrayFrame => {
     const frame = frameOfList(list)
-    if (!(Number.isInteger(index) && 0 <= index && index < countOf(frame))) {
+    if (!(Number.isInteger(index) && 0 <= index && index < frame.count)) {
       throw new RangeError(`Index ${index} is out of range`)
     }
     return frame
   }
   class ArrayView extends Struct {
     get length(): number {
-      return countOf(frameOfList(this))
+      return frameOfList(this).count
     }
     item(index: number): unknown {
       return get(frameAt(this, index), index)
     }
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
       const frame = frameOfList(this)
-      for (let i = 0; i < countOf(frame); i++) yield get(frame, i)
+      for (let i = 0; i < frame.count; i++) yield get(frame, i)
     }
   }
   if (item.kind !== "basic" || !canWrite(item)) return ArrayView
   return class extends ArrayView {
     setItem(index: number, value: unknown): void {
-      const list = frameAt(this, index) as ArrayFrame
+      const list = frameAt(this, index)
       item.type.write!(list.dataView, itemStart(list, index), value, item.fixedSize!)
     }
     set(values: Iterable<unknown> & { readonly length: number }): void {

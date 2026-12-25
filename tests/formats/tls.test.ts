@@ -5,8 +5,10 @@
 import { decode, encode, structBytes, structByteLength } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
+import { StreamReader } from "#src/library-stream.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
+import { all } from "./all.ts"
 import { tls, tlsEnvironment } from "./tls.schema.ts"
 
 const { ClientHello } = bind(tls, extend(standard, tlsEnvironment))
@@ -55,7 +57,7 @@ describe("TLS ClientHello", () => {
     const hello = new ClientHello(withSessionId())
     expect(hello.legacy_session_id.data.length).toBe(32)
     expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])
-    expect(hello.extensions.data.length).toBe(9)
+    expect([...hello.extensions.data].length).toBe(9)
   })
 
   test("alloc takes the length of each part, and puts each after the one before", () => {
@@ -76,6 +78,29 @@ describe("TLS ClientHello", () => {
       )
       encode(copy, decode(hello))
       expect(structBytes(copy)).toEqual(bytes)
+    }
+  })
+
+  test("the extensions can be read as they arrive", async () => {
+    const { Extension } = tls.types
+    const { Extensions } = bind(
+      { types: { Extension, Extensions: { type: "sequence", of: "Extension" } } } as const,
+      extend(standard, tlsEnvironment),
+    )
+    const whole = [...new ClientHello(example).extensions.data]
+    const bytes = example.subarray(-145)
+    for (const size of [1, 7, 145]) {
+      const chunks = Array.from({ length: Math.ceil(145 / size) }, (_, i) =>
+        bytes.subarray(i * size, (i + 1) * size),
+      )
+      // What is around them says how many bytes they are. Or nothing does, if the stream ends there.
+      for (const options of [{ size: 145 }, {}]) {
+        const read = await all(new StreamReader(chunks).readItems(Extensions, options))
+        expectTypeOf(read[0]!.type).toBeNumber()
+        expect(read.map((e) => decode(e))).toEqual(whole.map((e) => decode(e)))
+      }
+      const short = new StreamReader(chunks).readItems(Extensions, { size: 160 })
+      await expect(all(short)).rejects.toThrow(/The stream ends/)
     }
   })
 

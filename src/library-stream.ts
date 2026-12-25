@@ -1,11 +1,12 @@
 /**
  * @file Structs that arrive one after another in a stream of bytes, and back: a layer on top of
- *   what `bind` gives, which uses only the `measure` and `read` of a type. Every item is copied,
- *   and every read is asynchronous.
+ *   what `bind` gives. `read` uses only the `measure` and `read` of a type, and `readItems` takes
+ *   the steps of a sequence. Every item is copied, and every read is asynchronous.
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import type { Reader } from "./library-bind.ts"
+import { ITEMS, type Reader, type SequenceReader } from "./library-bind.ts"
+import { START, step } from "./library-step.ts"
 import type { StructSource } from "./library.ts"
 
 /** The part of a web stream's reader that is used here: this project's `lib` has no streams */
@@ -72,11 +73,7 @@ export class StreamReader {
         )
       }
       size = type.measure(this.#bytes)
-      if (this.#maxSize < size) {
-        throw new RangeError(
-          `It takes ${size} bytes or more, but at most ${this.#maxSize} are read`,
-        )
-      }
+      this.#checkSize(size)
       if (size === 0) throw new RangeError("It takes no bytes, so a stream cannot hold it")
       if (size <= available) {
         const bytes = this.#bytes.slice(0, size)
@@ -105,6 +102,48 @@ export class StreamReader {
   }
 
   /**
+   * The items of the sequence that starts here, each as soon as it is there: the sequence is never
+   * in memory as a whole. What follows it stays, to be read next. If nothing in the library says
+   * where the sequence ends, it does where the stream does.
+   *
+   * @param options.size Its size, if something outside it says that. If it ends before that, the
+   *   rest of those bytes stays too.
+   * @throws {RangeError} If the stream ends before the sequence does, an item is larger than
+   *   `maxSize`, or the items are not what they should be
+   */
+  async *readItems<Item>(
+    type: SequenceReader<Item>,
+    { size }: { readonly size?: number } = {},
+  ): AsyncGenerator<Item, void, undefined> {
+    const { plan, read } = type[ITEMS]
+    let cursor = START
+    for (;;) {
+      const { buffer, byteOffset, byteLength } = this.#bytes
+      const dataView = new DataView(buffer, byteOffset, byteLength)
+      const taken = step(plan, { dataView, origin: -cursor.at, size }, cursor)
+      if (taken.kind === "done") {
+        // Its hook can end it after some padding
+        this.#bytes = this.#bytes.subarray(taken.end - cursor.at)
+        return
+      }
+      if (taken.kind === "item") {
+        const { next, at } = taken
+        this.#checkSize(next.at - at)
+        const bytes = this.#bytes.slice(at - cursor.at, next.at - cursor.at)
+        this.#bytes = this.#bytes.subarray(next.at - cursor.at)
+        cursor = next
+        yield read(bytes)
+        continue
+      }
+      this.#checkSize(taken.end - cursor.at)
+      await this.#fill(taken.end - cursor.at)
+      if (byteLength < this.#bytes.length) continue
+      if (taken.canEnd) return
+      throw new RangeError(`The stream ends ${byteLength} bytes into an item of ${plan.path}`)
+    }
+  }
+
+  /**
    * The struct that the rest of the stream is, once that has ended: for one that takes all the
    * space it is given, which `read` cannot find the end of
    *
@@ -125,6 +164,11 @@ export class StreamReader {
   /** Tell the source that no more is wanted */
   async cancel(): Promise<void> {
     await this.#chunks.return?.()
+  }
+
+  #checkSize(size: number): void {
+    if (size <= this.#maxSize) return
+    throw new RangeError(`It takes ${size} bytes or more, but at most ${this.#maxSize} are read`)
   }
 
   /** Wait until there are `size` bytes, or the stream ends */

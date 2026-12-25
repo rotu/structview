@@ -31,6 +31,9 @@ export const COUNT: unique symbol = Symbol("structview.count")
  */
 export const STATIC_FIELDS: unique symbol = Symbol("structview.staticFields")
 
+/** On the prototype of a view of a library's sequence, whose items are found by going through them */
+export const IS_SEQUENCE: unique symbol = Symbol("structview.isSequence")
+
 /** The prototypes of array classes: those `defineArray` makes, and those in library-shapes.ts */
 const arrayPrototypes = new WeakSet<object>()
 

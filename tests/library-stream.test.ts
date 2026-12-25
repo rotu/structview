@@ -4,6 +4,7 @@ import { bind, extend } from "#src/library-bind.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
+import { all } from "./formats/all.ts"
 import { bmp, bmpEnvironment } from "./formats/bmp.schema.ts"
 import { glb, glbEnvironment } from "./formats/glb.schema.ts"
 import { ipv4, ipv4Environment } from "./formats/ipv4.schema.ts"
@@ -58,11 +59,6 @@ function join(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 function split(bytes: Uint8Array, size: number): Uint8Array[] {
   const count = Math.ceil(bytes.length / size)
   return Array.from({ length: count }, (_, i) => bytes.subarray(i * size, (i + 1) * size))
-}
-async function all<T>(items: AsyncIterable<T>): Promise<T[]> {
-  const result: T[] = []
-  for await (const item of items) result.push(item)
-  return result
 }
 
 // ---- one struct of each format ----

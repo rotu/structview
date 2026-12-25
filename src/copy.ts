@@ -5,7 +5,7 @@
  */
 
 import { Struct } from "./core.ts"
-import { isArrayView, STATIC_FIELDS } from "./internals.ts"
+import { IS_SEQUENCE, isArrayView, STATIC_FIELDS } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
@@ -14,6 +14,9 @@ type NotBytes<V> = V extends ArrayBufferView ? never : unknown
 
 /** An array of any kind: its items are values, or structs */
 type ArrayOfItems<Item> = Struct & { readonly length: number; item(index: number): Item }
+
+/** A sequence of a library's: its items are found by going through them */
+type Sequence<Item> = Struct & { readonly [IS_SEQUENCE]: true } & Iterable<Item>
 
 /** The names of a struct's properties, without its methods */
 type FieldName<V, K extends keyof V> = K extends keyof Struct
@@ -30,9 +33,11 @@ export type Plain<V> = V extends Primitive | ArrayBufferView
   ? V
   : V extends ArrayOfItems<infer Item>
     ? Plain<Item>[]
-    : V extends Struct
-      ? { -readonly [K in keyof V as FieldName<V, K>]: Plain<V[K]> }
-      : V
+    : V extends Sequence<infer Item>
+      ? Plain<Item>[]
+      : V extends Struct
+        ? { -readonly [K in keyof V as FieldName<V, K>]: Plain<V[K]> }
+        : V
 
 /**
  * What `encode` takes for a struct `V`: an object of any of its members. What `decode` gives for it
@@ -42,9 +47,11 @@ export type Encodable<V> = V extends Primitive | ArrayBufferView
   ? V
   : V extends ArrayOfItems<infer Item>
     ? Iterable<Encodable<Item>> & { readonly length: number }
-    : V extends Struct
-      ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
-      : V
+    : V extends Sequence<infer Item>
+      ? Iterable<Encodable<Item>> & { readonly length: number }
+      : V extends Struct
+        ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
+        : V
 
 /**
  * Copy a struct's values out into a plain object: the structs in it to plain objects, its arrays to
@@ -192,7 +199,9 @@ function copyItems(items: Items, values: object, path: string): void {
   if (typeof source.length !== "number" || typeof source[Symbol.iterator] !== "function") {
     throw new TypeError(`${where} must be an array`)
   }
-  checkLength(items.length, source.length, "items", where)
+  // The items of a sequence are found once, before any is written
+  const views = IS_SEQUENCE in items ? [...(items as unknown as Iterable<Struct>)] : undefined
+  checkLength((views ?? items).length, source.length, "items", where)
   // Only an array of scalars has setItem
   if ("setItem" in items) {
     items.set(source)
@@ -200,7 +209,7 @@ function copyItems(items: Items, values: object, path: string): void {
   }
   let i = 0
   for (const value of source) {
-    copyInto(items.item(i) as Struct, value, `${path}${i}.`)
+    copyInto(views === undefined ? (items.item(i) as Struct) : views[i]!, value, `${path}${i}.`)
     i += 1
   }
 }

@@ -5,6 +5,7 @@
  */
 
 import type { Struct } from "./core.ts"
+import type { IS_SEQUENCE } from "./internals.ts"
 import type { MixinFromProps } from "./types.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -66,8 +67,13 @@ export interface SequenceExpression {
   readonly type: "sequence"
   /** The items' type: a struct, an array, or another sequence */
   readonly of: string | TypeExpression
-  /** Number of items. Without one, an `onLayout` hook says, or it is as many as fill the space. */
+  /** Number of items. Without one, a hook says, or it is as many as fill its place. */
   readonly length?: number
+  /**
+   * The environment's hook that says where the item after another starts, or that there is none.
+   * Without one, an item starts where the one before it ends.
+   */
+  readonly onNext?: string
   readonly stride?: never
 }
 /** A type with a name, and what is particular to this use of it */
@@ -163,6 +169,17 @@ type WithPlaceHook<T, Name> = {
   [K in keyof T]: Name extends PlaceHookName<T[K]> ? T[K] : never
 }[keyof T]
 
+/** The sequences in the types `T`, wherever they are written */
+type SequencesIn<T> = T extends { readonly fields: infer F }
+  ? SequencesIn<F[keyof F]>
+  : T extends { readonly of: infer Item }
+    ? (T extends { readonly type: "sequence" } ? T : never) | SequencesIn<Item>
+    : never
+/** What the sequences with the `onNext` hook `Name` are of */
+type ItemsBefore<S, Name> = S extends { readonly onNext: Name; readonly of: infer Item }
+  ? Item
+  : never
+
 /** The hooks that the structs of the library `L` name, with types that read as those of `E` do */
 type HooksFor<L, E> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
@@ -183,6 +200,15 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
         readonly [Name in PlaceHookName<T[keyof T]>]: (
           fields: PlacedFields<L, E, WithPlaceHook<T, Name>>,
         ) => PlaceOf<L, E, PlacedBy<WithPlaceHook<T, Name>, Name>>
+      } & {
+        /**
+         * Says where the item of a sequence after another starts, from the start of the sequence:
+         * not before that one ends. `undefined`, if that was the last. It is the same for reading a
+         * sequence and for making one.
+         */
+        readonly [Name in HookName<SequencesIn<T[keyof T]>, "onNext">]: (
+          previous: Placed<L, E, ItemsBefore<SequencesIn<T[keyof T]>, Name>>,
+        ) => { readonly at: number } | undefined
       } & {
         /** Gives the size of a struct */
         readonly [Name in HookName<T[keyof T], "onSize">]: (
@@ -273,7 +299,9 @@ export type Reads<L, E, T> =
     ? R extends { readonly fields: infer Fields }
       ? StructOf<L, E, Fields>
       : R extends { readonly of: infer Item }
-        ? ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
+        ? R extends { readonly type: "sequence" }
+          ? SequenceView<Reads<L, E, Item>>
+          : ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
         : R extends { readonly basic: { read(...args: any[]): infer V } }
           ? V
           : unknown
@@ -321,8 +349,17 @@ type StructOf<L, E, Fields> = Flat<
   Struct
 
 /**
- * An array or a sequence in a struct view: its items are read when asked for. Those of a sequence
- * were found when the view was made, so it has an `item(i)` too.
+ * A sequence in a struct view. Its items are found by going through it, each time that is done: so
+ * one that is not as it should be is a `RangeError` then, and not when the view is made. For an
+ * array of the items, spread it: `[...view.items]`.
+ */
+export type SequenceView<Item> = Struct & {
+  readonly [IS_SEQUENCE]: true
+  [Symbol.iterator](): IterableIterator<Item>
+}
+
+/**
+ * An array in a struct view: its items are read when asked for
  *
  * @template Item What an item reads as
  * @template Written What an item can be set to: `never`, if it cannot be set
@@ -500,7 +537,9 @@ type PlaceOptions<R, L, E> = {
   ? ItemOptions<R, L, E> &
       (R extends { readonly type: "array" } | { readonly length: unknown }
         ? NoSize
-        : SomeSize | (NoSize & { readonly length: number }))
+        : R extends { readonly onNext: unknown }
+          ? SomeSize | NoSize
+          : SomeSize | (NoSize & { readonly length: number }))
   : R extends { readonly fields: unknown }
     ? SomeSize | NoSize
     : R extends { readonly size: unknown } | { readonly basic: { readonly size: number } }

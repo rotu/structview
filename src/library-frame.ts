@@ -23,6 +23,7 @@ import {
   type SequencePlan,
   type StructPlan,
 } from "./library-plan.ts"
+import { START, step } from "./library-step.ts"
 import { encodeValue } from "./library-values.ts"
 
 /** A struct, an array or a sequence in some bytes */
@@ -66,9 +67,8 @@ export interface SequenceFrame {
   readonly dataView: DataView
   /** Where it starts in the DataView */
   readonly byteOffset: number
+  /** That of its place, if it has a size: its items may end before that. Else, where they end. */
   readonly byteLength: number
-  /** @internal Its items: each starts where the one before it ends */
-  readonly items: readonly Frame[]
 }
 
 /** What a struct is being made from, in place of the bytes that are not there yet */
@@ -91,7 +91,7 @@ export interface Space {
   readonly exact: boolean
 }
 export const exactly = (size: number): Space => ({ size, exact: true })
-const atMost = (size: number): Space => ({ size, exact: false })
+export const atMost = (size: number): Space => ({ size, exact: false })
 
 /**
  * Where everything in a struct, an array or a sequence is, which starts at `start` in the DataView
@@ -216,30 +216,32 @@ function sequenceFrame(
   { size: space, exact }: Space,
   filling: Filling | undefined,
 ): SequenceFrame {
-  const { item, path, length } = plan
-  if (length === undefined && !exact) throwNoSpace(path)
-  const items: Frame[] = []
-  let at = 0
-  while (length === undefined ? at < space : items.length < length) {
-    const params = filling && fillingFor(filling, items.length)
-    const frame = frameOf(item, dataView, start + at, atMost(space - at), params)
-    if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
-    items.push(frame)
-    at += frame.byteLength
-    // Only `measure` gets past the end of the bytes. The length or the size there can be anything, so
-    // it must not go through all of the items: each that is left takes at least a byte.
-    if (filling === undefined && dataView.byteLength < start + at) {
-      const left =
-        length === undefined ? space - at : (length - items.length) * (item.fixedSize ?? 1)
-      if (0 < left) throw new NeedsBytes(start + at + left)
+  const { item, path, length, onNext, needsParams } = plan
+  const frame = { plan, dataView, byteOffset: start, byteLength: space }
+  // Its items are found when they are asked for
+  if (exact && filling === undefined) return frame
+  if (!exact && takesRest(plan)) throwNoSpace(path)
+  const region = { dataView, origin: start, size: exact ? space : undefined, most: space }
+  let cursor = START
+  for (;;) {
+    const own = filling && fillingFor(filling, cursor.index)
+    const taken = step(plan, region, cursor, own)
+    if (taken.kind === "done") {
+      if (filling !== undefined && needsParams) checkCount(plan, filling, cursor.index)
+      // One that its hook ends can be made with bytes to spare
+      return exact && onNext !== undefined ? frame : { ...frame, byteLength: taken.end }
     }
+    if (taken.kind === "more") {
+      // Each item that is left takes at least a byte
+      const left = length === undefined ? 0 : length - cursor.index - 1
+      throw new NeedsBytes(start + taken.end + left * (item.fixedSize ?? 1))
+    }
+    cursor = taken.next
   }
-  if (filling !== undefined && plan.needsParams) checkCount(plan, filling, items.length)
-  return { plan, dataView, byteOffset: start, byteLength: at, items }
 }
 
 /** For a layout that depends on bytes past the end of those there are, which only `measure` allows */
-class NeedsBytes extends Error {
+export class NeedsBytes extends Error {
   readonly count: number
 
   constructor(count: number) {
@@ -276,17 +278,12 @@ export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): numb
 }
 
 /** The frame of an item that is not of a basic type */
-export function itemFrame(list: ListFrame, index: number): Frame {
-  if (isSequence(list)) return list.items[index]!
-  const { plan, dataView } = list
-  return frameOf(plan.item, dataView, itemStart(list, index), exactly(plan.stride!))
+export function itemFrame(array: ArrayFrame, index: number): Frame {
+  const { plan, dataView } = array
+  return frameOf(plan.item, dataView, itemStart(array, index), exactly(plan.stride!))
 }
 
-/** Number of items */
-export const countOf = (list: ListFrame): number =>
-  isSequence(list) ? list.items.length : list.count
-
-const isSequence = (list: ListFrame): list is SequenceFrame => list.plan.kind === "sequence"
+export const isSequence = (frame: Frame): frame is SequenceFrame => frame.plan.kind === "sequence"
 
 // ---------------------------------------------------------------------------------------------
 // Fields with hooks of their own
@@ -366,6 +363,12 @@ function settlingFields(plan: StructPlan): new (settling: Settling) => SettlingF
     settlingClasses.set(plan, Fields)
   }
   return Fields
+}
+
+/** What an `onNext` hook is given: where the item before is in the sequence, and its fields */
+export function previousPlace(at: number, frame: Frame): object {
+  const fields = frame.plan.kind === "struct" ? fieldsOf(frame as StructFrame) : undefined
+  return { at, end: at + frame.byteLength, fields }
 }
 
 /** What a hook says of the place of a field */

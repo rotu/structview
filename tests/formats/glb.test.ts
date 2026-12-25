@@ -7,8 +7,10 @@
 import { decode, structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
+import { StreamReader } from "#src/library-stream.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
+import { all } from "./all.ts"
 import { glb as library, glbEnvironment } from "./glb.schema.ts"
 
 const { Glb } = bind(library, extend(standard, glbEnvironment))
@@ -71,15 +73,15 @@ describe("GLB", () => {
     expect([glb.magic, glb.version, glb.length]).toEqual(["glTF", 2, triangle.length])
     expectTypeOf(glb.json.data).toBeString()
     expect(JSON.parse(glb.json.data)).toEqual(asset)
-    expect(glb.chunks.length).toBe(1)
-    const buffer = glb.chunks.item(0)
-    expect(buffer.type).toBe("BIN")
-    expect(buffer.data).toEqual(vertexBytes())
+    const [buffer, ...others] = glb.chunks
+    expect(others).toEqual([])
+    expect(buffer!.type).toBe("BIN")
+    expect(buffer!.data).toEqual(vertexBytes())
     expect(structByteLength(glb)).toBe(triangle.length)
   })
 
   test("the chunks after the JSON are as many as fill the file, of any size", () => {
-    expect(new Glb(glbBytes("{}", [])).chunks.length).toBe(0)
+    expect([...new Glb(glbBytes("{}", [])).chunks]).toEqual([])
     const bytes = glbBytes("{}", [
       ["BIN", new Uint8Array(5).fill(1)],
       ["", new Uint8Array(0)],
@@ -91,7 +93,7 @@ describe("GLB", () => {
       ["", 0],
       ["MINE", 4],
     ])
-    expect([...chunks.item(2).data]).toEqual([7, 8, 9, 10])
+    expect([...[...chunks][2]!.data]).toEqual([7, 8, 9, 10])
   })
 
   test("a library made from the JSON reads the vertices, over the same bytes", () => {
@@ -122,7 +124,7 @@ describe("GLB", () => {
         Vertices: { type: "array", of: "Vertex", length: position!.count, stride: byteStride },
       },
     } as const
-    const read = bind(mesh, standard).Vertices.read(glb.chunks.item(0).data)
+    const read = bind(mesh, standard).Vertices.read([...glb.chunks][0]!.data)
     expect(decode(read)).toEqual(vertices)
     read.item(2).position.z = 2
     expect(new DataView(bytes.buffer).getFloat32(bytes.length - 8, true)).toBe(2)
@@ -137,12 +139,12 @@ describe("GLB", () => {
       chunks: [{ length: 48 }],
     })
     glb.json.data = text // padded with spaces
-    const buffer = glb.chunks.item(0)
+    const buffer = [...glb.chunks][0]!
     buffer.type = "BIN"
     buffer.data.set(vertexBytes())
     expect(structBytes(glb)).toEqual(triangle)
     // with no buffer, it says so
-    expect(Glb.alloc({ length: 20, json: { length: 0 }, chunks: [] }).chunks.length).toBe(0)
+    expect([...Glb.alloc({ length: 20, json: { length: 0 }, chunks: [] }).chunks]).toEqual([])
     // @ts-expect-error the chunks need their sizes
     expect(() => Glb.alloc({ length: 20, json: { length: 0 } })).toThrow(/chunks has 0 items/)
     // @ts-expect-error a type error too
@@ -168,12 +170,34 @@ describe("GLB", () => {
     expect(check(Glb.readPrefix(oddJson))).toEqual(["json.length"])
   })
 
+  test("its chunks can be read as they arrive", async () => {
+    const { JsonChunk, Chunk } = library.types
+    const { JsonChunk: Json, Chunks } = bind(
+      { types: { JsonChunk, Chunk, Chunks: { type: "sequence", of: "Chunk" } } } as const,
+      extend(standard, glbEnvironment),
+    )
+    const bytes = glbBytes("{}", [
+      ["BIN", new Uint8Array(5).fill(1)],
+      ["MINE", new Uint8Array([7, 8, 9, 10])],
+    ])
+    const input = new StreamReader(Array.from(bytes.subarray(12), (byte) => new Uint8Array([byte])))
+    expect((await input.read(Json))?.data).toBe("{}")
+    const chunks = await all(input.readItems(Chunks))
+    expect(chunks.map((c) => decode(c))).toEqual(decode(new Glb(bytes)).chunks)
+    // One that is too large is not waited for
+    const large = new StreamReader([new Uint8Array([255, 255, 255, 255, 0, 0, 0, 0])], {
+      maxSize: 99,
+    })
+    await expect(all(large.readItems(Chunks))).rejects.toThrow(/at most 99 are read/)
+  })
+
   test("a file that is cut off, or whose chunks do not fill it, is an error", () => {
     for (let n = 0; n < triangle.length; n++) {
       expect(() => new Glb(triangle.subarray(0, n))).toThrow(RangeError)
     }
     const bytes = triangle.slice()
     bytes[12]! += 4 // the JSON chunk's length
-    expect(() => new Glb(bytes)).toThrow(RangeError)
+    const { chunks } = new Glb(bytes)
+    expect(() => [...chunks]).toThrow(RangeError)
   })
 })

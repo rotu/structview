@@ -93,12 +93,17 @@ export interface ArrayPlan {
   readonly expects: boolean
 }
 
-/** Items one after another, each of its own size, so that finding one is going through those before */
+/**
+ * Items one after another, each of its own size, so that finding one is going through those before:
+ * see library-step.ts
+ */
 export interface SequencePlan {
   readonly kind: "sequence"
   readonly path: string
   readonly item: StructPlan | ListPlan
   readonly length: number | undefined
+  /** Says where the item after another starts, or that there is none */
+  readonly onNext: Hook | undefined
   readonly fixedSize: undefined
   readonly needsParams: boolean
   readonly expects: boolean
@@ -119,7 +124,8 @@ export interface ListOptions {
 /** Whether a type takes all the space it is given, so that something must say how much that is */
 export function takesRest(plan: Plan): boolean {
   if (plan.kind === "basic") return plan.fixedSize === undefined
-  return plan.kind === "sequence" && (plan.length === undefined || takesRest(plan.item))
+  if (plan.kind !== "sequence") return false
+  return (plan.length ?? plan.onNext) === undefined || takesRest(plan.item)
 }
 
 /** @throws {TypeError} If nothing gives an array its length or its stride: it, or one in it */
@@ -159,10 +165,22 @@ function sequenceOf(
   path: string,
   item: SequencePlan["item"],
   length: number | undefined,
+  onNext: Hook | undefined,
 ): SequencePlan {
   if (length !== undefined) sizeOf(length, `The length of ${path}`)
-  const { needsParams, expects } = item
-  return { kind: "sequence", path, item, length, fixedSize: undefined, needsParams, expects }
+  const { needsParams } = item
+  // That its items fill its place is something to expect too, if both say how long it is
+  const expects = true
+  return {
+    kind: "sequence",
+    path,
+    item,
+    length,
+    onNext,
+    fixedSize: undefined,
+    needsParams,
+    expects,
+  }
 }
 
 /** The plan of an array or a sequence with what a hook says of it; of any other type, as it is */
@@ -173,7 +191,12 @@ export function arranged(plan: Plan, { length, stride, of }: ListOptions): Plan 
   const { path } = plan
   const count = length ?? plan.length
   if (plan.kind === "sequence") {
-    return sequenceOf(path, of === undefined ? plan.item : arranged(plan.item, of), count)
+    return sequenceOf(
+      path,
+      of === undefined ? plan.item : arranged(plan.item, of),
+      count,
+      plan.onNext,
+    )
   }
   const item = of === undefined ? plan.item : arranged(plan.item, of)
   return arrayOf(path, item, count, stride ?? plan.stride)
@@ -241,7 +264,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       return array(type, what)
     }
     if (isSequence(type)) {
-      checkOptions(what, type, ["type", "of", "length", ...more])
+      checkOptions(what, type, ["type", "of", "length", "onNext", ...more])
       return sequence(type, what)
     }
     checkOptions(what, type, ["type", "size", "value", ...more])
@@ -267,7 +290,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (item.kind === "basic") {
       throw new TypeError(`The items of ${path} are values, which only an array can have`)
     }
-    return sequenceOf(path, item, type.length)
+    return sequenceOf(path, item, type.length, hook(type.onNext, path))
   }
 
   function struct(type: StructExpression, name: string): StructPlan {

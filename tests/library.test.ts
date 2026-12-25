@@ -5,6 +5,7 @@
 import { decode, encode, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard, type FieldsOf, type LayoutContext } from "#src/library-standard.ts"
+import { remainder } from "#src/library-shapes.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
@@ -562,7 +563,7 @@ describe("an onLayout hook", () => {
     expect(structBytes(person)).toEqual(bytes)
     const made = Two.alloc({ people: [lengths(200, 0, 255), lengths(0, 7, 1)] })
     expect(structByteLength(made)).toBe(3 + 455 + 3 + 8)
-    expect(made.people.item(1).city.length).toBe(7)
+    expect([...made.people][1]!.city.length).toBe(7)
     expect(() => Person.alloc(lengths(2, 300, 1))).toThrow(/cannot hold 300/)
     // @ts-expect-error each needs its length
     expect(() => Person.alloc({ name: { length: 1 }, city: { length: 1 } })).toThrow(
@@ -821,7 +822,7 @@ describe("an onLayout hook", () => {
     // What follows it there is not its own, and it cannot tell
     const error = /Report takes all the space it is given, so something must say how much that is/
     expect(() => Report.readPrefix(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
-    expect(() => Sequence.read(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
+    expect(() => [...Sequence.read(new Uint8Array([1, 2, 1, 2]))]).toThrow(error)
     expect(() => bound(false).Before.read(new Uint8Array([2, 1, 2, 9]))).toThrow(error)
   })
 
@@ -846,7 +847,7 @@ describe("an onLayout hook", () => {
     )
   })
 
-  test("runs once for each item of a sequence, when that is found", () => {
+  test("runs for each item of a sequence, each time that is found", () => {
     let runs = 0
     const counted = {
       ...hooks,
@@ -856,12 +857,13 @@ describe("an onLayout hook", () => {
       },
     }
     const all = new (bind(people, { types, hooks: counted }).Two)(new Uint8Array(6))
+    // Only the number of people is said, so where they end is found by going through them
     expect(runs).toBe(6)
     expect([...all.people].map(texts)).toEqual([
       ["", "", ""],
       ["", "", ""],
     ])
-    expect(runs).toBe(6)
+    expect(runs).toBe(12)
   })
 
   test("reads the space it is given: its caller's, its place's, or its item's", () => {
@@ -1145,13 +1147,80 @@ describe("an array has a stride, and a sequence has none", () => {
     const { Names } = bind(library, { types, hooks: { name_text } })
     const view = Names.read(bytes)
     expect(decode(view)).toEqual(names)
-    expect([view.length, view.item(1).text, structByteLength(view.item(1))]).toEqual([3, "BC", 3])
-    expect(() => view.item(3)).toThrow(RangeError)
+    expect([...view].map((name) => structByteLength(name))).toEqual([2, 3, 1])
+    // They are found by going through them: there is no telling how many there are, or where one is
+    expect(["length" in view, "item" in view]).toEqual([false, false])
     // Its items are structs, which are changed through themselves
     expect("setItem" in view).toBe(false)
-    expect(() => Names.read(bytes.subarray(0, 4))).toThrow(RangeError)
+    // and so is what is wrong with them
+    const cut = Names.read(bytes.subarray(0, 4))
+    const read: string[] = []
+    expect(() => {
+      for (const { text } of cut) read.push(text)
+    }).toThrow(RangeError)
+    expect(read).toEqual(["A"])
     // It would take whatever follows it for its own
     expect(() => Names.readPrefix(bytes)).toThrow(/Names takes all the space it is given, so/)
+  })
+
+  test("a hook can say where the next item starts, or that there is none", () => {
+    // Each item starts at an even offset, and one without text is the last
+    const library = {
+      types: { Name, Names: { type: "sequence", of: "Name", onNext: "next_name" } },
+    } as const
+    const { Names } = bind(library, {
+      types,
+      hooks: {
+        name_text,
+        next_name: ({ end, fields: { n } }) =>
+          n.value === 0 ? undefined : { at: end + (end % 2) },
+      },
+    })
+    const padded = new Uint8Array([1, 65, 2, 66, 67, 9, 0, 9, 9])
+    expect(decode(Names.read(padded))).toEqual(names)
+    expect([...remainder(Names.read(padded))]).toEqual([9, 9])
+    // It says itself where it ends, so it can be at the start of more
+    expect(structByteLength(Names.readPrefix(padded))).toBe(7)
+    expect(Names.measure(padded.subarray(0, 3))).toBe(5)
+    // Or it can end with its place, padding and all
+    expect(decode(Names.read(padded.subarray(0, 6)))).toEqual(names.slice(0, 2))
+    expect(decode(Names.read(padded.subarray(0, 5)))).toEqual(names.slice(0, 2))
+
+    const read = (next_name: () => { at: number } | undefined) => () => [
+      ...bind(library, { types, hooks: { name_text, next_name } }).Names.read(padded),
+    ]
+    expect(read(() => ({ at: 1 }))).toThrow(/starts at 1, before the last ends at 2/)
+    expect(read(() => ({ at: 99 }))).toThrow(RangeError)
+    expect(read(() => ({ at: 2.5 }))).toThrow(/2\.5, which is not a non-negative integer/)
+    // @ts-expect-error it is missing
+    expect(() => bind(library, { types, hooks: { name_text } })).toThrow(/no hook next_name/)
+  })
+
+  test("check reports a length and a size that do not agree", () => {
+    const Sized = {
+      type: "struct",
+      onSize: "all",
+      fields: {
+        size: { at: 0, type: "u8", readonly: true },
+        names: { type: "sequence", of: "Name", onPlace: "two" },
+      },
+    } as const
+    const { Sized: Both } = bind({ types: { Name, Sized } } as const, {
+      types,
+      hooks: {
+        name_text,
+        two: ({ size }) => ({ at: 1, size: size.value, length: 2 }),
+        all: ({ names }) => names.end,
+      },
+    })
+    const s = new Both(new Uint8Array([4, 1, 65, 0, 9]))
+    expect([decode(s).names.length, [...remainder(s.names)], check(s)]).toEqual([2, [9], ["names"]])
+    expect(check(new Both(new Uint8Array([3, 1, 65, 0])))).toEqual([])
+    const few = new Both(new Uint8Array([2, 1, 65]))
+    expect(() => [...few.names]).toThrow(/ends after 1 items, but it has 2/)
+    expect(() => Both.alloc({ size: 5, names: [{ n: 0 }, { n: 0 }] })).toThrow(
+      /names is 2 bytes, but its place is 5/,
+    )
   })
 
   test("a sequence of arrays, and of sequences", () => {

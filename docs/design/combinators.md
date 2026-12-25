@@ -93,6 +93,7 @@ Both are items of one type, one after another. What differs is how an item is fo
 | The items' sizes | the same, or no more than the stride | can all differ |
 | Finding one | is arithmetic, whatever the bytes hold | takes going through those before it |
 | Its size | can be fixed, so one can be in a struct without a hook | never is |
+| Bytes after the last | none: its size is that of its items | some, if it ends before its place does |
 | Items | of any type with a size | structs, arrays, and sequences |
 
 - **The data says which.** Neither turns into the other because of what its items are: what each promises to whoever reads the library would depend on a type somewhere else.
@@ -100,7 +101,21 @@ Both are items of one type, one after another. What differs is how an item is fo
 - **A sequence of values is an error.** Those have one size, so they are an array.
 - **An array has a `length` and a `stride`,** each of which the data says, or the hook that places it: `data.place({ at, length: length.value / 2 })`. The stride is not taken from the size of its items, since how a language spaces them is its own to say: in WGSL, a `vec3<f32>` takes 12 bytes, and an array has one every 16. Nothing works the length out from the space there is, so a hook that knows only a size divides it, and one that does not divide evenly is a `RangeError`, as any other length that is not a whole number is. An array of arrays needs both for each. One that is read by itself, and not as a field, needs them in the data.
 - **A sequence can have a `length`, a size, or both.** With only a size, it has as many items as fill that, since there is no knowing how many those are without going through them.
-- **A view of either has `length`, `item(i)`, and an iterator.** A view's layout is resolved once, when it is made, so a sequence is gone through then, and what is found is kept. So a sequence that is cut off is an error at once, and not in the middle of a loop. It costs memory for each item. A sequence too long for that is one to read [from a stream](#streams).
+- **A view of an array has `length`, `item(i)`, and an iterator. One of a sequence has only the iterator:** its items are found by going through them, each time. For an array of them, spread it.
+
+A sequence is defined by its steps. From a place in it, and the bytes that there are, a step gives one of these:
+
+|  | What it says |  |
+| --- | --- | --- |
+| `item` | the next item, and the cursor after it |  |
+| `done` | there are no more, and where they end | It says so where its `length`, its size, or its hook does. |
+| `more` | how many bytes it takes to tell | What that means is for its caller to say: a loop throws, and a stream waits. |
+
+- **A step keeps nothing.** A cursor is a position, a count, and the item before. So a step can be taken again from the same cursor once there are more bytes, and a stream need not keep the items it has given.
+- **What is wrong with an item is an error when it is reached,** and not when the view is made, if the sequence has a size. Without one, making the view goes through the items to find where they end, which is where the struct's next field, or its end, can be. Going through them all, as `check` does, finds what is wrong before anything is done with them.
+- **An `onNext` hook says where the next item starts,** or `undefined`, if there is none: `(previous) => ({ at: previous.end + (previous.end % 2) })`. It is told of the item before, and of nothing else. It cannot go back, so a sequence always ends, and can be read from a stream. The item that says it is the last is an item too.
+- **Bytes after the last item are not an error, and not part of the sequence.** There are some if a sequence ends before the place it was given does: `done` says where, and `remainder(view.options)` gives them. For one that its hook ends, the format allows it, as TCP's options do, which are padded. If a `length` ends it, its library has said two things that do not agree, so `check` reports it. A sequence with only a size has none: an item that does not fit is an error.
+- **One without a length, a size, or a hook never says that it is done.** Only a stream can hold one: if the stream ends between two items, so does the sequence.
 
 ### Hooks
 
@@ -333,6 +348,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 
 - **It is a layer on top of `bind`,** and uses two functions of a type: `read`, and `measure`.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It resolves the layout with no end to the space, and stops at the first value a hook reads that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do. So it needs nothing more from a format, and its hooks do not know of it.
+- **`input.readItems(Options)` gives the items of a sequence as they arrive,** by its steps, so it is never in memory as a whole. What follows it stays, for the next read. If something outside the sequence says its size, that is an option: `readItems(Extensions, { size: 145 })`.
 - **A struct that takes the space it is given cannot be read from a stream,** since nothing says where it ends: a `RangeError`. That is one whose hook reads `c.space`. If it is the last thing in the stream, that says where: `input.readRest(Report)` waits for the end, and reads all of the rest as one.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`. So a file whose last field is a long sequence can be read without holding all of it, by reading its parts in place of the whole.
@@ -396,7 +412,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Reading from a bigger buffer | **Exact by default, prefix when asked.** `new Packet(source)` fails if `source` holds more than the struct; `Packet.readPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. A struct that reads its space has no prefix to view: that is a `RangeError`. Classes from `defineStruct` keep their behavior: they run to the end of the space they are given. |
 | References from outside a struct | **There are none.** A struct's hook reads its own fields, and those of the structs in it, and lays out all that is in it but what those structs lay out themselves. A field in an array's item has a value per item, so nothing outside the item can read it. The values read are snapshots taken when the view is made, like any field that sets the layout. |
 | Complete types | **Every struct makes views by itself.** |
-| Arrays and sequences | **The data says which** (see [Arrays and sequences](#arrays-and-sequences)). An array has a `length`, and a `stride`, which may be more than the item's size, both from the data or a hook. Only a sequence can take as many items as fill its space. A view of one is indexable (`item(i)`, `length`) and iterable. Items whose size depends on their bytes are a sequence: each starts where the one before ends, and is found when the view is made. |
+| Arrays and sequences | **The data says which** (see [Arrays and sequences](#arrays-and-sequences)). An array has a `length`, and a `stride`, which may be more than the item's size, both from the data or a hook. Only a sequence can take as many items as fill its space. A view of an array is indexable (`item(i)`, `length`) and iterable, and one of a sequence only iterable. Items whose size depends on their bytes are a sequence: each starts where the one before ends, or where a hook says, and is found by going through them. |
 | Type info | **The library is the type info.** It is plain data, so nothing else is needed to describe a layout: a generator of documentation or of WGSL reads the library. What follows from it (minimum sizes, fixed offsets, which fields the layout reads) is worked out by a function, not stored in it. |
 | Reading from a stream | **A layer on top, which needs one number:** `measure` gives how many bytes the struct at the start of some bytes takes, as far as they tell (see [Streams](#streams)). |
 | `defineStruct` | **Kept as it is, beside this.** A class is not data, so one from `defineStruct` cannot be a type in a library. Whether `defineStruct` should one day be built on libraries is open ([question 12](later.md#not-decided-yet)). |

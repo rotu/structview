@@ -11,11 +11,12 @@ import type {
   ParamArguments,
   ParamsFor,
   Reads,
+  SequenceView,
   StructSource,
   TypesFor,
 } from "./library.ts"
-import { frameOf, measure, type Frame } from "./library-frame.ts"
-import { planLibrary, type Plan } from "./library-plan.ts"
+import { exactly, frameOf, measure, type Frame } from "./library-frame.ts"
+import { planLibrary, type Plan, type SequencePlan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
 
 /** What reads the structs, arrays or sequences of one type of a library */
@@ -97,6 +98,18 @@ export interface StructClass<View, Params> {
   ): T
 }
 
+/** What `StreamReader.readItems` goes through a sequence with */
+export interface ItemSource<Item> {
+  readonly plan: SequencePlan
+  /** A view of an item that is all of `bytes` */
+  readonly read: (bytes: Uint8Array) => Item
+}
+export const ITEMS: unique symbol = Symbol("structview.items")
+/** What reads sequences of one type */
+export interface SequenceReader<Item> extends Reader<SequenceView<Item>> {
+  readonly [ITEMS]: ItemSource<Item>
+}
+
 /** What `bind` gives for a library: a class or a reader for each type in it that is not basic */
 export type Bound<L, E> = L extends { readonly types: infer T }
   ? {
@@ -105,7 +118,9 @@ export type Bound<L, E> = L extends { readonly types: infer T }
         T[K]
       > extends "struct"
         ? StructClass<Reads<L, E, K>, ParamsFor<L, E, K>>
-        : Reader<Reads<L, E, K>>
+        : Reads<L, E, K> extends SequenceView<infer Item>
+          ? SequenceReader<Item>
+          : Reader<Reads<L, E, K>>
     }
   : never
 
@@ -204,11 +219,22 @@ export function bind(library: Library, environment: unknown): unknown {
         read: (source: StructSource) => make(locate(source, true)),
         readPrefix: (source: StructSource) => make(locate(source, false)),
         measure: measured,
+        ...(plan.kind === "sequence" && { [ITEMS]: itemSource(plan) }),
       })
     }
     known.set(plan, bound[name])
   }
   return Object.freeze(bound)
+}
+
+function itemSource(plan: SequencePlan): ItemSource<unknown> {
+  const { item } = plan
+  const { make } = viewsOf(item)
+  return {
+    plan,
+    read: ({ buffer, byteOffset, byteLength }) =>
+      make(frameOf(item, new DataView(buffer, byteOffset, byteLength), 0, exactly(byteLength))),
+  }
 }
 
 /** Checked as the sources of other structs are */
