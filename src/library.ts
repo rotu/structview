@@ -5,13 +5,15 @@
  */
 
 import type { Struct } from "./core.ts"
-import type { WRITES } from "./internals.ts"
 import type { MixinFromProps } from "./types.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The data
 
-/** A struct. It is declared under a name: other types refer to it by that. */
+/**
+ * A struct. It is declared under a name: other types refer to it by that. Without an `onLayout`
+ * hook, it ends where the last of its fields does.
+ */
 export type StructExpression = {
   readonly type: "struct"
   /** The environment's hook that says what fields should hold once the rest are filled in */
@@ -20,8 +22,6 @@ export type StructExpression = {
   | {
       /** Its fields, by name. Each says where it is, and has a size that is always the same. */
       readonly fields: { readonly [name: string]: PlacedField }
-      /** Its size, if it is not where its last field ends */
-      readonly size?: number
       readonly onLayout?: never
     }
   | {
@@ -29,7 +29,6 @@ export type StructExpression = {
       readonly fields: { readonly [name: string]: FieldDeclaration }
       /** The environment's hook that places the fields without an `at`, and ends the struct */
       readonly onLayout: string
-      readonly size?: never
     }
 )
 /**
@@ -100,9 +99,8 @@ export interface BasicType {
   readonly size?: number
   read(dataView: DataView, byteOffset: number, byteLength: number): unknown
   /**
-   * Without one, the type is read-only. It can take other values than `read` gives, such as a
-   * `number` where that gives a `Date`. Whether a value is valid is for it to say, by throwing:
-   * what it writes is what the field holds.
+   * Without one, the type is read-only. It takes what `read` gives. Whether a value is valid is for
+   * it to say, by throwing: what it writes is what the field holds.
    */
   write?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
   /**
@@ -231,11 +229,14 @@ export type Reads<L, E, T> =
           : unknown
     : never
 
-/** What the `write` of a basic type takes, which can be other than what its `read` gives */
-type WriteValue<B> = B extends {
-  write(dataView: any, byteOffset: any, value: infer V, ...more: any[]): unknown
+/** What a basic type reads as, if it can be written with that too: if not, `never` */
+type Value<B> = B extends {
+  read(...args: any[]): infer V
+  write(dataView: any, byteOffset: any, value: infer W, ...more: any[]): unknown
 }
-  ? V
+  ? [V] extends [W]
+    ? V
+    : never
   : never
 
 /** What can be written to a field or an item of the type `T`: `never`, if nothing can */
@@ -245,13 +246,13 @@ type Writes<L, E, T> = T extends { readonly readonly: true }
     ? R extends { readonly value: unknown }
       ? never
       : R extends { readonly basic: infer B }
-        ? WriteValue<B>
+        ? Value<B>
         : never
     : never
 
 /** What gives a field of the basic type `B` its value where it is not set: bytes, without a `write` */
 type Fills<B> = B extends { write: unknown }
-  ? WriteValue<B>
+  ? Value<B>
   : B extends { write?: undefined }
     ? Uint8Array
     : unknown
@@ -267,26 +268,7 @@ type Property<L, E, F> = {
 type StructOf<L, E, Fields> = Flat<
   MixinFromProps<{ [K in keyof Fields]: Property<L, E, Fields[K]> }>
 > &
-  Struct &
-  WithWrites<L, E, Fields>
-
-/** Tells `encode` which of the fields `Fields` can be written with other than what they read as */
-type WithWrites<L, E, Fields> = {
-  readonly [
-    K in keyof Fields as [Writes<L, E, Fields[K]>] extends [never]
-      ? never
-      : [Writes<L, E, Fields[K]>, Reads<L, E, Fields[K]>] extends [
-            Reads<L, E, Fields[K]>,
-            Writes<L, E, Fields[K]>,
-          ]
-        ? never
-        : K
-  ]: Writes<L, E, Fields[K]>
-} extends infer Other
-  ? [keyof Other] extends [never]
-    ? unknown
-    : { readonly [WRITES]?: Other }
-  : never
+  Struct
 
 /**
  * An array or a sequence in a struct view: its items are read when asked for. Those of a sequence

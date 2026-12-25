@@ -61,13 +61,11 @@ export function check(view: Struct): string[] {
 
 /**
  * Write every field whose value is fixed, or given by the `onFinish` hook of the struct it is in:
- * that of a struct in another first. A hook runs until what it gives stays the same, so one of the
- * fields it gives can depend on another. One that is read-only is left as it is, for `check` to
- * report.
+ * that of a struct in another first. A hook sees the struct as it is before anything it gives is
+ * written. A field that is read-only is left as it is, for `check` to report.
  *
  * @returns `view`
- * @throws {TypeError} As `check` does, or if what a hook gives depends on itself, or is for what is
- *   not a field
+ * @throws {TypeError} As `check` does, or if a hook gives what is not a field
  */
 export function update<V extends Struct>(view: V): V {
   complete(frameOfView(view), "", true)
@@ -150,23 +148,12 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
   // What is in a struct of its own comes first: it cannot depend on what is outside
   eachPlace(frame, prefix, place, (f, path) => complete(f, path, all))
   if (!all) return
-  for (let round = 0; ; round++) {
-    const finished = finishedBy(frame)
+  const finished = finishedBy(frame)
+  for (const { entry, plan, path, bytes } of fields) {
+    const value = finished.get(entry)
     // Not one that was decided when the struct was made
-    const wrong = fields
-      .filter(({ entry }) => !entry!.isStatic && finished.has(entry))
-      .filter((p) => finished.get(p.entry) !== undefined && !holds(p, finished.get(p.entry)))
-    if (wrong.length === 0) return
-    // Each round settles one more of those that depend on one another, at least
-    if (finished.size <= round) {
-      const { onFinish } = frame.plan as StructPlan
-      throw new TypeError(
-        `The hook ${onFinish!.name} gives another value for ${wrong[0]!.path} each time, so that depends on itself`,
-      )
-    }
-    for (const p of wrong) {
-      p.bytes.set(encodeValue(p.plan.type, finished.get(p.entry), p.bytes.length, p.path))
-    }
+    if (value === undefined || entry!.isStatic) continue
+    bytes.set(encodeValue(plan.type, value, bytes.length, path))
   }
 }
 

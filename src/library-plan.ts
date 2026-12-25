@@ -267,30 +267,21 @@ export function planLibrary(library: Library, environment: Environment): Map<str
   }
 
   function struct(type: StructExpression, name: string): StructPlan {
-    checkOptions(name, type, ["type", "fields", "size", "onLayout", "onFinish"])
+    checkOptions(name, type, ["type", "fields", "onLayout", "onFinish"])
     const onLayout = hook(type.onLayout, name)
     const entries = Object.entries(type.fields).map(([key, field], index) =>
       entry(key, index, field, `${name}.${key}`, onLayout !== undefined),
     )
-    let fixedSize: number | undefined
-    if (onLayout === undefined) {
-      const extent = Math.max(0, ...entries.map((e) => e.at! + e.plan.fixedSize!))
-      fixedSize = type.size === undefined ? extent : sizeOf(type.size, `The size of ${name}`)
-      if (fixedSize < extent) {
-        throw new RangeError(`The fields of ${name} need ${extent} bytes, but it has ${fixedSize}`)
-      }
-    } else if (type.size !== undefined) {
-      throw new TypeError(`${name} says its size, but its onLayout hook gives where it ends`)
-    }
+    const extents =
+      onLayout === undefined
+        ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
+        : undefined
     return {
       kind: "struct",
       path: name,
       entries,
-      extents:
-        onLayout === undefined
-          ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
-          : undefined,
-      fixedSize,
+      extents,
+      fixedSize: extents && Math.max(0, ...extents.map(({ at, size }) => at + size)),
       onLayout,
       onFinish: hook(type.onFinish, name),
       needsParams: entries.some(takesParams),

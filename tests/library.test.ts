@@ -169,7 +169,7 @@ describe("copying a view out", () => {
           read: (dv: DataView, at: number) => double(u16le.read(dv, at)),
           // What it writes reads back the same, and a fixed value is mapped as others are
           write: (dv: DataView, at: number, value: number) => u16le.write(dv, at, value / 2),
-          parse: (value: unknown) => double(u16le.parse(value)),
+          parse: (value: unknown) => double(value as number),
         },
       },
     }
@@ -359,29 +359,27 @@ describe("the walk", () => {
     }
   })
 
-  test("a struct without a hook has one size: where its last field ends, or what it says", () => {
-    const fields = { a: { at: 1, type: "u8" } } as const
+  test("a struct without a hook ends where the last of its fields does, in whatever order", () => {
     const library = {
       types: {
-        Short: { type: "struct", fields },
-        Long: { type: "struct", size: 4, fields },
+        Padded: {
+          type: "struct",
+          fields: { padding: { at: 2, type: "bytes", size: 2 }, a: { at: 1, type: "u8" } },
+        },
         Both: {
           type: "struct",
           fields: {
-            longs: { at: 0, type: "array", of: "Long", length: 2 },
-            short: { at: 8, type: "Short" },
+            all: { at: 0, type: "array", of: "Padded", length: 2 },
+            last: { at: 8, type: "Padded" },
           },
         },
       },
     } as const
-    const { Short, Long, Both } = bind(library, standard)
-    expect([Short.alloc(), Long.alloc(), Both.alloc()].map(structByteLength)).toEqual([2, 4, 10])
-    expect(structByteLength(Long.readPrefix(new Uint8Array(5)))).toBe(4)
-    expect(() => new Long(new Uint8Array(3))).toThrow(/Long needs 4 bytes, but only 3 are left/)
-    expect(decode(new Both(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])))).toEqual({
-      longs: [{ a: 1 }, { a: 5 }],
-      short: { a: 9 },
-    })
+    const { Padded, Both } = bind(library, standard)
+    expect([Padded.alloc(), Both.alloc()].map(structByteLength)).toEqual([4, 12])
+    expect(structByteLength(Padded.readPrefix(new Uint8Array(5)))).toBe(4)
+    expect(() => new Padded(new Uint8Array(3))).toThrow(/Padded needs 4 bytes, but only 3 are left/)
+    expect(new Both(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0])).last.a).toBe(9)
   })
 
   test("a hook can say where a field ends, in place of its size", () => {
@@ -902,7 +900,6 @@ describe("an onLayout hook", () => {
     const text = { type: "utf8" }
     fails({ onFinish: "nope", fields: {} }, /no hook nope, which S names/)
     fails({ fields: { text } }, /S\.text has no fixed place, so its struct needs an onLayout hook/)
-    fails({ onLayout: "hook", size: 4, fields: {} }, /S says its size, but its onLayout hook/)
     fails(
       { onLayout: "hook", fields: { a: { at: 0, type: "bytes" } } },
       /S\.a does not say its size: leave its "at" to the onLayout hook too/,
@@ -1188,7 +1185,7 @@ describe("check and update", () => {
     expect(structBytes(S.alloc())).toEqual(new Uint8Array([7, 0, 7, 0, 0, 0, 9, 0]))
   })
 
-  test("what a hook gives can depend on something else it gives", () => {
+  test("what a hook gives can depend on what is in a nested struct, which is written first", () => {
     const library = {
       types: {
         Inner: {
@@ -1201,10 +1198,7 @@ describe("check and update", () => {
           onFinish: "outer",
           fields: {
             all: { at: 0, type: "u8" },
-            of_n: { at: 1, type: "u8" },
-            n: { at: 2, type: "u8" },
-            m: { at: 3, type: "u8" },
-            inner: { at: 4, type: "Inner" },
+            inner: { at: 1, type: "Inner" },
           },
         },
       },
@@ -1213,29 +1207,34 @@ describe("check and update", () => {
       types,
       hooks: {
         inner: ({ a }) => ({ sum: a }),
-        // `all` is of what `of_n` gives, which is of what `n` does
-        outer: ({ m, n }, bytes) => ({ all: sum(bytes.subarray(1)), of_n: n * 2, n: m * 2 }),
+        outer: (_view, bytes) => ({ all: sum(bytes.subarray(1)) }),
       },
     })
     const s = S.alloc()
-    s.m = 3
     s.inner.a = 1
-    update(s)
-    expect(structBytes(s)).toEqual(new Uint8Array([12 + 6 + 3 + 1 + 1, 12, 6, 3, 1, 1]))
+    expect(structBytes(update(s))).toEqual(new Uint8Array([2, 1, 1]))
     expect(check(s)).toEqual([])
-    s.n = 1
-    expect(check(s)).toEqual(["all", "of_n", "n"])
   })
 
-  test("a value that depends on itself is an error", () => {
+  test("a hook sees nothing that it gives, and check finds what depends on that", () => {
     const S = {
       type: "struct",
       onFinish: "sum",
-      fields: { sum: { at: 0, type: "u8" }, a: { at: 1, type: "u8" } },
+      fields: {
+        sum: { at: 0, type: "u8" },
+        a: { at: 1, type: "u8" },
+        twice: { at: 2, type: "u8" },
+      },
     } as const
-    const hooks = { sum: (_view: object, bytes: Uint8Array) => ({ sum: sum(bytes) }) }
-    const view = new (bind({ types: { S } }, { types, hooks }).S)(new Uint8Array([0, 1]))
-    expect(() => update(view)).toThrow(/hook sum gives another value for sum each time/)
+    const hooks = {
+      sum: ({ a }: { readonly a: number }, bytes: Uint8Array) => ({
+        sum: sum(bytes.subarray(1)),
+        twice: a * 2,
+      }),
+    }
+    const s = new (bind({ types: { S } }, { types, hooks }).S)(new Uint8Array([0, 1, 0]))
+    expect(structBytes(update(s))).toEqual(new Uint8Array([1, 1, 2]))
+    expect(check(s)).toEqual(["sum"])
   })
 
   test("a read-only field is checked, but not written", () => {
@@ -1300,13 +1299,14 @@ describe("check and update", () => {
     expect(bytesOf(fixed("u64le", "18446744073709551615"))).toEqual(Array(8).fill(255))
     expect(bytesOf(fixed("i64le", -2))).toEqual([254, ...Array<number>(7).fill(255)])
     expect(bytesOf(fixed("f32be", 0.1))).toEqual([0x3d, 0xcc, 0xcc, 0xcd])
-    expect(bytesOf(fixed("f32be", "-Infinity"))).toEqual([0xff, 0x80, 0, 0])
     expect(bytesOf(fixed("bool", true))).toEqual([1])
     // What the type cannot hold, or is not in that form, is an error when it is bound
     expect(() => bytesOf(fixed("u8", 300))).toThrow(/cannot hold 300/)
     expect(() => bytesOf(fixed("i8", 200))).toThrow(/cannot hold 200/)
     expect(() => bytesOf(fixed("u64le", "18446744073709551616"))).toThrow(/cannot hold/)
-    expect(() => bytesOf(fixed("u8", "7"))).toThrow(/"7", not an integer/)
+    expect(() => bytesOf(fixed("u8", "7"))).toThrow(/u8 cannot hold 7/)
+    expect(() => bytesOf(fixed("f32be", "NaN"))).toThrow(/"NaN", not a number/)
+    expect(() => bytesOf(fixed("bool", 1))).toThrow(/1, not true or false/)
     expect(() => bytesOf(fixed("bytes", "89504e4", { size: 4 }))).toThrow(/hexadecimal/)
     expect(() => bytesOf(fixed("bytes", "8950", { size: 4 }))).toThrow(/is 4 bytes/)
   })
@@ -1316,87 +1316,34 @@ describe("check and update", () => {
   })
 })
 
-describe("a type can be written with other values than it reads as", () => {
-  const seconds = (dv: DataView, at: number) => new Date(dv.getUint32(at) * 1000)
-  const types = {
-    ...standard.types,
-    /** Takes what it gives, and numbers too */
-    time: {
-      size: 4,
-      read: seconds,
-      write: (dv: DataView, at: number, value: Date | number) =>
-        dv.setUint32(at, typeof value === "number" ? value : value.getTime() / 1000),
-    },
-    /** Takes only numbers */
-    seconds: {
-      size: 4,
-      read: seconds,
-      write: (dv: DataView, at: number, value: number) => dv.setUint32(at, value),
-    },
-  }
-  const library = {
-    types: {
-      Log: {
-        type: "struct",
-        onFinish: "stamp",
-        fields: {
-          made: { at: 0, type: "seconds", readonly: true },
-          a: { at: 4, type: "time" },
-          b: { at: 8, type: "seconds" },
-          times: { at: 12, type: "array", of: "seconds", length: 2 },
-          last: { at: 20, type: "seconds" },
-          n: { at: 24, type: "u8" },
-        },
+describe("what a basic type's write takes", () => {
+  test("is what its read gives, whatever that is; or it cannot be set", () => {
+    const read = (dv: DataView, at: number) => new Date(dv.getUint32(at) * 1000)
+    const types = {
+      time: {
+        size: 4,
+        read,
+        write: (dv: DataView, at: number, value: Date) => dv.setUint32(at, value.getTime() / 1000),
       },
-    },
-  } as const
-  const environment = { types, hooks: { stamp: () => ({ last: 9 }) } }
-  const { Log } = bind(library, environment)
-  const at = (s: number) => new Date(s * 1000)
-
-  test("a field is set to what it reads as, if its type takes that", () => {
-    const log = Log.alloc({ made: 5 })
+      /** Not a Date */
+      seconds: {
+        size: 4,
+        read,
+        write: (dv: DataView, at: number, value: number) => dv.setUint32(at, value),
+      },
+    }
+    const Log = {
+      type: "struct",
+      fields: { a: { at: 0, type: "time" }, b: { at: 4, type: "seconds" } },
+    } as const
+    const log = bind({ types: { Log } }, { types }).Log.alloc()
     expectTypeOf(log.a).toEqualTypeOf<Date>()
-    log.a = at(1)
-    expect(log.a).toEqual(at(1))
-    // @ts-expect-error TypeScript has one type for a property whose name it works out
-    log.a = 2
-    expect(log.a).toEqual(at(2))
-    expectTypeOf(log.b).toEqualTypeOf<Date>()
-    // @ts-expect-error the type does not take a Date
-    const set = () => (log.b = at(3))
+    log.a = new Date(5000)
+    encode(log, { a: new Date(6000) })
+    expect(log.a).toEqual(new Date(6000))
+    // @ts-expect-error it is read-only
+    const set = () => (log.b = new Date(5000))
     expect(set).toBeTypeOf("function")
-  })
-
-  test("functions take what the type does", () => {
-    const log = Log.alloc({ made: 5 })
-    expect(log.made).toEqual(at(5))
-    // @ts-expect-error a Date is not a number
-    expect(() => Log.alloc({ made: "5" as unknown as Date })).not.toThrow()
-    encode(log, { a: 1, b: 2, times: [3, 4], n: 6 })
-    encode(log, { a: at(1) })
-    // @ts-expect-error the type does not take a Date
-    const wrong = () => encode(log, { b: at(2) })
-    expect(wrong).toBeTypeOf("function")
-    expect(decode(update(log))).toEqual({
-      made: at(5),
-      a: at(1),
-      b: at(2),
-      times: [at(3), at(4)],
-      last: at(9),
-      n: 6,
-    })
-    expect(check(log)).toEqual([])
-    expectTypeOf(log.times.item(0)).toEqualTypeOf<Date>()
-    log.times.setItem(0, 7)
-    log.times.set([7, 8])
-    expect([...log.times]).toEqual([at(7), at(8)])
-    // @ts-expect-error the type does not take a Date
-    const setItem = () => log.times.setItem(0, at(7))
-    expect(setItem).toBeTypeOf("function")
-    const dates = { types, hooks: { stamp: () => ({ last: at(9) }) } }
-    // @ts-expect-error nor from a hook
-    expect(() => bind(library, dates)).not.toThrow()
   })
 
   test("one without a write is filled with bytes", () => {
@@ -1571,8 +1518,7 @@ describe("binding checks a library", () => {
       S({ x: { at: 0, type: "array", of: "u16le", length: 2, stride: 1 } }),
       /The stride of S\.x must be at least 2, not 1/,
     )
-    fails(S({}, { size: { end: "n" } }), /The size of S is {"end":"n"}, which is not/)
-    fails(S({}, { vars: [] }), /S has vars, which the type struct does not take/)
+    fails(S({}, { size: 4 }), /S has size, which the type struct does not take/)
     fails(
       { Point: packets.types.Point, ...S({ p: { at: 0, type: "Point", readonly: true } }) },
       /S\.p is read-only, which only a value can be/,
@@ -1609,14 +1555,6 @@ describe("binding checks a library", () => {
         B: { type: "struct", fields: { a: { at: 0, type: "A" } } },
       },
       /A > B > A/,
-    )
-  })
-
-  test("a struct's size must hold its members", () => {
-    const a = { at: 0, type: "u8" }
-    fails(
-      { S: { type: "struct", fields: { a, b: { at: 1, type: "u8" } }, size: 1 } },
-      /The fields of S need 2 bytes, but it has 1/,
     )
   })
 

@@ -43,8 +43,8 @@ export interface Scalar<T, Size extends number> {
   readonly size: Size
   read(dataView: DataView, byteOffset: number): T
   write(dataView: DataView, byteOffset: number, value: T): void
-  /** For a fixed value: text stands for a number that JSON cannot write exactly, such as `"NaN"` */
-  parse(value: unknown): T
+  /** For a fixed value. A 64-bit integer that JSON cannot write exactly is text. */
+  parse?(value: unknown): T
 }
 /** Text, of the size its place gives it */
 export interface Text {
@@ -65,21 +65,14 @@ function wrong(value: unknown, expected: string): never {
   throw new TypeError(`A fixed value is ${JSON.stringify(value)}, not ${expected}`)
 }
 
-const integer = (value: unknown): number =>
-  Number.isSafeInteger(value) ? (value as number) : wrong(value, "an integer")
 const boolean = (value: unknown): boolean =>
   typeof value === "boolean" ? value : wrong(value, "true or false")
+const number = (value: unknown): number =>
+  typeof value === "number" ? value : wrong(value, "a number")
 const bigint = (value: unknown): bigint =>
   Number.isSafeInteger(value) || (typeof value === "string" && /^-?\d+$/.test(value))
     ? BigInt(value as number | string)
     : wrong(value, "an integer, or the text of one")
-function float(value: unknown): number {
-  if (typeof value === "number") return value
-  if (value === "NaN") return Number.NaN
-  const isText =
-    typeof value === "string" && /^-?(?:Infinity|\d+(?:\.\d+)?(?:e[-+]?\d+)?)$/.test(value)
-  return isText ? Number(value) : wrong(value, "a number, or the text of one")
-}
 function hex(value: unknown): Uint8Array {
   if (typeof value !== "string" || !/^(?:[\da-f]{2})*$/i.test(value)) {
     return wrong(value, "hexadecimal text")
@@ -90,11 +83,11 @@ function hex(value: unknown): Uint8Array {
 function scalar<T, const Size extends number>(
   type: ScalarType<T>,
   size: Size,
-  parse: (value: unknown) => T,
+  parse?: (value: unknown) => T,
 ): Scalar<T, Size> {
   // The field factories' functions, which take no `this`
   // oxlint-disable-next-line typescript/unbound-method
-  return Object.freeze({ size, read: type.decode, write: type.encode, parse })
+  return Object.freeze({ size, read: type.decode, write: type.encode, ...(parse && { parse }) })
 }
 
 /** An integer of up to 32 bits. Another number is an error, where a DataView would wrap it. */
@@ -107,7 +100,7 @@ function int<const Size extends number>(
   const min = name.startsWith("i") ? -count / 2 : 0
   const max = min + count - 1
   return Object.freeze({
-    ...scalar(type, size, integer),
+    ...scalar(type, size),
     write(dataView: DataView, byteOffset: number, value: number) {
       if (!(Number.isInteger(value) && min <= value && value <= max)) throwCannotHold(name, value)
       type.encode(dataView, byteOffset, value)
@@ -216,12 +209,12 @@ export const standard: {
     u64be: int64("u64be", u64be),
     i64le: int64("i64le", i64),
     i64be: int64("i64be", i64be),
-    f16le: scalar(f16, 2, float),
-    f16be: scalar(f16be, 2, float),
-    f32le: scalar(f32, 4, float),
-    f32be: scalar(f32be, 4, float),
-    f64le: scalar(f64, 8, float),
-    f64be: scalar(f64be, 8, float),
+    f16le: scalar(f16, 2, number),
+    f16be: scalar(f16be, 2, number),
+    f32le: scalar(f32, 4, number),
+    f32be: scalar(f32be, 4, number),
+    f64le: scalar(f64, 8, number),
+    f64be: scalar(f64be, 8, number),
     bytes: Object.freeze({
       read: (dataView: DataView, byteOffset: number, byteLength: number) =>
         new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength),
