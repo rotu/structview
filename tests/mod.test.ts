@@ -19,7 +19,7 @@ import {
   u32,
   u8,
 } from "#src/mod.ts"
-import { expect, test } from "vitest"
+import { expect, expectTypeOf, test } from "vitest"
 
 /** Every string key on an object and its prototype chain, except each prototype's `constructor` */
 function inheritedStringKeys(o: object): string[] {
@@ -322,6 +322,72 @@ test("getter-only properties inferred as readonly", () => {
   expect(() => {
     // @ts-expect-error assigning to readonly property
     obj.s = {}
+  }).toThrow(TypeError)
+})
+
+test("a property's type follows its descriptor", () => {
+  let last: unknown
+  class S extends defineStruct({
+    both: {
+      get: () => 1,
+      set(value: number) {
+        last = value
+      },
+    },
+    wider: {
+      get: () => "a",
+      set(value: string | number) {
+        last = value
+      },
+    },
+    other: {
+      get: () => new Date(0),
+      set(value: number) {
+        last = value
+      },
+    },
+    setOnly: {
+      set(value: number) {
+        last = value
+      },
+    },
+    constant: { value: 1 },
+    variable: { value: 1 as number, writable: true },
+    method: {
+      value(): number {
+        return 2
+      },
+    },
+  }) {}
+  const s = new S(new Uint8Array(1))
+  expectTypeOf(s.both).toEqualTypeOf<number>()
+  s.both = 3
+  expect(last).toBe(3)
+
+  // It reads as what `get` gives, and can be set only to that
+  expectTypeOf(s.wider).toEqualTypeOf<string>()
+  s.wider = "b"
+  expect(last).toBe("b")
+  expectTypeOf(s.other).toEqualTypeOf<Date>()
+  // @ts-expect-error `set` does not take a Date
+  s.other = new Date(1)
+  expectTypeOf(s.setOnly).toEqualTypeOf<undefined>()
+  expect(s.setOnly).toBeUndefined()
+
+  // A value cannot be set unless it says so
+  expectTypeOf(s.constant).toEqualTypeOf<1>()
+  expect(() => {
+    // @ts-expect-error assigning to readonly property
+    s.constant = 1
+  }).toThrow(TypeError)
+  expectTypeOf(s.variable).toEqualTypeOf<number>()
+  // On the prototype, so an instance gets its own
+  s.variable = 4
+  expect(s.variable).toBe(4)
+  expect(s.method()).toBe(2)
+  expect(() => {
+    // @ts-expect-error assigning to readonly property
+    s.method = () => 3
   }).toThrow(TypeError)
 })
 
