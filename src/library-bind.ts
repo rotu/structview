@@ -158,8 +158,7 @@ export function extend(environment: Partial<Environment>, more: Partial<Environm
  *   p.x += 1
  *   bind(library, standard, object).Point.read(bytes) // { x: 2, y: 3 }
  *
- * @param interpretation What structs and arrays become: `structView`, `object`, `json`, or one of
- *   your own
+ * @param interpretation What structs and arrays become: `structView`, `object`, or one of your own
  * @throws {TypeError} If the library uses a type that neither it nor the environment has, the
  *   environment lacks something the library needs, or a field does not say where it starts
  */

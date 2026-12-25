@@ -227,10 +227,9 @@ type IfOptional<F, T> = F extends { readonly optional: true } ? T : never
  * The shapes the interpretations in library-shapes.ts give, for TypeScript to infer:
  *
  * - `"object"`: plain objects and arrays, copied out of the bytes
- * - `"json"`: what looks like those, live over the bytes
  * - `"view"`: a struct view, with arrays that have `item(i)`
  */
-export type Shape = "object" | "json" | "view"
+export type Shape = "object" | "view"
 
 /** What a type `T` of the library `L` reads as, in the environment `E`, in the shape `S` */
 export type Reads<L, E, T, S extends Shape> =

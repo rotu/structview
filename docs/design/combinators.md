@@ -248,12 +248,10 @@ A member gets and sets itself, wherever it is, so an interpretation sees no offs
 | --- | --- | --- |
 | `structView`, the default | an instance of a class, with getters and setters | an array view, with `item(i)` |
 | `object` | a plain object, read now | a JavaScript array, read now |
-| `json` | a proxy that looks like a plain object, live over the bytes | a proxy that looks like a JavaScript array |
 
-- **They agree.** For any bytes, copying a struct view out with `decode` gives what `object` does, and a `json` one looks the same. A write through one is seen by the others.
+- **They agree.** For any bytes, copying a struct view out with `decode` gives what `object` does.
 - **What a basic type reads as passes through.** An environment that reads a `u16le` as something else gives the same structs and arrays with that in place of each, and TypeScript infers it.
-- **`json` cannot do what bytes cannot:** add a member, grow an array, or change a read-only member. Each is a `TypeError`. `structuredClone` does not take a proxy.
-- **Only a struct view is made by `alloc`,** or taken by `check` and `update`. An `object` is a copy, and a `json` one can be read from the same bytes.
+- **Only a struct view is made by `alloc`,** or taken by `check` and `update`. An `object` is a copy.
 - **An interpretation of a program's own** is any object with the two functions. Whether to make that public is open: the frame it is given is not settled.
 
 ### Struct classes
@@ -362,7 +360,7 @@ Making a view fails if the space given is shorter than the layout needs.
 
 `src/library.ts` and the files beside it. The package does not export it; `decode` and `encode` it does.
 
-- **It has** libraries, `bind`, the ready-made environment (`standard`), the three interpretations, struct classes, `alloc`, `check`, and `update`. IPv4, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as [schema files](#schema-files), with tests that read and write each.
+- **It has** libraries, `bind`, the ready-made environment (`standard`), the two interpretations, struct classes, `alloc`, `check`, and `update`. IPv4, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as [schema files](#schema-files), with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is; so is an offset that would be negative.
 - **Taking the rest:** a member with no size of its own and none given takes the rest of the space, to its end. One after it would overlap it.
 - **Not yet:** `measure`, a struct placed by prefix, tagged unions, bitfields, fixed values of structs and arrays, types that contain themselves, C and WGSL layouts, [Kaitai import](#kaitai-import), [type parameters](#types-with-parameters-and-their-context), code generation, and documentation text in the library.

@@ -7,7 +7,7 @@
 import { decode, encode, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
-import { json, object, structView } from "#src/library-shapes.ts"
+import { object, structView } from "#src/library-shapes.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
@@ -168,33 +168,22 @@ describe("the interpretations agree", () => {
     },
   )
 
-  test.each(formats.map((f) => [f[0], f] as const))(
-    "%s: a json one looks the same as an object",
-    (_name, format) => {
-      const [, , , , bytes] = format
-      const plain = read(format, object, bytes)
-      const live = read(format, json, bytes)
-      expect(live).toEqual(plain)
-      expect(Object.keys(live)).toEqual(Object.keys(plain))
-      const text = (x: unknown) =>
-        JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? `${v}n` : v))
-      expect(text(live)).toBe(text(plain))
-    },
-  )
-
-  test("a write through one is seen by the others", () => {
+  test("a write to a view is in what is read after it", () => {
     const bytes = packetBytes.slice()
     const v = bind(packets, environment).Packet.read(bytes)
-    const j = bind(packets, environment, json).Packet.read(bytes)
-    j.points[0]!.x = 50
-    j.tags[1] = 600
+    v.points.item(0).x = 50
+    v.tags.setItem(1, 600)
     v.points.item(1).y = 7
-    expect(v.points.item(0).x).toBe(50)
-    expect([...v.tags]).toEqual([5, 600])
-    expect(j.points[1]).toEqual({ x: 3, y: 7 })
     const copy = decode(v)
     expectTypeOf(copy).toEqualTypeOf<Plain<typeof v>>()
     expectTypeOf(copy.points).toEqualTypeOf<{ x: number; y: number }[]>()
+    expect(copy).toMatchObject({
+      points: [
+        { x: 50, y: 2 },
+        { x: 3, y: 7 },
+      ],
+      tags: [5, 600],
+    })
     expect(bind(packets, environment, object).Packet.read(bytes)).toEqual(copy)
   })
 
@@ -388,47 +377,6 @@ describe("a struct type is a class", () => {
     expect(origin).not.toBeInstanceOf(Vector)
     // but one can be made of it
     expect(new Vector(structBytes(origin)).norm).toBe(Math.hypot(9, 8))
-  })
-})
-
-describe("json", () => {
-  const { Packet } = bind(packets, environment, json)
-
-  test("arrays are arrays", () => {
-    const { points, tags, names } = Packet.read(packetBytes.slice())
-    expect(Array.isArray(points)).toBe(true)
-    expect(points.map((p) => p.x)).toEqual([1, 3])
-    expect(names.at(-1)?.text).toBe("Dan")
-    expect(tags.toSorted((a, b) => b - a)).toEqual([6, 5])
-    tags.reverse() // in place, in the bytes
-    expect(tags).toEqual([6, 5])
-    const [, ...rest] = tags
-    expect(rest).toEqual([5])
-  })
-
-  test("structs spread, and take Object.assign", () => {
-    const p = Packet.read(packetBytes.slice())
-    expect({ ...p.origin, x: 0 }).toEqual({ x: 0, y: 8 })
-    Object.assign(p.origin, { x: 1, y: 2 })
-    expect(p.origin).toEqual({ x: 1, y: 2 })
-    expect("id" in p).toBe(true)
-    expect("nope" in p).toBe(false)
-  })
-
-  test("what the bytes cannot do is a TypeError", () => {
-    const p = Packet.read(packetBytes.slice())
-    // @ts-expect-error read-only
-    expect(() => (p.start = 1)).toThrow(TypeError)
-    // @ts-expect-error a struct is changed through its members
-    expect(() => (p.origin = { x: 1, y: 1 })).toThrow(TypeError)
-    // @ts-expect-error not a member
-    expect(() => (p.nope = 1)).toThrow(TypeError)
-    expect(() => p.tags.push(1)).toThrow(TypeError)
-    expect(() => (p.tags.length = 0)).toThrow(TypeError)
-    // @ts-expect-error a member is always there
-    expect(() => delete p.id).toThrow(TypeError)
-    expect(() => Object.freeze(p)).toThrow(TypeError)
-    expect(p.tags).toEqual([5, 6])
   })
 })
 
@@ -997,9 +945,7 @@ describe("vars", () => {
     const vars = { $n: 2 }
     const pair = { first: { data: [1, 2] }, second: { data: [3, 4] } }
     expect(decode(new Pair(bytes, vars))).toEqual(pair)
-    for (const shape of [object, json] as const) {
-      expect(bind(library, standard, shape).Pair.read(bytes, vars)).toEqual(pair)
-    }
+    expect(bind(library, standard, object).Pair.read(bytes, vars)).toEqual(pair)
     // What a leaf takes from its pair is not given again
     expect(structBytes(Pair.alloc(vars)).length).toBe(5)
     // @ts-expect-error the pair takes no leaves
@@ -1403,10 +1349,6 @@ describe("a type can be written with other values than it reads as", () => {
     // @ts-expect-error the type does not take a Date
     const set = () => (log.b = at(3))
     expect(set).toBeTypeOf("function")
-    const live = bind(library, environment, json).Log.read(structBytes(log))
-    // @ts-expect-error nor here
-    const setLive = () => (live.b = at(3))
-    expect(setLive).toBeTypeOf("function")
   })
 
   test("functions take what the type does", () => {

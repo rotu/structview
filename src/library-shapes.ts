@@ -1,7 +1,7 @@
 /**
- * @file Three interpretations of a type (see library-interpret.ts), which differ only in what a
- *   struct and an array become: `object`, copied out of the bytes; `json`, a live one that looks
- *   like it; and `structView`, whose members and items are read when asked for.
+ * @file Two interpretations of a type (see library-interpret.ts), which differ only in what a
+ *   struct and an array become: `object`, copied out of the bytes; and `structView`, whose members
+ *   and items are read when asked for.
  */
 
 import { registerArrayView } from "./arrays.ts"
@@ -232,101 +232,4 @@ function arrayViewClass({ count, get, set }: Items): { readonly prototype: objec
       for (const value of values) this.setItem(i++, value)
     }
   }
-}
-
-// ---------------------------------------------------------------------------------------------
-// What looks like JSON
-
-/**
- * What looks like plain objects and arrays, but is live over the bytes: `JSON.stringify`,
- * spreading, and the methods of arrays work on it, and setting a member writes the bytes. What the
- * bytes cannot do is a TypeError: a new member, a longer array, or another value for a read-only
- * member. Each struct and array is a `Proxy`, which `structuredClone` does not take.
- */
-export const json: ShapedInterpretation<"json"> = {
-  struct(members) {
-    const byName = new Map<PropertyKey, (typeof members)[number]>(members.map((m) => [m.name, m]))
-    const names = members.map((m) => m.name)
-    return (frame) =>
-      new Proxy(
-        {},
-        {
-          ...fixedShape,
-          get: (target, key, receiver) => {
-            const member = byName.get(key)
-            return member === undefined
-              ? (Reflect.get(target, key, receiver) as unknown)
-              : member.get(frame)
-          },
-          set: (_target, key, value) => write(byName.get(key)?.set, frame, value),
-          has: (target, key) => byName.has(key) || Reflect.has(target, key),
-          ownKeys: () => names,
-          getOwnPropertyDescriptor(_target, key) {
-            const member = byName.get(key)
-            return member && property(member.get(frame), member.set !== undefined)
-          },
-        },
-      )
-  },
-  array({ count, get, set }) {
-    return (frame) => {
-      const length = count(frame)
-      return new Proxy([] as unknown[], {
-        ...fixedShape,
-        get(target, key, receiver) {
-          if (key === "length") return length
-          const i = indexOf(key, length)
-          return i < 0 ? (Reflect.get(target, key, receiver) as unknown) : get(frame, i)
-        },
-        set(_target, key, value) {
-          const i = indexOf(key, length)
-          if (i < 0 || set === undefined) return false
-          set(frame, i, value)
-          return true
-        },
-        has: (target, key) => 0 <= indexOf(key, length) || Reflect.has(target, key),
-        ownKeys: () => [...Array.from({ length }, (_, i) => String(i)), "length"],
-        getOwnPropertyDescriptor(_target, key) {
-          // As an array's own is: a proxy must say so, since its target's cannot be reconfigured
-          if (key === "length") {
-            return { value: length, writable: true, enumerable: false, configurable: false }
-          }
-          const i = indexOf(key, length)
-          return i < 0 ? undefined : property(get(frame, i), set !== undefined)
-        },
-      })
-    }
-  },
-}
-
-/** The members a struct has, and an array's length, are the bytes': nothing adds or removes one */
-const fixedShape: Pick<
-  ProxyHandler<object>,
-  "defineProperty" | "deleteProperty" | "preventExtensions" | "setPrototypeOf"
-> = {
-  defineProperty: () => false,
-  deleteProperty: () => false,
-  preventExtensions: () => false,
-  setPrototypeOf: () => false,
-}
-
-function write(
-  set: ((frame: Frame, value: unknown) => void) | undefined,
-  frame: Frame,
-  value: unknown,
-): boolean {
-  if (set === undefined) return false
-  set(frame, value)
-  return true
-}
-
-function property(value: unknown, writable: boolean): PropertyDescriptor {
-  return { value, writable, enumerable: true, configurable: true }
-}
-
-/** The index a property key names, or -1 if it is not one of an array of `length` items */
-function indexOf(key: PropertyKey, length: number): number {
-  if (typeof key !== "string" || !/^(?:0|[1-9]\d*)$/.test(key)) return -1
-  const index = Number(key)
-  return index < length ? index : -1
 }
