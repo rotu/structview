@@ -122,26 +122,21 @@ export interface Library {
 // ---------------------------------------------------------------------------------------------
 // The environment
 
-/**
- * What can be done with a basic type. It need not offer all of these, only a `read` or a `view`,
- * and a type made of others offers what all of those do. Offsets are from the start of the
- * DataView.
- */
+/** A basic type: what its values do in their places. Offsets are from the start of the DataView. */
 export interface BasicType {
   /** Its size in bytes. Without one, its place gives it one. */
   readonly size?: number
-  /** Gives the value: nothing that happens to the bytes later changes it */
+  /** What a field of the type gives: its value, or something live, such as a `Uint8Array` */
+  get(dataView: DataView, byteOffset: number, byteLength: number): unknown
+  /**
+   * What setting a field does. Without one it cannot be set. It takes what `get` gives. It is given
+   * the bytes as they are, so it can leave some of the bits. Whether a value is valid is for it to
+   * say, by throwing: what it writes is what the field holds.
+   */
+  set?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
+  /** Gives the value, if `get` gives something live: nothing done to the bytes changes it */
   read?(dataView: DataView, byteOffset: number, byteLength: number): unknown
-  /**
-   * Gives something that shows the bytes as they are, and can be there to change them with, such as
-   * a `Uint8Array`. A field of the type gives this and not the value, and is not set, as one that
-   * is a struct is not.
-   */
-  view?(dataView: DataView, byteOffset: number, byteLength: number): unknown
-  /**
-   * Writes a value. Without one, the type is read-only. It takes what `read` gives. Whether a value
-   * is valid is for it to say, by throwing: what it writes is what the field holds.
-   */
+  /** Writes what `read` gives, if that is not what `set` does */
   write?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
   /**
    * The value that a fixed value in a library stands for, from the form it has in JSON. Without
@@ -150,16 +145,11 @@ export interface BasicType {
   parse?(value: unknown): unknown
 }
 
-/** A basic type that has one of these */
-type Offers<What extends "read" | "view"> = What extends unknown
-  ? BasicType & { readonly [K in What]: NonNullable<BasicType[K]> }
-  : never
-
 /** The types an environment must have for the library `L`: those that it uses and does not declare */
 export type TypesFor<L> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
     ? unknown
-    : { readonly [K in Exclude<NamesIn<T[keyof T]>, keyof T> & string]: Offers<"read" | "view"> }
+    : { readonly [K in Exclude<NamesIn<T[keyof T]>, keyof T> & string]: BasicType }
   : unknown
 
 type HookName<D, Kind extends string> = D extends {
@@ -322,27 +312,19 @@ export type Reads<L, E, T> =
           ? Shows<T, B>
           : unknown
     : never
-/** What a field or an item that is a `T`, of the basic type `B`, gives: a view, if it has one */
-type Shows<T, B> = T extends { readonly readonly: true }
-  ? ReadBy<B>
-  : B extends { view(...args: any[]): infer V }
-    ? V
-    : ReadBy<B>
-type ReadBy<B> = B extends { read(...args: any[]): infer V } ? V : unknown
-
-/**
- * What a basic type can be written with: what it reads as, if it takes that and, if it has no value
- * to read, whatever it takes. `never`, if there is nothing.
- */
-type Value<B> = B extends {
-  write(dataView: any, byteOffset: any, value: infer W, ...more: any[]): unknown
-}
-  ? B extends { read(...args: any[]): infer V }
-    ? [V] extends [W]
-      ? V
-      : never
-    : W
+/** What a field or an item that is a `T`, of the basic type `B`, gives: its value, if read-only */
+type Shows<T, B> = T extends { readonly readonly: true } ? ReadBy<B> : GotBy<B>
+type GotBy<B> = B extends { get(...args: any[]): infer V } ? V : unknown
+type ReadBy<B> = B extends { read(...args: any[]): infer V } ? V : GotBy<B>
+type SetBy<B> = B extends { set(dv: any, at: any, value: infer W, ...more: any[]): unknown }
+  ? W
   : never
+type WrittenBy<B> = B extends { write(dv: any, at: any, value: infer W, ...more: any[]): unknown }
+  ? W
+  : SetBy<B>
+/** What a basic type gives, if it takes that too: if not, `never` */
+type Both<Given, Taken> = [Given] extends [Taken] ? Given : never
+type Value<B> = Both<ReadBy<B>, WrittenBy<B>>
 
 /** The value of a type `T` of the library `L`: what its `read` gives, and nothing live is in it */
 export type ValueOf<L, E, T> =
@@ -353,8 +335,8 @@ export type ValueOf<L, E, T> =
         }
       : R extends { readonly of: infer Item }
         ? ValueOf<L, E, Item>[]
-        : R extends { readonly basic: { read(...args: any[]): infer V } }
-          ? V
+        : R extends { readonly basic: infer B }
+          ? ReadBy<B>
           : unknown
     : never
 
@@ -392,24 +374,20 @@ type Needs<L, E, F, Name> = [Param<L, E, F>] extends [never]
     ? never
     : Name
 
-/** `true`, if something in the type `T` cannot be read or written; `never`, if all of it can */
-export type Lacks<L, E, T, What extends "read" | "write"> =
+/** `true`, if something in the type `T` cannot be written; `never`, if all of it can */
+export type Unwritable<L, E, T> =
   Resolved<L, E, T> extends infer R
     ? R extends { readonly fields: infer Fields }
-      ? { [K in keyof Fields]: Lacks<L, E, Fields[K], What> }[keyof Fields]
+      ? { [K in keyof Fields]: Unwritable<L, E, Fields[K]> }[keyof Fields]
       : R extends { readonly of: infer Item }
-        ? Lacks<L, E, Item, What>
-        : R extends { readonly basic: infer B }
-          ? What extends "read"
-            ? B extends { read(...args: any[]): unknown }
-              ? never
-              : true
-            : R extends { readonly value: unknown }
-              ? never
-              : [Value<B>] extends [never]
-                ? true
-                : never
-          : never
+        ? Unwritable<L, E, Item>
+        : R extends { readonly value: unknown }
+          ? never
+          : R extends { readonly basic: infer B }
+            ? [Value<B>] extends [never]
+              ? true
+              : never
+            : never
     : never
 
 /** What can be written to a field or an item of the type `T`: `never`, if nothing can */
@@ -419,16 +397,14 @@ type Writes<L, E, T> = T extends { readonly readonly: true }
     ? R extends { readonly value: unknown }
       ? never
       : R extends { readonly basic: infer B }
-        ? B extends { view(...args: any[]): unknown }
-          ? never
-          : Value<B>
+        ? Both<GotBy<B>, SetBy<B>>
         : never
     : never
 
 /** What gives a field of the basic type `B` its value where it is not set: bytes, without a `write` */
-type Fills<B> = B extends { write: unknown }
+type Fills<B> = B extends { write: unknown } | { set: unknown }
   ? Value<B>
-  : B extends { write?: undefined }
+  : B extends { set?: undefined; write?: undefined }
     ? Uint8Array
     : unknown
 

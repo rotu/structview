@@ -23,8 +23,17 @@ import {
   type ListFrame,
   type StructFrame,
 } from "./library-frame.ts"
-import type { ArrayPlan, BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
+import type {
+  ArrayPlan,
+  BasicPlan,
+  Entry,
+  Extent,
+  ListPlan,
+  Plan,
+  StructPlan,
+} from "./library-plan.ts"
 import { endOf, itemsOf } from "./library-step.ts"
+import { readValue } from "./library-values.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -93,21 +102,20 @@ export function frameOfView(view: Struct): Frame {
   return frame
 }
 
-/**
- * Whether a field or an item of a basic type can be set: one with a view is changed through that,
- * as a struct is
- */
+/** Whether a field or an item of a basic type can be set */
 const canSet = ({ type, fixed }: BasicPlan): boolean =>
-  fixed === undefined && type.write !== undefined && type.view === undefined
+  fixed === undefined && type.set !== undefined
 
-/** What a field or an item of a basic type gives: a view, if the type has one, or else the value */
-const shows = (type: BasicType): NonNullable<BasicType["read"]> =>
-  type.view === undefined
-    ? (dataView, start, size) => type.read!(dataView, start, size)
-    : (dataView, start, size) => type.view!(dataView, start, size)
-
-/** A member: a getter, and a setter if it can be set, which read and write the bytes */
-function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
+/**
+ * A member: a getter, and a setter if it can be set, which read and write the bytes
+ *
+ * @param extent Where it is, if that is the same in every struct. One that is read-only still keeps
+ *   to the value that a layout had it at.
+ */
+function memberOf(
+  e: Entry,
+  extent: Extent | undefined,
+): PropertyDescriptor & ThisType<Framed<StructFrame>> {
   const { name, plan, isStatic, index } = e
   if (plan.kind !== "basic") {
     const { make } = viewsOf(plan)
@@ -119,16 +127,8 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
     }
   }
   const { type } = plan
-  const show = shows(type)
-  if (isStatic && type.view !== undefined) {
-    return {
-      // The layout depends on it, so this is no way to change it: a value of its own, each time
-      get() {
-        const { parts, dataView, byteOffset } = this[FRAME]
-        const part = parts[index]
-        return part && type.read!(dataView, byteOffset + part.at, part.size)
-      },
-    }
+  if (extent !== undefined && !isStatic) {
+    return fixedMember(type, canSet(plan), extent, DATAVIEW, OFFSET)
   }
   return {
     get() {
@@ -136,8 +136,13 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
       const part = parts[index]
       if (part === undefined) return undefined
       // One that the layout read keeps the value it had then
-      const known = isStatic ? part.value : undefined
-      return known ?? show(dataView, byteOffset + part.at, part.size)
+      const known = isStatic && type.read === undefined ? part.value : undefined
+      if (known !== undefined) return known
+      // The layout depends on one that is read-only, so what it gives is no way to change it
+      const start = byteOffset + part.at
+      return isStatic
+        ? readValue(type, dataView, start, part.size)
+        : type.get(dataView, start, part.size)
     },
     ...(!isStatic &&
       canSet(plan) && {
@@ -145,9 +150,29 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
           const { parts, dataView, byteOffset } = this[FRAME]
           const part = parts[index]
           if (part === undefined) throw new RangeError(`${name} is not in this struct`)
-          type.write!(dataView, byteOffset + part.at, value, part.size)
+          type.set!(dataView, byteOffset + part.at, value, part.size)
         },
       }),
+  }
+}
+
+/** As those of `defineStruct` are made: see `scalarAccessors` in fields.ts */
+function fixedMember(
+  type: BasicType,
+  isSettable: boolean,
+  { at, size }: Extent,
+  DATAVIEW: typeof importedDATAVIEW,
+  OFFSET: typeof importedOFFSET,
+): PropertyDescriptor & ThisType<Framed> {
+  return {
+    get() {
+      return type.get(this[DATAVIEW], this[OFFSET] + at, size)
+    },
+    ...(isSettable && {
+      set(value: unknown) {
+        type.set!(this[DATAVIEW], this[OFFSET] + at, value, size)
+      },
+    }),
   }
 }
 
@@ -166,7 +191,7 @@ export const SOURCE: unique symbol = Symbol("structview.source")
  * The class of a struct type. `new` views a source that holds exactly one; views nested in others
  * are made without it, as those of other classes are (`viewMaker` in internals.ts).
  */
-function structClass({ path, entries }: StructPlan) {
+function structClass({ path, entries, extents }: StructPlan) {
   class View extends Struct {
     static [SOURCE]: Source | undefined
 
@@ -198,7 +223,7 @@ function structClass({ path, entries }: StructPlan) {
   Object.defineProperty(View, "name", { value: path, configurable: true })
   for (const e of entries) {
     Object.defineProperty(View.prototype, e.name, {
-      ...memberOf(e),
+      ...memberOf(e, extents?.[e.index]),
       enumerable: true,
       configurable: true,
     })
@@ -227,7 +252,8 @@ export function itemReader(
   item: Plan,
 ): (dataView: DataView, start: number, size: number, frame: Frame | undefined) => unknown {
   if (item.kind === "basic") {
-    return shows(item.type)
+    const { type } = item
+    return (dataView, start, size) => type.get(dataView, start, size)
   }
   const { make } = viewsOf(item)
   return (_dataView, _start, _size, frame) => make(frame!)
@@ -259,9 +285,9 @@ function arrayClass(
   const frameOfList = (list: object) => (list as Framed<ArrayFrame>)[FRAME]
   let get: (list: ArrayFrame, index: number) => unknown
   if (item.kind === "basic") {
-    const show = shows(item.type)
+    const { type } = item
     const size = item.fixedSize!
-    get = (list, i) => show(list.dataView, itemStart(list, i), size)
+    get = (list, i) => type.get(list.dataView, itemStart(list, i), size)
   } else {
     // Looked up once, and not for each item
     const { make } = viewsOf(item)
@@ -287,7 +313,7 @@ function arrayClass(
   return class extends ArrayView {
     setItem(index: number, value: unknown): void {
       const list = frameAt(this, index)
-      item.type.write!(list.dataView, itemStart(list, index), value, item.fixedSize!)
+      item.type.set!(list.dataView, itemStart(list, index), value, item.fixedSize!)
     }
     set(values: Iterable<unknown> & { readonly length: number }): void {
       if (values.length !== this.length) {

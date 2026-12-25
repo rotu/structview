@@ -7,7 +7,7 @@
  *   one and an `onSize` for the struct, or one `onLayout` for all of it.
  */
 
-import { encodeValue } from "./library-values.ts"
+import { isWritable, writeValue } from "./library-values.ts"
 import type {
   ArrayExpression,
   BasicType,
@@ -26,8 +26,8 @@ export interface BasicPlan {
   readonly type: BasicType
   /** Without one, its place gives it one */
   readonly fixedSize: number | undefined
-  /** The bytes that it always holds, if the library says */
-  readonly fixed: Uint8Array | undefined
+  /** The value that it always holds, if the library says */
+  readonly fixed: unknown
 }
 
 /** A field of a struct */
@@ -128,16 +128,9 @@ export function takesRest(plan: Plan): boolean {
   return (plan.length ?? plan.onNext) === undefined || takesRest(plan.item)
 }
 
-/** Whether a type has a value to read: whether each basic type in it does */
-export function canRead(plan: Plan): boolean {
-  if (plan.kind === "basic") return plan.type.read !== undefined
-  if (plan.kind === "struct") return plan.entries.every((e) => canRead(e.plan))
-  return canRead(plan.item)
-}
-
 /** Whether all of a type can be written: whether each basic type in it can, or is fixed */
 export function canWrite(plan: Plan): boolean {
-  if (plan.kind === "basic") return plan.fixed !== undefined || plan.type.write !== undefined
+  if (plan.kind === "basic") return plan.fixed !== undefined || isWritable(plan.type)
   if (plan.kind === "struct") return plan.entries.every((e) => canWrite(e.plan))
   return canWrite(plan.item)
 }
@@ -250,8 +243,8 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       throw new TypeError(`Neither the library nor the environment has a type ${name}`)
     }
     const type = environment.types[name]!
-    if (typeof type.read !== "function" && typeof type.view !== "function") {
-      throw new TypeError(`The environment's type ${name} has neither a read nor a view function`)
+    if (typeof type.get !== "function") {
+      throw new TypeError(`The environment's type ${name} has no get function`)
     }
     return { kind: "basic", type, fixedSize: type.size, fixed: undefined }
   }
@@ -399,7 +392,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (at !== undefined && field.optional === true) {
       throw new TypeError(`${what} is optional, so its "at" is for a hook to give`)
     }
-    if (field.readonly === true && (plan.kind !== "basic" || !canRead(plan))) {
+    if (field.readonly === true && plan.kind !== "basic") {
       throw new TypeError(`${what} is read-only, which only a value can be`)
     }
     return {
@@ -452,7 +445,9 @@ function narrowed(plan: Plan, { size, value }: NamedExpression, what: string): P
   if (value === undefined) return { ...plan, fixedSize }
   if (fixedSize === undefined) throw new TypeError(`${what} has a value, so it needs a size`)
   const fixed = type.parse === undefined ? value : type.parse(value)
-  return { ...plan, fixedSize, fixed: encodeValue(type, fixed, fixedSize, what) }
+  // An error now, if it cannot be written
+  writeValue(type, new DataView(new ArrayBuffer(fixedSize)), fixed, what)
+  return { ...plan, fixedSize, fixed }
 }
 
 export function expectsSomething(plan: Plan): boolean {

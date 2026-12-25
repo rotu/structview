@@ -7,7 +7,6 @@ import type {
   Environment,
   EnvironmentFor,
   KindOf,
-  Lacks,
   Library,
   ParamArguments,
   ParamsFor,
@@ -15,11 +14,12 @@ import type {
   SequenceView,
   StructSource,
   TypesFor,
+  Unwritable,
   ValueOf,
   Written,
 } from "./library.ts"
 import { exactly, frameOf, measure, type Frame } from "./library-frame.ts"
-import { canRead, canWrite, planLibrary, type ListPlan, type Plan } from "./library-plan.ts"
+import { canWrite, planLibrary, type ListPlan, type Plan } from "./library-plan.ts"
 import { allocate, encodeAll, readAll } from "./library-write.ts"
 
 // What can be done with a type, each apart from the others: a type has those that make sense for it.
@@ -148,11 +148,9 @@ export interface ListViewer<List extends SequenceView<unknown>> extends Viewer<L
   readonly [ITEMS]: ItemSource<List extends SequenceView<infer Item> ? Item : never>
 }
 
-/** What a type offers for its values: nothing for one that has a part without that */
-type Values<L, E, T> = ([Lacks<L, E, T, "read">] extends [never]
-  ? ValueReader<ValueOf<L, E, T>>
-  : unknown) &
-  ([Lacks<L, E, T, "write">] extends [never] ? ValueWriter<Written<L, E, T>> : unknown)
+/** What a type offers for its values: no way to write one if it has a part without that */
+type Values<L, E, T> = ValueReader<ValueOf<L, E, T>> &
+  ([Unwritable<L, E, T>] extends [never] ? ValueWriter<Written<L, E, T>> : unknown)
 
 /**
  * What `bind` gives for a library: for each type in it that is not basic, what makes views of it,
@@ -256,7 +254,7 @@ export function bind(library: Library, environment: unknown): unknown {
       return measure(plan, new DataView(buffer, byteOffset, byteLength))
     }
     const values = {
-      ...(canRead(plan) && { read: (source: StructSource) => readAll(locate(source, true)) }),
+      read: (source: StructSource) => readAll(locate(source, true)),
       ...(canWrite(plan) && {
         write(target: StructSource, value: unknown) {
           const bytes = structBytes(regionOf(target))

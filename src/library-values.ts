@@ -1,48 +1,48 @@
-/** @file The bytes of one value of a basic type */
+/** @file The value of a basic type, in its place: a DataView of that alone */
 
 import type { BasicType } from "./library.ts"
 
+/** Its value, that nothing done to the bytes changes */
+export const readValue = (type: BasicType, dataView: DataView, start: number, size: number) =>
+  type.read === undefined ? type.get(dataView, start, size) : type.read(dataView, start, size)
+
+export const isWritable = (type: BasicType): boolean => (type.write ?? type.set) !== undefined
+
 /**
- * The bytes that a type writes for a value: whether it can hold that is for its `write` to say. The
- * values of a type without one are bytes already.
+ * Write a value: whether its type can hold that is for the type to say. The values of one that
+ * cannot be written are bytes already.
  */
-export function encodeValue(
-  type: BasicType,
-  value: unknown,
-  size: number,
-  what: string,
-): Uint8Array {
-  if (type.write !== undefined) {
-    const bytes = new Uint8Array(size)
-    try {
-      type.write(new DataView(bytes.buffer), 0, value, size)
-    } catch (error) {
-      throw errorAbout(what, error)
-    }
-    return bytes
+export function writeValue(type: BasicType, place: DataView, value: unknown, what: string): void {
+  const size = place.byteLength
+  try {
+    if (type.write !== undefined) type.write(place, 0, value, size)
+    else if (type.set !== undefined) type.set(place, 0, value, size)
+    else if (!(value instanceof Uint8Array)) {
+      throw new TypeError("It is of a type that cannot be written, so its value must be bytes")
+    } else if (value.length !== size) {
+      throw new RangeError(`It is ${size} bytes, but its value is ${value.length}`)
+    } else bytesOf(place).set(value)
+  } catch (error) {
+    throw errorAbout(what, error)
   }
-  if (!(value instanceof Uint8Array)) {
-    throw new TypeError(`${what} is of a type that cannot be written, so its value must be bytes`)
-  }
-  if (value.length !== size) {
-    throw new RangeError(`${what} is ${size} bytes, but its value is ${value.length}`)
-  }
-  return value
 }
 
-/** What a basic type reads as: what it shows, if it has no value of its own */
-export const readValue = (type: BasicType, dataView: DataView, start: number, size: number) =>
-  type.read === undefined ? type.view!(dataView, start, size) : type.read(dataView, start, size)
+/** Whether a place holds a value: whether writing it would change nothing */
+export function holds(type: BasicType, place: DataView, value: unknown, what: string): boolean {
+  const bytes = bytesOf(place)
+  const written = bytes.slice()
+  writeValue(type, new DataView(written.buffer), value, what)
+  return written.every((x, i) => x === bytes[i])
+}
 
-/** An error from a `write`, which does not know what it writes, with that in its message */
+const bytesOf = ({ buffer, byteOffset, byteLength }: DataView) =>
+  new Uint8Array(buffer, byteOffset, byteLength)
+
+/** An error from the environment, which does not know what it writes, with that in its message */
 function errorAbout(what: string, error: unknown): unknown {
   if (error instanceof RangeError)
     return new RangeError(`${what}: ${error.message}`, { cause: error })
   if (error instanceof TypeError)
     return new TypeError(`${what}: ${error.message}`, { cause: error })
   return error
-}
-
-export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i])
 }

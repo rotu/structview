@@ -24,7 +24,7 @@ import {
   type StructPlan,
 } from "./library-plan.ts"
 import { START, step } from "./library-step.ts"
-import { encodeValue, readValue } from "./library-values.ts"
+import { readValue, writeValue } from "./library-values.ts"
 
 /** A struct, an array or a sequence in some bytes */
 export type Frame = StructFrame | ListFrame
@@ -82,7 +82,7 @@ export interface Filling {
    */
   readonly params: unknown
   /** What to write once there are bytes. Shared by everything in the struct. */
-  readonly writes: { readonly start: number; readonly bytes: Uint8Array }[]
+  readonly writes: ((dataView: DataView) => void)[]
 }
 
 /**
@@ -558,13 +558,18 @@ function fill(
   size: number,
   { params, writes }: Filling,
 ): unknown {
-  const value = isStatic ? (params as Params)[name] : undefined
+  const value = isStatic ? (params as Params)[name] : fixed
   if (isStatic && value === undefined) throw new TypeError(`${struct.plan.path} needs ${name}`)
-  const bytes = isStatic ? encodeValue(type, value, size, path) : fixed
-  if (bytes === undefined) return undefined
-  writes.push({ start, bytes })
-  return readValue(type, new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)
+  if (value === undefined) return undefined
+  const place = new DataView(new ArrayBuffer(size))
+  writeValue(type, place, value, path)
+  writes.push((dataView) => writeValue(type, placeIn(dataView, start, size), value, path))
+  return readValue(type, place, 0, size)
 }
+
+/** The place of a value alone */
+export const placeIn = ({ buffer, byteOffset }: DataView, start: number, size: number): DataView =>
+  new DataView(buffer, byteOffset + start, size)
 
 /** What a field or an item is made from. That it is there is checked by what takes it. */
 function fillingFor({ params, writes }: Filling, key: string | number): Filling {

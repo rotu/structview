@@ -213,19 +213,19 @@ A field can have a value that it should hold: a fixed one, which the library say
 
 ### The environment
 
-For JavaScript, a basic type is what can be done with a value of it, and its size if it is fixed. Its [hooks](#hooks) are under the names that structs give them:
+For JavaScript, a basic type is what a field of it does in its place: what getting it gives, and what setting it does; and its size if it is fixed. Its [hooks](#hooks) are under the names that structs give them:
 
 ```ts
 const environment = {
   types: {
-    u8: { size: 1, read: (dv, at) => dv.getUint8(at), write: (dv, at, v) => dv.setUint8(at, v) },
+    u8: { size: 1, get: (dv, at) => dv.getUint8(at), set: (dv, at, v) => dv.setUint8(at, v) },
     u16le: {
       size: 2,
-      read: (dv, at) => dv.getUint16(at, true),
-      write: (dv, at, v) => dv.setUint16(at, v, true),
+      get: (dv, at) => dv.getUint16(at, true),
+      set: (dv, at, v) => dv.setUint16(at, v, true),
     },
     bytes: {
-      view: (dv, at, size) => new Uint8Array(dv.buffer, at, size),
+      get: (dv, at, size) => new Uint8Array(dv.buffer, at, size),
       read: (dv, at, size) => new Uint8Array(dv.buffer, at, size).slice(),
     },
   },
@@ -245,11 +245,12 @@ const environment = {
 ```
 
 - **`bind` checks it:** everything the library needs is there. In TypeScript, a type that is missing is a type error too. `Magic` needs nothing: the library says all there is to say.
-- **`read` and `write` are for a value, and `view` for something live over the bytes,** as `bytes` has: a `Uint8Array`, to change in place. A field of a type with a `view` gives that and is not set, as one that is a struct is not. If the field is `"readonly": true` it gives the value, so there is no changing what the layout depends on.
-- **A basic type need not offer all of these,** only a `read` or a `view`. One without a `write` is read-only. What a type does not offer is not there, in TypeScript either.
-- **A basic type is written with what it reads as.** One whose `write` takes something else is read-only in TypeScript.
-- **Which values are valid is for `write` to say,** by throwing. The core does not check that what it wrote reads back the same. The integers of `standard` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`, and another environment's can wrap it, as a DataView does.
-- **A basic type turns a fixed value into bytes:** its `parse` gives the value that the JSON stands for, if that is not the value itself. `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and one that its `write` throws for is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
+- **`get` and `set` are what a field's getter and setter do.** Without a `set`, it cannot be set. They are functions of a place, and `bind` makes the accessors from them: a type that made its own would be no faster, and would have to make one for each struct where a hook says the place.
+- **`set` works on the bytes as they are,** and everything that writes a value does it that way, so types can share a byte: each of two 4-bit fields leaves the other's bits. `check` sees whether writing a value would change something.
+- **A type can have a `read` and a `write` too,** if its `get` gives something live. A field of `bytes` gives a `Uint8Array` to change in place, and `read` a copy of it. A value of a struct has the copy, and so does a field that is `"readonly": true`, so there is no changing what the layout depends on.
+- **A basic type is set with what it gets.** One whose `set` takes something else is read-only in TypeScript.
+- **Which values are valid is for `set` to say,** by throwing. The core does not check that what it wrote reads back the same. The integers of `standard` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`, and another environment's can wrap it, as a DataView does.
+- **A basic type turns a fixed value into bytes:** its `parse` gives the value that the JSON stands for, if that is not the value itself. `bind` does it once for each. Checking one compares bytes, whatever the type reads as, and one that its `set` throws for is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
 - **The environment decides what values are.** One can read a `u64le` as a `bigint`, and another as a `number`. The same library binds to either.
 - **A size is a number.** A type that reads as something else, such as a `bigint`, is for the hook to turn into one.
 - **Other languages are other environments.** To declare a struct in WGSL, a basic type is its WGSL name and alignment: a struct that needs a type WGSL does not have cannot be declared in it. A declared struct has only fixed offsets, so it needs no hooks.
@@ -329,7 +330,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
 | `Packet.encode(value)` | a value | new bytes | as `write` does |
 
-- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`, and one with a field that can only be viewed has no `read`. A fixed value needs no `write`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
+- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`, but a fixed value needs no `set`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, whose layout stays. `write` takes the layout from the value, as `alloc` does, so the fields that set it must be in the value, and it must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
 - **Fixed values and those of an `onFinish` hook are the format's,** so `write` writes them itself, whatever the value has for them. So a checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
 - **What no field covers is not in a value.** Padding, and bytes after the last item of a sequence, are 0 when it is written.
@@ -352,7 +353,7 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 - **`alloc` takes the fields that say `"readonly": true`,** by name, since nothing can write them later. TypeScript infers them from the library. For a struct or an array in it, it takes what that needs, by the member's name; for an array that is a list, with what each item needs in order: `{ info: { count: 2 }, names: [{ n: 2 }, { n: 3 }] }`. One that is left out is an error. A function that turns other arguments into these, such as the sizes of a packet's parts, is an ordinary one that a program or a schema file can add, as in `Ipv4.alloc(ipv4Fields({ options: 4, payload: 8 }))`.
 - **It works sizes out with the walk that reads them,** with those fields in place of the bytes that are not there yet, and the same [hooks](#hooks). So making and reading a struct cannot disagree about where things are.
 - **A struct that takes the space it is given needs a size,** which is the second argument: `Rest.alloc({ n: 1 }, 40)`. That is one whose hook reads `c.space`. Without one it is a `RangeError`.
-- **A value that does not fit is an error:** 300 in a `u8` is a `RangeError`, and so is a fixed value, when the library is bound. That is the environment's to decide: these are what the `write` of `standard`'s types throws.
+- **A value that does not fit is an error:** 300 in a `u8` is a `RangeError`, and so is a fixed value, when the library is bound. That is the environment's to decide: these are what the `set` of `standard`'s types throws.
 - **`update` writes what is in nested structs first,** and then what the struct's own hook gives. The hook runs once, and sees the struct as it is before that. So if one of the values it gives depends on another, such as a checksum over a length that it also gives, it has to work out both. `check` reports it if it does not. A checksum among the bytes it covers must leave itself out, as IPv4's does, which counts itself as 0.
 - **`update` never writes a field that says `"readonly": true`,** since that is settled. If a hook gives another value for one, `check` reports it.
 - **They act on a whole struct,** with the structs in it. `check(p.tile)` is of that one alone.

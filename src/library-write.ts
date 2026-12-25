@@ -4,12 +4,13 @@
  *   those whose value is fixed, or given by a struct's `onFinish` hook.
  */
 
-import type { Struct } from "./core.ts"
+import { structBytes, type Struct } from "./core.ts"
 import {
   exactly,
   fieldFrame,
   frameOf,
   isList,
+  placeIn,
   type Filling,
   type Frame,
   type Part,
@@ -26,7 +27,7 @@ import {
 } from "./library-plan.ts"
 import { frameOfView, viewsOf } from "./library-shapes.ts"
 import { endOf, itemsOf } from "./library-step.ts"
-import { encodeValue, sameBytes } from "./library-values.ts"
+import { holds, readValue, writeValue } from "./library-values.ts"
 
 /**
  * The bytes of a new struct, with what it is made from and fixed values written, and the rest 0
@@ -45,9 +46,10 @@ export function allocate(
     throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
   }
   const bytes = new Uint8Array(byteLength)
-  for (const write of writes) bytes.set(write.bytes, write.start)
+  const dataView = new DataView(bytes.buffer)
+  for (const write of writes) write(dataView)
   if (plan.expects) {
-    complete(frameOf(plan, new DataView(bytes.buffer), 0, exactly(byteLength)), "", false)
+    complete(frameOf(plan, dataView, 0, exactly(byteLength)), "", false)
   }
   return bytes
 }
@@ -110,7 +112,7 @@ function writeAll(frame: Frame, values: unknown, path: string): void {
   const put = (plan: Plan, { at, size, frame: inner }: Part, value: unknown, where: string) => {
     if (plan.kind !== "basic") writeAll(inner!, value, where)
     else if (plan.fixed === undefined) {
-      bytesAt(frame, frame.byteOffset + at, size).set(encodeValue(plan.type, value, size, where))
+      writeValue(plan.type, placeIn(frame.dataView, frame.byteOffset + at, size), value, where)
     }
   }
   if (isList(frame)) {
@@ -146,7 +148,7 @@ function writeAll(frame: Frame, values: unknown, path: string): void {
 export function readAll(frame: Frame): unknown {
   const { dataView, byteOffset } = frame
   const valueOf = (plan: Plan, { at, size, frame: inner }: Part) =>
-    plan.kind === "basic" ? plan.type.read!(dataView, byteOffset + at, size) : readAll(inner!)
+    plan.kind === "basic" ? readValue(plan.type, dataView, byteOffset + at, size) : readAll(inner!)
   if (isList(frame)) return Array.from(itemsOf(frame), (part) => valueOf(frame.plan.item, part))
   return Object.fromEntries(
     frame.plan.entries.map((entry) => {
@@ -191,11 +193,8 @@ interface Place {
   /** The field, if it is one */
   readonly entry: Entry | undefined
   readonly path: string
-  readonly bytes: Uint8Array
+  readonly place: DataView
 }
-
-const bytesAt = ({ dataView }: Frame, start: number, size: number) =>
-  new Uint8Array(dataView.buffer, dataView.byteOffset + start, size)
 
 /**
  * Go through what is in a struct or an array, in order
@@ -217,8 +216,8 @@ function eachPlace(
       const path = `${prefix}${i++}`
       if (item.kind !== "basic") inner(part.frame!, `${path}.`)
       else {
-        const bytes = bytesAt(frame, frame.byteOffset + part.at, part.size)
-        place({ plan: item, entry: undefined, path, bytes })
+        const at = placeIn(frame.dataView, frame.byteOffset + part.at, part.size)
+        place({ plan: item, entry: undefined, path, place: at })
       }
     }
     return
@@ -228,8 +227,8 @@ function eachPlace(
     const path = prefix + entry.name
     if (part === undefined) continue
     if (entry.plan.kind === "basic") {
-      const bytes = bytesAt(frame, frame.byteOffset + part.at, part.size)
-      place({ plan: entry.plan, entry, path, bytes })
+      const at = placeIn(frame.dataView, frame.byteOffset + part.at, part.size)
+      place({ plan: entry.plan, entry, path, place: at })
     } else if (entry.plan.expects) inner(fieldFrame(frame, entry, part), `${path}.`)
   }
 }
@@ -237,10 +236,11 @@ function eachPlace(
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   const finished = finishedBy(frame)
   const place = (p: Place) => {
-    const { fixed } = p.plan
-    const isFixed = fixed === undefined || sameBytes(fixed, p.bytes)
-    const isFinished = !finished.has(p.entry) || holds(p, finished.get(p.entry))
-    if (!(isFixed && isFinished)) failing.push(p.path)
+    const { type, fixed } = p.plan
+    const isIn = (value: unknown) => value !== undefined && holds(type, p.place, value, p.path)
+    // Nothing is right for one that a hook gives `undefined` for
+    const isFinished = !finished.has(p.entry) || isIn(finished.get(p.entry))
+    if (!((fixed === undefined || isIn(fixed)) && isFinished)) failing.push(p.path)
   }
   // If its library says both how many items a sequence has and its size, those should agree. One
   // that its hook ends says itself what is not part of it.
@@ -255,28 +255,23 @@ function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   eachPlace(frame, prefix, place, (f, path) => checkFrame(f, path, failing))
 }
 
-/** Whether a field holds what a hook gives for it: nothing is right if that is `undefined` */
-function holds({ plan, path, bytes }: Place, value: unknown): boolean {
-  return value !== undefined && sameBytes(encodeValue(plan.type, value, bytes.length, path), bytes)
-}
-
 /** @param all Whether to write what hooks give, or only the fixed values */
 function complete(frame: Frame, prefix: string, all: boolean): void {
   const fields: Place[] = []
   const place = (p: Place) => {
-    const { fixed } = p.plan
-    if (fixed !== undefined) p.bytes.set(fixed)
+    const { type, fixed } = p.plan
+    if (fixed !== undefined) writeValue(type, p.place, fixed, p.path)
     else if (p.entry !== undefined) fields.push(p)
   }
   // What is in a struct of its own comes first: it cannot depend on what is outside
   eachPlace(frame, prefix, place, (f, path) => complete(f, path, all))
   if (!all) return
   const finished = finishedBy(frame)
-  for (const { entry, plan, path, bytes } of fields) {
+  for (const { entry, plan, path, place: at } of fields) {
     const value = finished.get(entry)
     // Not one that was decided when the struct was made
     if (value === undefined || entry!.isStatic) continue
-    bytes.set(encodeValue(plan.type, value, bytes.length, path))
+    writeValue(plan.type, at, value, path)
   }
 }
 
@@ -286,7 +281,8 @@ function finishedBy(frame: Frame): ReadonlyMap<Entry | undefined, unknown> {
   const { plan } = frame
   if (plan.kind !== "struct" || plan.onFinish === undefined) return finished
   const { name, run } = plan.onFinish
-  const values = run(viewsOf(plan).make(frame), bytesAt(frame, frame.byteOffset, frame.byteLength))
+  const view = viewsOf(plan).make(frame)
+  const values = run(view, structBytes(view))
   if (typeof values !== "object" || values === null) {
     throw new TypeError(
       `The hook ${name} must give an object for ${plan.path}, not ${String(values)}`,

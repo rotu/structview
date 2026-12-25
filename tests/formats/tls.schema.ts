@@ -64,9 +64,9 @@ export const tls = {
 const types = {
   "tls.u24be": {
     size: 3,
-    read: (dataView: DataView, byteOffset: number): number =>
+    get: (dataView: DataView, byteOffset: number): number =>
       dataView.getUint8(byteOffset) * 0x10000 + dataView.getUint16(byteOffset + 1),
-    write(dataView: DataView, byteOffset: number, value: number): void {
+    set(dataView: DataView, byteOffset: number, value: number): void {
       dataView.setUint8(byteOffset, value >>> 16)
       dataView.setUint16(byteOffset + 1, value)
     },

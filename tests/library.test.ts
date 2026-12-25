@@ -169,9 +169,9 @@ describe("copying a view out", () => {
         ...environment.types,
         u16le: {
           size: 2,
-          read: (dv: DataView, at: number) => double(u16le.read(dv, at)),
+          get: (dv: DataView, at: number) => double(u16le.get(dv, at)),
           // What it writes reads back the same, and a fixed value is mapped as others are
-          write: (dv: DataView, at: number, value: number) => u16le.write(dv, at, value / 2),
+          set: (dv: DataView, at: number, value: number) => u16le.set(dv, at, value / 2),
           parse: (value: unknown) => double(value as number),
         },
       },
@@ -183,7 +183,7 @@ describe("copying a view out", () => {
     })
     // and what is not a number can be read as one
     const named = {
-      types: { u8: { ...u8, read: (dv: DataView, at: number) => `#${u8.read(dv, at)}` } },
+      types: { u8: { ...u8, get: (dv: DataView, at: number) => `#${u8.get(dv, at)}` } },
     }
     const points = { types: { Point: packets.types.Point } } as const
     const p = toObject(bind(points, named).Point.view(new Uint8Array([1, 2])))
@@ -1522,31 +1522,21 @@ describe("a value, apart from a view", () => {
 
   test("a type offers what all that is in it does", () => {
     const { u8 } = standard.types
-    const view = (dv: DataView, at: number, size: number) => new Uint8Array(dv.buffer, at, size)
-    const write = (dv: DataView, at: number, value: Uint8Array) => dv.setUint8(at, value[0]!)
-    const types = {
-      u8,
-      // Any of these can be left out, but not both `read` and `view`
-      only_read: { size: 1, read: () => 5 },
-      only_view: { size: 1, view },
-      no_read: { size: 1, view, write },
-    }
+    const types = { u8, only_get: { size: 1, get: () => 5 } }
     const one = <const T extends string>(type: T) =>
       ({ type: "struct", size: 1, fields: { a: { at: 0, type } } }) as const
     const lists = {
       All: one("u8"),
-      Read: one("only_read"),
-      View: one("only_view"),
-      Write: one("no_read"),
+      Read: one("only_get"),
       Reads: { type: "array", of: "Read", length: 1, stride: 1 },
-      // A fixed value needs no `write`
+      // A fixed value needs no `set`
       Fixed: {
         type: "struct",
         size: 1,
-        fields: { a: { at: 0, type: "raw", value: new Uint8Array([5]) as never } },
+        fields: { a: { at: 0, type: "only_get", value: new Uint8Array([5]) as never } },
       },
     } as const
-    const bound = bind({ types: lists }, { types: { ...types, raw: { size: 1, read: () => 5 } } })
+    const bound = bind({ types: lists }, { types })
     const offers = Object.fromEntries(
       Object.entries(bound).map(([name, type]) => [
         name,
@@ -1556,8 +1546,6 @@ describe("a value, apart from a view", () => {
     expect(offers).toEqual({
       All: ["view", "read", "write", "encode"],
       Read: ["view", "read"],
-      View: ["view"],
-      Write: ["view", "write", "encode"],
       Reads: ["view", "read"],
       Fixed: ["view", "read", "write", "encode"],
     })
@@ -1567,15 +1555,40 @@ describe("a value, apart from a view", () => {
     expectTypeOf(bound.Reads).toExtend<ValueReader<{ a: number }[]>>()
     expectTypeOf(bound.Read).not.toHaveProperty("write")
     expectTypeOf(bound.Reads).not.toHaveProperty("write")
-    expectTypeOf(bound.View).not.toHaveProperty("read")
-    expectTypeOf(bound.View).not.toHaveProperty("write")
-    expectTypeOf(bound.Write).not.toHaveProperty("read")
     expectTypeOf(bound.Fixed).toHaveProperty("write")
-    bound.View.view(new Uint8Array(1)).a.fill(0)
-    expect([...bound.Write.encode({ a: new Uint8Array([6]) })]).toEqual([6])
+  })
 
-    const S = { ...one("only_view"), fields: { a: { at: 0, type: "only_view", readonly: true } } }
-    expect(() => bind({ types: { S } } as const, { types } as never)).toThrow(/S.a is read-only/)
+  test("fields can share a byte, each with its own bits", () => {
+    const bits = (shift: number) => ({
+      size: 1,
+      get: (dv: DataView, at: number) => (dv.getUint8(at) >> shift) & 15,
+      set: (dv: DataView, at: number, value: number) =>
+        dv.setUint8(at, (dv.getUint8(at) & ~(15 << shift)) | (value << shift)),
+    })
+    const S = {
+      type: "struct",
+      size: 2,
+      fields: {
+        version: { at: 0, type: "high", value: 4 },
+        size: { at: 0, type: "low", readonly: true },
+        a: { at: 1, type: "high" },
+        b: { at: 1, type: "low" },
+      },
+    } as const
+    const { S: Bound } = bind({ types: { S } } as const, {
+      types: { high: bits(4), low: bits(0) },
+    })
+    const value = { version: 4, size: 5, a: 6, b: 7 }
+    expect([...Bound.encode(value)]).toEqual([0x45, 0x67])
+    expect(Bound.read(new Uint8Array([0x45, 0x67]))).toEqual(value)
+    const s = Bound.alloc({ size: 5 })
+    s.b = 7
+    s.a = 6
+    expect([...structBytes(s)]).toEqual([0x45, 0x67])
+    expect(check(s)).toEqual([])
+    const wrong = new Bound(new Uint8Array([0x15, 0x67]))
+    expect(check(wrong)).toEqual(["version"])
+    expect([...structBytes(update(wrong))]).toEqual([0x45, 0x67])
   })
 
   test("what the layout depends on cannot be changed through a view", () => {
@@ -1906,20 +1919,20 @@ describe("check and update", () => {
   })
 })
 
-describe("what a basic type's write takes", () => {
-  test("is what its read gives, whatever that is; or it cannot be set", () => {
-    const read = (dv: DataView, at: number) => new Date(dv.getUint32(at) * 1000)
+describe("what a basic type's set takes", () => {
+  test("is what its get gives, whatever that is; or it cannot be set", () => {
+    const get = (dv: DataView, at: number) => new Date(dv.getUint32(at) * 1000)
     const types = {
       time: {
         size: 4,
-        read,
-        write: (dv: DataView, at: number, value: Date) => dv.setUint32(at, value.getTime() / 1000),
+        get,
+        set: (dv: DataView, at: number, value: Date) => dv.setUint32(at, value.getTime() / 1000),
       },
       /** Not a Date */
       seconds: {
         size: 4,
-        read,
-        write: (dv: DataView, at: number, value: number) => dv.setUint32(at, value),
+        get,
+        set: (dv: DataView, at: number, value: number) => dv.setUint32(at, value),
       },
     }
     const Log = {
@@ -1937,10 +1950,10 @@ describe("what a basic type's write takes", () => {
     expect(set).toBeTypeOf("function")
   })
 
-  test("one without a write is filled with bytes", () => {
+  test("one without a set is filled with bytes", () => {
     const tag = {
       size: 2,
-      read: (dv: DataView, at: number) => dv.getUint16(at).toString(16),
+      get: (dv: DataView, at: number) => dv.getUint16(at).toString(16),
     }
     const S = {
       type: "struct",
@@ -1989,33 +2002,33 @@ describe("the environment says which values are valid", () => {
     const dv = new DataView(new ArrayBuffer(8))
     for (const [name, [min, max]] of Object.entries(limits)) {
       const type = standard.types[name as keyof typeof limits] as {
-        read(dv: DataView, at: number): unknown
-        write(dv: DataView, at: number, value: unknown): void
+        get(dv: DataView, at: number): unknown
+        set(dv: DataView, at: number, value: unknown): void
       }
       const one = typeof min === "bigint" ? 1n : 1
       for (const value of [min, max]) {
-        type.write(dv, 0, value)
-        expect(type.read(dv, 0)).toBe(value)
+        type.set(dv, 0, value)
+        expect(type.get(dv, 0)).toBe(value)
       }
-      expect(() => type.write(dv, 0, (min as number) - (one as number))).toThrow(RangeError)
-      expect(() => type.write(dv, 0, (max as number) + (one as number))).toThrow(RangeError)
+      expect(() => type.set(dv, 0, (min as number) - (one as number))).toThrow(RangeError)
+      expect(() => type.set(dv, 0, (max as number) + (one as number))).toThrow(RangeError)
     }
   })
 
   test("text does not hold what reads as its end", () => {
     const { cstring, utf8 } = standard.types
     const dv = new DataView(new ArrayBuffer(4))
-    expect(() => cstring.write(dv, 0, "a\0b", 4)).toThrow(/cstring cannot hold/)
-    expect(() => utf8.write(dv, 0, "a\0", 4)).toThrow(/utf8 cannot hold/)
-    utf8.write(dv, 0, "a\0b", 4)
-    expect(utf8.read(dv, 0, 4)).toBe("a\0b")
+    expect(() => cstring.set(dv, 0, "a\0b", 4)).toThrow(/cstring cannot hold/)
+    expect(() => utf8.set(dv, 0, "a\0", 4)).toThrow(/utf8 cannot hold/)
+    utf8.set(dv, 0, "a\0b", 4)
+    expect(utf8.get(dv, 0, 4)).toBe("a\0b")
   })
 
   test("another environment's wrap", () => {
     const u8 = {
       size: 1,
-      read: (dv: DataView, at: number) => dv.getUint8(at),
-      write: (dv: DataView, at: number, value: number) => dv.setUint8(at, value),
+      get: (dv: DataView, at: number) => dv.getUint8(at),
+      set: (dv: DataView, at: number, value: number) => dv.setUint8(at, value),
     }
     const bound = bind(library, { types: { u8 } })
     const s = bound.S.alloc()
@@ -2040,9 +2053,7 @@ describe("binding checks a library", () => {
     const broken = { types: { u8: { size: 1 } } }
     const S = { type: "struct", size: 1, fields: { a: { at: 0, type: "u8" } } } as const
     // @ts-expect-error it cannot be read
-    expect(() => bind({ types: { S } }, broken)).toThrow(
-      /type u8 has neither a read nor a view function/,
-    )
+    expect(() => bind({ types: { S } }, broken)).toThrow(/type u8 has no get function/)
     const { u8: _, ...types } = environment.types
     // @ts-expect-error u8 is missing
     expect(() => bind(packets, { ...environment, types })).toThrow(/has a type u8/)
@@ -2073,8 +2084,8 @@ describe("binding checks a library", () => {
     } as const
     const text = {
       size: 1,
-      read: (dv: DataView, at: number) => `${dv.getUint8(at)}`,
-      write: (dv: DataView, at: number, value: string) => dv.setUint8(at, Number(value)),
+      get: (dv: DataView, at: number) => `${dv.getUint8(at)}`,
+      set: (dv: DataView, at: number, value: string) => dv.setUint8(at, Number(value)),
     }
     const first = { types: standard.types, hooks: { both: () => ({ a: "1" }), one: () => 1 } }
     const all = extend(first, { types: { u8: text }, hooks: { both: () => ({ a: "2" }) } })

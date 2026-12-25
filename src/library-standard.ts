@@ -41,22 +41,22 @@ const textEncoder = new TextEncoder()
 /** A basic type of a fixed size */
 export interface Scalar<T, Size extends number> {
   readonly size: Size
-  read(dataView: DataView, byteOffset: number): T
-  write(dataView: DataView, byteOffset: number, value: T): void
+  get(dataView: DataView, byteOffset: number): T
+  set(dataView: DataView, byteOffset: number, value: T): void
   /** For a fixed value. A 64-bit integer that JSON cannot write exactly is text. */
   parse?(value: unknown): T
 }
 /** Text, of the size its place gives it */
 export interface Text {
   readonly size?: undefined
-  read(dataView: DataView, byteOffset: number, byteLength: number): string
-  write(dataView: DataView, byteOffset: number, value: string, byteLength: number): void
+  get(dataView: DataView, byteOffset: number, byteLength: number): string
+  set(dataView: DataView, byteOffset: number, value: string, byteLength: number): void
 }
 /** Bytes, of the size their place gives them */
 export interface Bytes {
   readonly size?: undefined
   /** The bytes themselves, to change in place */
-  view(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
+  get(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
   /** A copy of them */
   read(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
   write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number): void
@@ -90,7 +90,7 @@ function scalar<T, const Size extends number>(
 ): Scalar<T, Size> {
   // The field factories' functions, which take no `this`
   // oxlint-disable-next-line typescript/unbound-method
-  return Object.freeze({ size, read: type.decode, write: type.encode, ...(parse && { parse }) })
+  return Object.freeze({ size, get: type.decode, set: type.encode, ...(parse && { parse }) })
 }
 
 /** An integer of up to 32 bits. Another number is an error, where a DataView would wrap it. */
@@ -104,7 +104,7 @@ function int<const Size extends number>(
   const max = min + count - 1
   return Object.freeze({
     ...scalar(type, size),
-    write(dataView: DataView, byteOffset: number, value: number) {
+    set(dataView: DataView, byteOffset: number, value: number) {
       if (!(Number.isInteger(value) && min <= value && value <= max)) throwCannotHold(name, value)
       type.encode(dataView, byteOffset, value)
     },
@@ -116,7 +116,7 @@ function int64(name: string, type: ScalarType<bigint>): Scalar<bigint, 8> {
   const isSigned = name.startsWith("i")
   return Object.freeze({
     ...scalar(type, 8, bigint),
-    write(dataView: DataView, byteOffset: number, value: bigint) {
+    set(dataView: DataView, byteOffset: number, value: bigint) {
       const wrapped = isSigned ? BigInt.asIntN(64, value) : BigInt.asUintN(64, value)
       if (wrapped !== value) throwCannotHold(name, value)
       type.encode(dataView, byteOffset, value)
@@ -134,11 +134,11 @@ const region = (dataView: DataView, byteOffset: number, byteLength: number) =>
 /** @param endOf Where the text ends in its bytes */
 function text(name: string, endOf: (bytes: Uint8Array) => number): Text {
   return Object.freeze({
-    read(dataView: DataView, byteOffset: number, byteLength: number) {
+    get(dataView: DataView, byteOffset: number, byteLength: number) {
       const bytes = region(dataView, byteOffset, byteLength)
       return textDecoder.decode(bytes.subarray(0, endOf(bytes)))
     },
-    write(dataView: DataView, byteOffset: number, value: string, byteLength: number) {
+    set(dataView: DataView, byteOffset: number, value: string, byteLength: number) {
       if (typeof value !== "string") throw new TypeError("Expected a string")
       const encoded = textEncoder.encode(value)
       if (byteLength < encoded.length) {
@@ -220,7 +220,7 @@ export const standard: {
     f64le: scalar(f64, 8, number),
     f64be: scalar(f64be, 8, number),
     bytes: Object.freeze({
-      view: region,
+      get: region,
       read: (dataView: DataView, byteOffset: number, byteLength: number) =>
         region(dataView, byteOffset, byteLength).slice(),
       write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number) {

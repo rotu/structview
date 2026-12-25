@@ -48,11 +48,11 @@ export const glb = {
 const types = {
   /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
   "glb.json": {
-    read: (dataView: DataView, byteOffset: number, byteLength: number): string =>
+    get: (dataView: DataView, byteOffset: number, byteLength: number): string =>
       new TextDecoder()
         .decode(new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength))
         .trimEnd(),
-    write(dataView: DataView, byteOffset: number, value: string, byteLength: number): void {
+    set(dataView: DataView, byteOffset: number, value: string, byteLength: number): void {
       const text = new TextEncoder().encode(value)
       if (byteLength < text.length) {
         throw new RangeError(`The JSON is ${text.length} bytes, too long for ${byteLength}`)
