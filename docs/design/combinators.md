@@ -120,11 +120,12 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 
 ### Hooks
 
-What data cannot say about a struct is in functions of the environment's, **hooks**. The struct names them, so its data says that they are there, and several structs can share one. The key says when a hook runs, and always starts with `on`; the name says what it works out. There are two:
+What data cannot say about a struct is in functions of the environment's, **hooks**. The struct, or the sequence, names them, so its data says that they are there, and several structs can share one. The key says when a hook runs, and always starts with `on`; the name says what it works out. There are three:
 
 |  | When it runs | What it does |
 | --- | --- | --- |
 | `onLayout` | when a struct is read or made, after the fields that the library places | places the others, and says where the struct ends |
+| `onNext` | when a sequence's items are gone through | says where the item after another is, or that there is none |
 | `onFinish` | when asked, by `check` or `update` | gives what fields should hold, now that the rest are filled in |
 
 - **An `onLayout` hook is given the struct's fields,** by name. It places each field without an `at`, and then knows where that ends, so parts that each give their own size are placed one after another:
@@ -171,37 +172,6 @@ What data cannot say about a struct is in functions of the environment's, **hook
 - **An `onFinish` hook changes nothing:** it gives values, and `bind`'s code decides what to do with them.
 - **It is given a view of the struct, and its bytes,** and gives an object with the values that fields should hold, by name: `{ sum: 153 }`. It gives those of its own fields, and not of what is in a struct in it, which has hooks of its own. Fields it leaves out are not its concern.
 - **`undefined` says that a field is wrong, and that there is no telling what it should be:** `version` in a packet of an unknown version. `check` reports it, and `update` leaves it.
-
-### Hooks for each field (a trial)
-
-In place of one `onLayout` for a struct, each field that the library does not place can name a hook of its own. IPv4 and TLS are written this way, and the other formats with `onLayout`, to compare the two. One of them is to go.
-
-|  | When it runs | What it gives |
-| --- | --- | --- |
-| `onPlace`, of a field | when a struct is read or made | where the field is: `at`, and what the data does not say of its size |
-| `onSize`, of a struct | after its fields have their places | its size, if the data does not say it |
-
-```ts
-Text: {
-  type: "struct",
-  onSize: "text_size",
-  fields: {
-    length: { at: 0, type: "u8" },
-    data: { type: "utf8", onPlace: "text_data" },
-  },
-},
-```
-
-```ts
-text_data: ({ length }) => ({ at: length.end, size: length.value }),
-text_size: ({ data }) => data.end,
-```
-
-- **A field's size is settled where the field is,** by the data or its hook. Neither hook is told the space that the struct is given, so no field takes its size from what it is in, and a struct has the same layout wherever it is. What this gives up is a layout that depends on the size of a buffer, such as a report whose last field is there if there is room for it. If it is kept, `c.space`, `alloc`'s size, and `readRest` can go.
-- **Hooks are given the struct's fields, each in its place.** Reading one that has a hook runs that first, once. So the fields can be listed in any order, and there is no `place` to call or to forget. Fields that depend on each other in a circle are a `TypeError` when a struct is read or made.
-- **A field without an `at` or a hook is an error when the library is bound.** With `onLayout`, one that the hook forgets is found when a struct is read or made.
-- **An optional field's hook gives `undefined`** if it is not there.
-- **There are more hooks, and each is smaller:** three for IPv4's layout in place of one, and seven for TLS in place of three. Many structs need one that only says that they end where their last field does.
 
 ### What fields should hold
 
@@ -425,6 +395,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Regions | **One sizing primitive.** A region is a size (fixed, or a hook's to give) and a way to read its bytes: as a basic type without a size of its own, as a struct (Kaitai's substream), or as the items of an array or a sequence. |
 | Variable sizes | **Data gets into a layout only when a hook reads it,** from a field that has its place. There is no separate length-field declaration. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
+| Who places a field | **Its struct,** in one `onLayout` hook for all of them. A hook for each field (`onPlace`) and one for the struct's size (`onSize`) were tried on IPv4, TCP and TLS. They ran in whatever order they needed, so no field could be forgotten, but a layout was spread over many small functions (seven for TLS, where there are three), and the library had to sort them and find circles. A struct places its fields together, in order, and can choose between layouts. |
 | Fields that set the layout | **Like any other,** and a view keeps the layout it was made with. They were read-only once, to keep a view and its layout from disagreeing. That could not be enforced, since fields can overlap and anyone can write to the buffer, and views are safe without it: their bounds do not move. |
 | Writing | **Alloc, edit, update**: give the fields that the layout depends on and get a view, with its fixed values written; set the rest in place; then `update(view)` writes the values worked out from others, and the fixed ones again. |
 | Later-version fields | `"optional": true`, and the struct's hook places it if the space given covers it. A new version that should be a separate type is a new struct of the same fields plus more. |

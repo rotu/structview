@@ -12,9 +12,9 @@ import type { MixinFromProps } from "./types.ts"
 // The data
 
 /**
- * A struct. It is declared under a name: other types refer to it by that. It says its size, or has
- * an `onSize` hook that gives it. Or it has an `onLayout` hook, which gives where it ends, and
- * places its fields in place of their own hooks.
+ * A struct. It is declared under a name: other types refer to it by that. It says its size, and
+ * where each of its fields is; or it has an `onLayout` hook, which gives where it ends, and places
+ * the fields that do not say.
  */
 export type StructExpression = {
   readonly type: "struct"
@@ -22,28 +22,18 @@ export type StructExpression = {
   readonly onFinish?: string
 } & (
   | {
-      /** Its fields, by name. Each says where it is, or has a hook that does. */
+      /** Its fields, by name */
       readonly fields: { readonly [name: string]: PlacedField }
       /** Its size in bytes. Its fields need not fill it. */
       readonly size: number
-      readonly onSize?: never
-      readonly onLayout?: never
-    }
-  | {
-      /** Its fields, by name. Each says where it is, or has a hook that does. */
-      readonly fields: { readonly [name: string]: PlacedField }
-      /** The environment's hook that gives its size, from its fields */
-      readonly onSize: string
-      readonly size?: never
       readonly onLayout?: never
     }
   | {
       /** Its fields, by name */
-      readonly fields: { readonly [name: string]: FieldDeclaration & { readonly onPlace?: never } }
+      readonly fields: { readonly [name: string]: FieldDeclaration }
       /** The environment's hook that places the fields without an `at`, and ends the struct */
       readonly onLayout: string
       readonly size?: never
-      readonly onSize?: never
     }
 )
 /**
@@ -91,22 +81,13 @@ export interface NamedExpression {
 export type TypeExpression = ArrayExpression | SequenceExpression | NamedExpression
 
 export type FieldDeclaration = TypeExpression & {
-  /** Where it starts, from the start of the struct. Without one, a hook says. */
+  /** Where it starts, from the start of the struct. Without one, the struct's hook says. */
   readonly at?: number
-  /**
-   * The environment's hook that says where it is, from the other fields: where it starts, and what
-   * the library does not say of its size
-   */
-  readonly onPlace?: string
   /** Whether the hook can leave it out. It has no `at`. */
   readonly optional?: boolean
 }
-/** A field that says where it is, or has a hook of its own that does */
-export type PlacedField = FieldDeclaration &
-  (
-    | { readonly at: number; readonly onPlace?: never; readonly optional?: never }
-    | { readonly onPlace: string; readonly at?: never }
-  )
+/** A field that says where it is */
+export type PlacedField = FieldDeclaration & { readonly at: number; readonly optional?: never }
 
 /** A format, as plain data */
 export interface Library {
@@ -157,19 +138,6 @@ type WithHook<T, Kind extends string, Name> = {
   [K in keyof T]: Name extends HookName<T[K], Kind> ? T[K] : never
 }[keyof T]
 
-/** The fields of the struct `D` that name an `onPlace` hook */
-type PlacedBy<D, Name> = D extends { readonly fields: infer F }
-  ? { [K in keyof F]: Name extends HookName<F[K], "onPlace"> ? F[K] : never }[keyof F]
-  : never
-/** The names of the `onPlace` hooks of the fields in the struct `D` */
-type PlaceHookName<D> = D extends { readonly fields: infer F }
-  ? HookName<F[keyof F], "onPlace">
-  : never
-/** The structs of the types `T` with a field that names an `onPlace` hook */
-type WithPlaceHook<T, Name> = {
-  [K in keyof T]: Name extends PlaceHookName<T[K]> ? T[K] : never
-}[keyof T]
-
 /** The sequences in the types `T`, wherever they are written */
 type SequencesIn<T> = T extends { readonly fields: infer F }
   ? SequencesIn<F[keyof F]>
@@ -195,14 +163,6 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
         ) => LayoutEnd
       } & {
         /**
-         * Says where a field is: `undefined` for an optional one that is not there. It is the same
-         * for reading a struct and for making one.
-         */
-        readonly [Name in PlaceHookName<T[keyof T]>]: (
-          fields: PlacedFields<L, E, WithPlaceHook<T, Name>>,
-        ) => PlaceOf<L, E, PlacedBy<WithPlaceHook<T, Name>, Name>>
-      } & {
-        /**
          * Says where the item of a sequence after another starts, from the start of the sequence:
          * not before that one ends. `undefined`, if that was the last. It is the same for reading a
          * sequence and for making one.
@@ -210,11 +170,6 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
         readonly [Name in HookName<SequencesIn<T[keyof T]>, "onNext">]: (
           previous: Placed<L, E, ItemsBefore<SequencesIn<T[keyof T]>, Name>>,
         ) => { readonly at: number } | undefined
-      } & {
-        /** Gives the size of a struct */
-        readonly [Name in HookName<T[keyof T], "onSize">]: (
-          fields: PlacedFields<L, E, WithHook<T, "onSize", Name>>,
-        ) => number
       } & {
         /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
         readonly [Name in HookName<T[keyof T], "onFinish">]: (
@@ -231,9 +186,9 @@ export type EnvironmentFor<L, T> = { readonly types: T } & ([
   ? { readonly hooks?: object }
   : {
       /**
-       * The functions that structs name as their `onSize`, `onLayout` and `onFinish`, and fields as
-       * their `onPlace`. All but `onFinish` run each time a struct is read or made, so they must do
-       * the same for the same values.
+       * The functions that structs name as their `onLayout` and `onFinish`, and sequences as their
+       * `onNext`. All but `onFinish` run each time a struct is read or made, and can run more than
+       * once, so they must do the same for the same values.
        */
       readonly hooks: HooksFor<L, { readonly types: T }>
     })
@@ -481,20 +436,6 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
        */
       readonly space: number
     }
-  : never
-
-/**
- * What the `onPlace` hooks of the fields in the struct `D` are given, and its `onSize` hook: its
- * fields, by name, each in its place. To read one from this is to place it first, if it has a hook
- * too: so they can depend on each other in any order, but not in a circle.
- */
-export type PlacedFields<L, E, D> = D extends { readonly fields: infer F }
-  ? { readonly [K in keyof F]: PlacedMember<L, E, F[K]> }
-  : never
-
-/** What the `onPlace` hook of the field `F` gives */
-type PlaceOf<L, E, F> = F extends unknown
-  ? PlaceOptions<Resolved<L, E, F>, L, E> | IfOptional<F, undefined>
   : never
 
 /** A field that the hook is to place */

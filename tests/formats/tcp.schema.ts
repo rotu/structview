@@ -4,14 +4,14 @@
  *   data, and its hooks, which JSON cannot hold, are beside it: `bind(tcp, extend(standard,
  *   tcpEnvironment))`.
  */
-import type { FieldsOf } from "#src/library-standard.ts"
+import type { LayoutContext } from "#src/library-standard.ts"
 
 /** The format, as data */
 export const tcp = {
   types: {
     Tcp: {
       type: "struct",
-      onSize: "tcp_header_size",
+      onLayout: "tcp_header",
       fields: {
         source_port: { at: 0, type: "u16be" },
         destination_port: { at: 2, type: "u16be" },
@@ -23,43 +23,41 @@ export const tcp = {
         window: { at: 14, type: "u16be" },
         checksum: { at: 16, type: "u16be" },
         urgent: { at: 18, type: "u16be" },
-        options: { type: "Options", onPlace: "tcp_options" },
+        options: { type: "Options" },
       },
     },
     Options: { type: "sequence", of: "Option", onNext: "tcp_next_option" },
     /** The kinds 0 (the end) and 1 (padding) are a byte alone. The rest say their length. */
     Option: {
       type: "struct",
-      onSize: "tcp_option_size",
+      onLayout: "tcp_option",
       fields: {
         kind: { at: 0, type: "u8" },
-        length: { type: "u8", optional: true, onPlace: "tcp_option_length" },
-        data: { type: "bytes", optional: true, onPlace: "tcp_option_data" },
+        length: { type: "u8", optional: true },
+        data: { type: "bytes", optional: true },
       },
     },
   },
 } as const
 
-type OptionFields = FieldsOf<typeof tcp, "Option">
-
 /** What `tcp` needs of its environment, besides the standard types */
 export const tcpEnvironment = {
   hooks: {
-    tcp_header_size: ({ options }: FieldsOf<typeof tcp, "Tcp">): number => options.end,
-    tcp_options: ({ data_offset }: FieldsOf<typeof tcp, "Tcp">): { at: number; to: number } => ({
-      at: 20,
-      to: (data_offset.value >> 4) * 4,
-    }),
+    tcp_header: ({
+      fields: { data_offset, options },
+    }: LayoutContext<typeof tcp, "Tcp">): { end: number } =>
+      options.place({ at: 20, to: (data_offset.value >> 4) * 4 }),
     tcp_next_option: (previous: {
       readonly end: number
-      readonly fields: OptionFields
+      readonly fields: { readonly kind: { readonly value: number } }
     }): { at: number } | undefined =>
       previous.fields.kind.value === 0 ? undefined : { at: previous.end },
-    tcp_option_length: ({ kind }: OptionFields): { at: number } | undefined =>
-      1 < kind.value ? { at: 1 } : undefined,
     /** The length counts the kind and itself */
-    tcp_option_data: ({ length }: OptionFields): { at: number; size: number } | undefined =>
-      length && { at: 2, size: length.value! - 2 },
-    tcp_option_size: ({ kind, data }: OptionFields): number => (data ?? kind).end,
+    tcp_option(c: LayoutContext<typeof tcp, "Option">): { end: number } {
+      const { kind, data } = c.fields
+      if (kind.value <= 1) return kind
+      const length = c.fields.length.place({ at: 1 })
+      return data.place({ at: 2, size: length.value - 2 })
+    },
   },
 }

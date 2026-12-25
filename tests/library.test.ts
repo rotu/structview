@@ -4,7 +4,7 @@
  */
 import { toObject, assign, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
 import { bind, extend, type ValueReader, type ValueWriter } from "#src/library-bind.ts"
-import { standard, type FieldsOf, type LayoutContext } from "#src/library-standard.ts"
+import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { remainder } from "#src/library-shapes.ts"
 import { check, update } from "#src/library-write.ts"
 import type { ArrayView, Library, SequenceView, SettableItems } from "#src/library.ts"
@@ -391,9 +391,7 @@ describe("the walk", () => {
 
     const unsized = { types: { S: { type: "struct", fields: { a } } } } as const
     // @ts-expect-error nothing works it out from the fields
-    expect(() => bind(unsized, standard)).toThrow(
-      /S must say its size, or have an onSize or an onLayout hook/,
-    )
+    expect(() => bind(unsized, standard)).toThrow(/S must say its size, or have an onLayout hook/)
     const short = { types: { S: { type: "struct", size: 1, fields: { a } } } } as const
     expect(() => bind(short, standard)).toThrow(/S\.a ends at 2, but S at 1/)
   })
@@ -924,7 +922,7 @@ describe("an onLayout hook", () => {
     fails({ onLayout: "hook", size: 4, fields: {} }, /S says its size, but its onLayout hook/)
     fails(
       { size: 4, fields: { text } },
-      /S\.text does not say where it is: it needs an "at" or an onPlace hook/,
+      /S\.text does not say where it is: it needs an "at", or its struct an onLayout/,
     )
     fails(
       { onLayout: "hook", fields: { a: { at: 0, type: "bytes" } } },
@@ -937,26 +935,23 @@ describe("an onLayout hook", () => {
   })
 })
 
-describe("fields with onPlace hooks", () => {
+describe("an optional field that the hook places", () => {
   const { types } = standard
   const library = {
     types: {
       Text: {
         type: "struct",
-        onSize: "text_size",
-        fields: {
-          length: { at: 0, type: "u8" },
-          data: { type: "utf8", onPlace: "text_data" },
-        },
+        onLayout: "text",
+        fields: { length: { at: 0, type: "u8" }, data: { type: "utf8" } },
       },
       // Listed in another order than they are in
       Person: {
         type: "struct",
-        onSize: "person_size",
+        onLayout: "person",
         fields: {
-          note: { type: "Text", optional: true, onPlace: "after_email" },
-          email: { type: "Text", onPlace: "after_city" },
-          city: { type: "Text", onPlace: "after_name" },
+          note: { type: "Text", optional: true },
+          email: { type: "Text" },
+          city: { type: "Text" },
           name: { at: 1, type: "Text" },
           has_note: { at: 0, type: "bool" },
         },
@@ -964,22 +959,20 @@ describe("fields with onPlace hooks", () => {
       People: { type: "sequence", of: "Person", length: 2 },
     },
   } as const
-  type TextFields = FieldsOf<typeof library, "Text">
-  type PersonFields = FieldsOf<typeof library, "Person">
   const hooks = {
-    text_data: ({ length }: TextFields) => ({ at: length.end, size: length.value }),
-    text_size: ({ data }: TextFields) => data.end,
-    after_name: ({ name }: PersonFields) => ({ at: name.end }),
-    after_city: ({ city }: PersonFields) => ({ at: city.end }),
-    after_email: ({ has_note, email }: PersonFields) =>
-      has_note.value ? { at: email.end } : undefined,
-    person_size: ({ email, note }: PersonFields) => (note ?? email).end,
+    text: ({ fields: { length, data } }: LayoutContext<typeof library, "Text">) =>
+      data.place({ at: length.end, size: length.value }),
+    person({ fields: { has_note, name, ...f } }: LayoutContext<typeof library, "Person">) {
+      const city = f.city.place({ at: name.end })
+      const email = f.email.place({ at: city.end })
+      return has_note.value ? f.note.place({ at: email.end }) : email
+    },
   }
-  const { Text, Person, People } = bind(library, { types, hooks })
+  const { Person, People } = bind(library, { types, hooks })
   const plain = new Uint8Array([0, 2, 72, 105, 0, 1, 33])
   const noted = new Uint8Array([1, 2, 72, 105, 0, 1, 33, 2, 79, 75])
 
-  test("are placed in the order they need, whatever order they are listed in", () => {
+  test("is there if it is placed, whatever order the fields are listed in", () => {
     const { name, city, email, note } = new Person(plain)
     expect([name.data, city.data, email.data, note]).toEqual(["Hi", "", "!", undefined])
     expect(new Person(noted).note?.data).toBe("OK")
@@ -987,7 +980,7 @@ describe("fields with onPlace hooks", () => {
     expect([...two].map((p) => p.note?.data)).toEqual([undefined, "OK"])
   })
 
-  test("are the same when a struct is made, measured, or cut off", () => {
+  test("is the same when a struct is made, measured, or cut off", () => {
     const lengths = { name: { length: 2 }, city: { length: 0 }, email: { length: 1 } }
     const made = Person.alloc({ has_note: true, ...lengths, note: { length: 2 } })
     expect(structBytes(assign(made, toObject(new Person(noted))))).toEqual(noted)
@@ -1001,101 +994,6 @@ describe("fields with onPlace hooks", () => {
       expect(() => new Person(noted.subarray(0, i))).toThrow(RangeError)
     }
     expect(Person.measure(noted)).toBe(10)
-  })
-
-  test("each runs once, however many others read the field", () => {
-    let runs = 0
-    const counted = {
-      ...hooks,
-      after_name(fields: PersonFields) {
-        runs += 1
-        return hooks.after_name(fields)
-      },
-      person_size: ({ city, email, note }: PersonFields) => Math.max(city.end, (note ?? email).end),
-    }
-    expect(new (bind(library, { types, hooks: counted }).Person)(noted).city.length).toBe(0)
-    expect(runs).toBe(1)
-  })
-
-  test("cannot depend on each other in a circle", () => {
-    const circle = { ...hooks, after_name: ({ email }: PersonFields) => ({ at: email.end }) }
-    const { Person } = bind(library, { types, hooks: circle })
-    expect(() => new Person(plain)).toThrow(
-      /Where Person\.email is depends on itself: email > city > email/,
-    )
-  })
-
-  test("can be in a struct that says its size", () => {
-    const table = {
-      types: {
-        Table: {
-          type: "struct",
-          size: 6,
-          fields: {
-            offset: { at: 0, type: "u8" },
-            entry: { type: "u16be", onPlace: "at_offset" },
-          },
-        },
-        Tables: { type: "array", of: "Table", length: 2, stride: 6 },
-      },
-    } as const
-    const { Tables } = bind(table, {
-      types,
-      hooks: { at_offset: ({ offset }) => ({ at: offset.value }) },
-    })
-    const bytes = new Uint8Array([1, 0, 7, 0, 0, 0, 4, 0, 0, 0, 0, 8])
-    expect([...Tables.view(bytes)].map((t) => t.entry)).toEqual([7, 8])
-    bytes[0] = 5
-    expect(() => Tables.view(bytes).item(0)).toThrow(RangeError)
-  })
-
-  test("are typed: each gives what the library does not say", () => {
-    expectTypeOf<PersonFields["has_note"]["value"]>().toBeBoolean()
-    expectTypeOf<undefined>().toExtend<PersonFields["note"]>()
-    expectTypeOf<undefined>().not.toExtend<PersonFields["email"]>()
-    const wrong = () => [
-      // @ts-expect-error nothing says how long the text is
-      bind(library, { types, hooks: { ...hooks, text_data: () => ({ at: 1 }) } }),
-      // @ts-expect-error it is not optional
-      bind(library, { types, hooks: { ...hooks, after_name: () => undefined } }),
-      // @ts-expect-error a size is a number
-      bind(library, { types, hooks: { ...hooks, text_size: () => "1" } }),
-      // @ts-expect-error a field there is not
-      ({ nope }: PersonFields) => nope,
-      // @ts-expect-error a struct is not a value
-      ({ name }: PersonFields) => name.value,
-    ]
-    expect(wrong).toBeTypeOf("function")
-    const text = (given: unknown) => () => {
-      const other = { ...hooks, text_data: () => given }
-      const { Text } = bind(library as unknown as Library, { types, hooks: other } as never) as any
-      return new Text(new Uint8Array([1, 65]))
-    }
-    expect(text(undefined)).toThrow(/hook text_data must say where Text\.data is, as \{ at: 8 \}/)
-    expect(text({ at: 1 })).toThrow(/would take the rest of the space: give it a size/)
-    expect(text({ size: 1 })).toThrow(/The offset of Text\.data is undefined/)
-    expect(new Text(new Uint8Array([1, 65])).data).toBe("A")
-  })
-
-  test("are checked when the library is bound", () => {
-    const fails = (S: object, error: RegExp) => {
-      const other = { types: { S: { type: "struct", ...S } } }
-      const given = { hook: () => ({ at: 0 }) }
-      expect(() => bind(other as unknown as Library, { types, hooks: given } as never)).toThrow(
-        error,
-      )
-    }
-    const at = { at: 0, type: "u8" }
-    const placed = { type: "u8", onPlace: "hook" }
-    fails({ size: 1, fields: { a: { type: "u8" } } }, /S\.a does not say where it is/)
-    fails({ onSize: "hook", fields: { a: { type: "u8" } } }, /S\.a does not say where it is/)
-    fails({ size: 1, fields: { a: { type: "u8", onPlace: "no" } } }, /no hook no, which S\.a names/)
-    fails({ onSize: "no", fields: { at } }, /no hook no, which S names/)
-    fails({ size: 1, fields: { a: { ...placed, at: 0 } } }, /S\.a has an onPlace hook and an "at"/)
-    fails({ onLayout: "hook", fields: { a: placed } }, /S\.a has an onPlace hook and a struct with/)
-    fails({ size: 1, onSize: "hook", fields: { at } }, /S says its size, but has an onSize hook/)
-    fails({ onLayout: "hook", onSize: "hook", fields: { at } }, /S has an onSize hook, but its/)
-    fails({ fields: { a: placed } }, /S must say its size, or have an onSize/)
   })
 })
 
@@ -1194,18 +1092,17 @@ describe("an array has a stride, and a sequence has none", () => {
   test("check reports a length and a size that do not agree", () => {
     const Sized = {
       type: "struct",
-      onSize: "all",
+      onLayout: "two",
       fields: {
         size: { at: 0, type: "u8" },
-        names: { type: "sequence", of: "Name", onPlace: "two" },
+        names: { type: "sequence", of: "Name" },
       },
     } as const
     const { Sized: Both } = bind({ types: { Name, Sized } } as const, {
       types,
       hooks: {
         name_text,
-        two: ({ size }) => ({ at: 1, size: size.value, length: 2 }),
-        all: ({ names }) => names.end,
+        two: ({ fields: { size, names } }) => names.place({ at: 1, size: size.value, length: 2 }),
       },
     })
     const s = new Both(new Uint8Array([4, 1, 65, 0, 9]))
@@ -1430,27 +1327,26 @@ describe("a value, apart from a view", () => {
       },
       Shape: {
         type: "struct",
-        onSize: "shape_size",
+        onLayout: "shape",
         onFinish: "shape_sum",
         fields: {
           magic: { at: 0, type: "u8", value: 7 },
           count: { at: 1, type: "u8" },
           sum: { at: 2, type: "u16be" },
           key: { at: 4, type: "bytes", size: 2 },
-          points: { type: "array", of: "Point", stride: 4, onPlace: "shape_points" },
+          points: { type: "array", of: "Point", stride: 4 },
         },
       },
       Points: { type: "sequence", of: "Point" },
       Bytes: { type: "array", of: "u8", stride: 1, length: 3 },
     },
   } as const
-  type Fields = FieldsOf<typeof library, "Shape">
   const { Shape, Point, Points, Bytes } = bind(
     library,
     extend(standard, {
       hooks: {
-        shape_size: ({ points }: Fields) => points.end,
-        shape_points: ({ count }: Fields) => ({ at: 6, length: count.value }),
+        shape: ({ fields: { count, points } }: LayoutContext<typeof library, "Shape">) =>
+          points.place({ at: 6, length: count.value }),
         shape_sum: ({ points }: { points: Iterable<{ x: number }> }) => ({
           sum: [...points].reduce((sum, { x }) => sum + x, 0),
         }),
@@ -1591,18 +1487,17 @@ describe("a value, apart from a view", () => {
   test("a layout can depend on a field through another one over the same bytes", () => {
     const S = {
       type: "struct",
-      onSize: "all",
+      onLayout: "counted",
       fields: {
         count: { at: 0, type: "u16be" },
         low: { at: 1, type: "u8" },
-        items: { type: "array", of: "u8", stride: 1, onPlace: "counted" },
+        items: { type: "array", of: "u8", stride: 1 },
       },
     } as const
     const { S: Bound } = bind({ types: { S } } as const, {
       types: standard.types,
       hooks: {
-        all: ({ items }) => items.end,
-        counted: ({ low }) => ({ at: 2, length: low.value }),
+        counted: ({ fields: { low, items } }) => items.place({ at: 2, length: low.value }),
       },
     })
     expect([...Bound.encode({ count: 3, items: [7, 8, 9] })]).toEqual([0, 3, 7, 8, 9])
@@ -2193,7 +2088,7 @@ describe("binding checks a library", () => {
 
   test("every field has a place and a size, unless its struct has a hook to give them", () => {
     const S = (fields: object) => ({ S: { type: "struct", size: 4, fields } })
-    const place = /S\.b does not say where it is: it needs an "at" or an onPlace hook/
+    const place = /S\.b does not say where it is: it needs an "at", or its struct an onLayout/
     const size = /S\.b does not say its size: leave its "at" to a hook too/
     fails(S({ n, b: { type: "u8" } }), place)
     fails(S({ n, b: { at: 1, type: "bytes" } }), size)
@@ -2203,7 +2098,7 @@ describe("binding checks a library", () => {
     const types = standard.types
     const hooks = { end: () => ({ end: 1 }) }
     expect(() => bind(library as unknown as Library, { types, hooks } as never)).toThrow(
-      /S\.b has no fixed size, so its struct needs an onSize hook/,
+      /S\.b has no fixed size, so its struct needs an onLayout hook/,
     )
     fails(S({ n, b: { at: 1, type: "u8", optional: true } }), /S\.b is optional, so its "at" is/)
     // JavaScript would put it first

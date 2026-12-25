@@ -2,14 +2,14 @@
  * @file An IPv4 packet (RFC 791): the library, which is plain data, and its hooks, which JSON
  *   cannot hold. Bind it with `extend(standard, ipv4Environment)`.
  */
-import type { FieldsOf } from "#src/library-standard.ts"
+import type { LayoutContext } from "#src/library-standard.ts"
 
 /** The format, as data */
 export const ipv4 = {
   types: {
     Ipv4: {
       type: "struct",
-      onSize: "ipv4_size",
+      onLayout: "ipv4_layout",
       onFinish: "ipv4_checksum",
       fields: {
         version_ihl: { at: 0, type: "u8" },
@@ -22,28 +22,25 @@ export const ipv4 = {
         header_checksum: { at: 10, type: "u16be" },
         source: { at: 12, type: "u32be" },
         destination: { at: 16, type: "u32be" },
-        options: { type: "bytes", onPlace: "ipv4_options" },
-        payload: { type: "bytes", onPlace: "ipv4_payload" },
+        options: { type: "bytes" },
+        payload: { type: "bytes" },
       },
     },
   },
 } as const
 
-type Ipv4Fields = FieldsOf<typeof ipv4, "Ipv4">
-
 /** What `ipv4` needs of its environment, besides the standard types */
 export const ipv4Environment = {
   hooks: {
     /** The low nibble of the first byte is the header's length in 32-bit words */
-    ipv4_options: ({ version_ihl, destination }: Ipv4Fields): { at: number; to: number } => ({
-      at: destination.end,
-      to: (version_ihl.value & 0xf) * 4,
-    }),
-    ipv4_payload: ({ options, total_length }: Ipv4Fields): { at: number; to: number } => ({
-      at: options.end,
-      to: total_length.value,
-    }),
-    ipv4_size: ({ total_length }: Ipv4Fields): number => total_length.value,
+    ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
+      const { version_ihl, total_length, destination, payload } = c.fields
+      const options = c.fields.options.place({
+        at: destination.end,
+        to: (version_ihl.value & 0xf) * 4,
+      })
+      return payload.place({ at: options.end, to: total_length.value })
+    },
     /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
     ipv4_checksum(
       view: { readonly options: Uint8Array; readonly header_checksum: number },

@@ -1,9 +1,9 @@
 /**
  * @file From a plan and some bytes to a frame, which says where everything is in those bytes. What
  *   a struct or an array becomes is in library-shapes.ts. The fields that the library places come
- *   first. Then hooks place the others: each its own (`onPlace`), or a struct's `onLayout` all of
- *   them, through `FieldPlace`. Making a struct is the same walk, over bytes that are 0: what each
- *   field is to hold is written as soon as it has a place, so what a hook reads is there.
+ *   first. Then its `onLayout` hook places the others, through `FieldPlace`. Making a struct is the
+ *   same walk, over bytes that are 0: what each field is to hold is written as soon as it has a
+ *   place, so what a hook reads is there.
  */
 
 import {
@@ -131,8 +131,7 @@ function structFrame(
     parts.push(e.at === undefined ? undefined : partOf(frame, filling, e, e.plan, e.at))
   }
   let size: number
-  if (extents !== undefined) size = fixedSize!
-  else if (onLayout === undefined) size = settle(frame, parts, filling)
+  if (onLayout === undefined) size = fixedSize!
   else size = runLayout(frame, space, parts, filling, onLayout)
   if (most < size) throwTooShort(path, size, most)
   for (const { name, index, path: field } of entries) {
@@ -294,84 +293,7 @@ export function itemFrame(array: ArrayFrame, index: number): Frame {
 export const isList = (frame: Frame): frame is ListFrame => frame.plan.kind !== "struct"
 
 // ---------------------------------------------------------------------------------------------
-// Fields with hooks of their own
-
-/** A struct whose fields' hooks are placing them */
-interface Settling {
-  readonly struct: StructFrame
-  readonly placing: Placing
-  /** The fields whose hooks have run, or are running: some may turn out not to be there */
-  readonly begun: Entry[]
-  /** Those that are running, each for the one before it */
-  readonly open: Entry[]
-}
-const SETTLING: unique symbol = Symbol("structview.settling")
-type SettlingFields = { readonly [SETTLING]: Settling }
-
-/** Have the hook of each field that has one place it, in the order they need, and give the size */
-function settle(
-  struct: StructFrame,
-  parts: (Part | undefined)[],
-  filling: Filling | undefined,
-): number {
-  const { path, entries, fixedSize, onSize } = struct.plan
-  const settling: Settling = { struct, placing: { parts, filling }, begun: [], open: [] }
-  const Fields = settlingFields(struct.plan)
-  const fields = new Fields(settling)
-  for (const e of entries) if (e.onPlace !== undefined) settleField(fields, e)
-  return onSize === undefined ? fixedSize! : sizeOf(onSize.run(fields), `The size of ${path}`)
-}
-
-/** Place a field, if its hook has not */
-function settleField(fields: SettlingFields, e: Entry): void {
-  const { struct, placing, begun, open } = fields[SETTLING]
-  if (open.includes(e)) {
-    const circle = [...open.slice(open.indexOf(e)), e].map(({ name }) => name).join(" > ")
-    throw new TypeError(`Where ${e.path} is depends on itself: ${circle}`)
-  }
-  if (begun.includes(e)) return
-  begun.push(e)
-  open.push(e)
-  const { name, run } = e.onPlace!
-  const place = run(fields) as Place | undefined
-  open.pop()
-  if (place === undefined && e.optional) return
-  if (typeof place !== "object" || place === null) {
-    throw new TypeError(
-      `The hook ${name} must say where ${e.path} is, as { at: 8 }, not ${JSON.stringify(place)}`,
-    )
-  }
-  putAt(struct, placing, e, place)
-}
-
-const settlingClasses = new WeakMap<StructPlan, new (settling: Settling) => SettlingFields>()
-
-/**
- * What the hooks of a struct's fields are given: the fields, by name. To get one is to place it, if
- * it has a hook too. A class for each struct, so that making one makes no getters.
- */
-function settlingFields(plan: StructPlan): new (settling: Settling) => SettlingFields {
-  let Fields = settlingClasses.get(plan)
-  if (Fields === undefined) {
-    Fields = class {
-      readonly [SETTLING]: Settling
-      constructor(settling: Settling) {
-        this[SETTLING] = settling
-      }
-    }
-    for (const e of plan.entries) {
-      Object.defineProperty(Fields.prototype, e.name, {
-        get(this: SettlingFields) {
-          if (e.onPlace !== undefined) settleField(this, e)
-          const { struct } = this[SETTLING]
-          return struct.parts[e.index] && new FieldPlace(struct, e, undefined)
-        },
-      })
-    }
-    settlingClasses.set(plan, Fields)
-  }
-  return Fields
-}
+// What hooks are given
 
 /** What an `onNext` hook is given: where the item before is in the sequence, and its fields */
 export function previousPlace({ at, size, frame }: Part): object {
@@ -405,9 +327,6 @@ function placeNumber(value: number, name: string, { path }: Entry): number {
   if (Number.isSafeInteger(value) && 0 <= value) return value
   return sizeOf(value, `The ${name} of ${path}`)
 }
-
-// ---------------------------------------------------------------------------------------------
-// What an `onLayout` hook is given
 
 /** Have a struct's hook place the fields that the library does not, and say where it ends */
 function runLayout(
