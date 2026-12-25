@@ -1884,7 +1884,7 @@ describe("binding checks a library", () => {
       types: { S: { type: "struct", size: 1, fields: { a: { type: "u8" } } } },
     } as const
     // @ts-expect-error it is a type error too
-    expect(() => bind(unplaced, standard)).toThrow(/S\.a has no fixed place/)
+    expect(() => bind(unplaced, standard)).toThrow(/S\.a does not say where it is/)
   })
 
   test("a type takes only what its kind does", () => {
