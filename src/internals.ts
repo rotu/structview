@@ -27,7 +27,7 @@ export const COUNT: unique symbol = Symbol("structview.count")
 
 /**
  * The names of the fields that set a struct's layout, on the prototype of a view of a library's
- * struct (see library-shapes.ts): `encode` cannot change them
+ * struct (see library-shapes.ts): `assign` cannot change them
  */
 export const STATIC_FIELDS: unique symbol = Symbol("structview.staticFields")
 

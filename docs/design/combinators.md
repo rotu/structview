@@ -314,7 +314,7 @@ new Packet(bytes).farthest
 
 The library still names no class, so the types stay data; the class is what `bind` makes of one. `new` views a source that holds exactly one struct, and `Packet.readPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
 
-**There is one object model, a view, live over the bytes,** and `decode(view)` copies one out into plain objects and arrays. An earlier draft had interpretations, which said what a struct and an array become, so that the same walk could make other things of them. The only other thing it made was what `decode` gives.
+**There is one object model, a view, live over the bytes,** and `toObject(view)` copies one out into plain objects and arrays. An earlier draft had interpretations, which said what a struct and an array become, so that the same walk could make other things of them. The only other thing it made was what `toObject` gives.
 
 **Later, when something needs it:** the environment will give the classes for nested structs, as it gives the meaning of every other name, so `packet.origin` could be a class of the program's own. It is not in the draft. One thing to settle then: such a class would extend the one `bind` gives, which does not exist until the environment does.
 
@@ -393,7 +393,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Topic | Decision |
 | --- | --- |
 | Declaring types | A format is a **library**, written as plain data, with its functions beside it (see [Schema files](#schema-files)). There is no other way to declare one for now (see [Kept out](later.md#kept-out-of-the-core-for-now)). |
-| Values as objects | **`decode(view)` and `encode(view, values)` are ordinary functions,** which copy values between a struct and a JavaScript object, recursively. They use a struct's properties and know nothing of layouts, so they work on any struct, one from `defineStruct` too, and are no part of the core. `encode` changes no layout: arrays and bytes keep their length, a read-only field must have the value it has, and it skips the fields that `update` writes. To keep a struct whose buffer will be reused, copying its bytes and viewing the copy does as well. |
+| Values as objects | **`toObject(view)` and `assign(view, values)` are ordinary functions,** which copy values between a struct and a JavaScript object, recursively. They use a struct's properties and know nothing of layouts, so they work on any struct, one from `defineStruct` too, and are no part of the core. `assign` changes no layout: arrays and bytes keep their length, a read-only field must have the value it has, and it skips the fields that `update` writes. To keep a struct whose buffer will be reused, copying its bytes and viewing the copy does as well. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. It is made when a library is bound, and is not part of the API, so it can change. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. Generated classes are no faster in the first case and still slower than the lookup in the second (88 ns). These were measured on the code before libraries. |
 | What making a struct takes | **`alloc` takes no other fields' values** than the read-only ones: it makes the struct, writes those and the fixed values, and the caller fills in the rest on the view. So nothing needs to run a hook backwards. |
 | Positions and sizes of structs | **A position is a number, or the hook's to give.** `"at"` gives a member's, from the struct's start, and a member without one is placed by the hook. There is no way to say in the data that a member starts where another ends: the `onLayout` hook does that, and can align it. A hook can give where a member's place ends in place of its size. Members may overlap. A struct has the `size` it says, or ends where its hook says: its members must fit in that, and bytes past them are not read. |
@@ -423,7 +423,7 @@ Making a view fails if the space given is shorter than the layout needs.
 
 What it leaves out, and what is not decided, is in [what may come later](later.md).
 
-`src/library.ts` and the files beside it. The package does not export it; `decode` and `encode` it does.
+`src/library.ts` and the files beside it. The package does not export it; `toObject` and `assign` it does.
 
 - **It has** libraries, `bind`, the ready-made environment (`standard`), struct classes, `alloc`, `check`, `update`, and `measure`; and reading and writing [streams](#streams). IPv4, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as [schema files](#schema-files), with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is; so is an offset that would be negative.

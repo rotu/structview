@@ -1,5 +1,5 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
-import { decode, structByteLength, structBytes } from "#src/mod.ts"
+import { toObject, structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
@@ -127,7 +127,7 @@ describe("a StreamReader", () => {
   test("gives the items of the sequence that all the bytes would be", async () => {
     const items = await all(new StreamReader([messageBytes]).readAll(Message))
     expectTypeOf(items).toEqualTypeOf<InstanceType<typeof Message>[]>()
-    expect(items.map((m) => decode(m))).toEqual(decode(Messages.read(messageBytes)))
+    expect(items.map((m) => toObject(m))).toEqual(toObject(Messages.read(messageBytes)))
     // Each has a buffer of its own
     expect(items.map((m) => structBytes(m).buffer.byteLength)).toEqual(items.map(structByteLength))
   })

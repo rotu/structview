@@ -127,4 +127,4 @@ console.log(packet.address.toString(16), [...packet.samples]) // c0ffee [0.5, -2
    - It implicitly allows C-style `union`s for free.
    - Different languages and compilers have different expectations for alignment and spacing of fields.
 3. ~~Be careful using `TypedArray`s. They have an alignment requirement relative to their underlying `ArrayBuffer`.~~ For arrays of numbers, use a scalar array such as `defineArray({ of: u16 })` instead: it can start at any byte offset, in either byte order.
-4. `Struct` classes define properties on the prototype, _not_ on the instance. That means spread syntax (`x = {...s}`) and `JSON.stringify(s)` will _not_ reflect inherited fields. Use `decode(s)` for a plain object of a struct's values, and `encode(s, values)` to write one back.
+4. `Struct` classes define properties on the prototype, _not_ on the instance. That means spread syntax (`x = {...s}`) and `JSON.stringify(s)` will _not_ reflect inherited fields. Use `toObject(s)` for a plain object of a struct's values, and `assign(s, values)` to write one back.

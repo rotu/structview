@@ -2,7 +2,7 @@
  * @file A TLS 1.3 ClientHello, read and written through its schema file. Four parts in a row each
  *   start with their own length, so where one is depends on the bytes of all those before it.
  */
-import { decode, encode, structBytes, structByteLength } from "#src/mod.ts"
+import { toObject, assign, structBytes, structByteLength } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { StreamReader } from "#src/library-stream.ts"
@@ -76,7 +76,7 @@ describe("TLS ClientHello", () => {
       expect([...copy.extensions.data].map((e) => e.length)).toEqual(
         [...hello.extensions.data].map((e) => e.length),
       )
-      encode(copy, decode(hello))
+      assign(copy, toObject(hello))
       expect(structBytes(copy)).toEqual(bytes)
     }
   })
@@ -97,7 +97,7 @@ describe("TLS ClientHello", () => {
       for (const options of [{ size: 145 }, {}]) {
         const read = await all(new StreamReader(chunks).readItems(Extensions, options))
         expectTypeOf(read[0]!.type).toBeNumber()
-        expect(read.map((e) => decode(e))).toEqual(whole.map((e) => decode(e)))
+        expect(read.map((e) => toObject(e))).toEqual(whole.map((e) => toObject(e)))
       }
       const short = new StreamReader(chunks).readItems(Extensions, { size: 160 })
       await expect(all(short)).rejects.toThrow(/The stream ends/)

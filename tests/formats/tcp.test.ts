@@ -2,7 +2,7 @@
  * @file A TCP header, read and written through its schema file. Its options end at one that says
  *   so, or where their place does, so there can be bytes after them that are not options.
  */
-import { decode, structBytes, structByteLength } from "#src/mod.ts"
+import { toObject, structBytes, structByteLength } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { remainder } from "#src/library-shapes.ts"
 import { standard } from "#src/library-standard.ts"
@@ -71,7 +71,7 @@ describe("TCP", () => {
     const made = Tcp.alloc({ data_offset: 0x70, options })
     expect(structBytes(made)).toEqual(header([3, 3, 0, 0, 0, 0, 0, 0]))
     expect(remainder(made.options).length).toBe(4)
-    expect(decode(made).options.length).toBe(2)
+    expect(toObject(made).options.length).toBe(2)
     expect(() => Tcp.alloc({ data_offset: 0x50, options })).toThrow(RangeError)
   })
 

@@ -4,7 +4,7 @@
  *   says what is in the buffer, so a library made from it when the file is read gives the
  *   vertices.
  */
-import { decode, structByteLength, structBytes } from "#src/mod.ts"
+import { toObject, structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { StreamReader } from "#src/library-stream.ts"
@@ -125,7 +125,7 @@ describe("GLB", () => {
       },
     } as const
     const read = bind(mesh, standard).Vertices.read([...glb.chunks][0]!.data)
-    expect(decode(read)).toEqual(vertices)
+    expect(toObject(read)).toEqual(vertices)
     read.item(2).position.z = 2
     expect(new DataView(bytes.buffer).getFloat32(bytes.length - 8, true)).toBe(2)
   })
@@ -183,7 +183,7 @@ describe("GLB", () => {
     const input = new StreamReader(Array.from(bytes.subarray(12), (byte) => new Uint8Array([byte])))
     expect((await input.read(Json))?.data).toBe("{}")
     const chunks = await all(input.readItems(Chunks))
-    expect(chunks.map((c) => decode(c))).toEqual(decode(new Glb(bytes)).chunks)
+    expect(chunks.map((c) => toObject(c))).toEqual(toObject(new Glb(bytes)).chunks)
     // One that is too large is not waited for
     const large = new StreamReader([new Uint8Array([255, 255, 255, 255, 0, 0, 0, 0])], {
       maxSize: 99,

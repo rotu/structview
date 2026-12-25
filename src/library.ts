@@ -378,7 +378,7 @@ export type ArrayView<Item, Written = never> = SequenceView<Item> & {
 export interface SettableItems<Written> {
   /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
   setItem(index: number, value: Written): void
-  /** Write every item from as many values, as `encode` does */
+  /** Write every item from as many values, as `assign` does */
   set(values: Iterable<Written> & { readonly length: number }): void
 }
 
