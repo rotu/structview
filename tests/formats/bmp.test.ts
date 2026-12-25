@@ -101,14 +101,6 @@ describe("BMP", () => {
     expect(structByteLength(bmp)).toBe(14 + 124 + 2 * 12)
   })
 
-  test("pixels that start in the headers are an error", () => {
-    const bytes = bitmapBytes(pixels)
-    bytes[10] = 50
-    expect(() => Bitmap.readPrefix(bytes)).toThrow(
-      /Bitmap\.rows is at 50, which is in info, which ends at 54/,
-    )
-  })
-
   test("an image of another depth is reported", () => {
     const bytes = bitmapBytes(pixels)
     bytes[28] = 32

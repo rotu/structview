@@ -77,10 +77,7 @@ export type TypeExpression = StructExpression | ArrayExpression | NamedExpressio
 
 /** What a field says besides its type */
 export interface Placement {
-  /**
-   * Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says.
-   * Fields must not overlap.
-   */
+  /** Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says. */
   readonly at?: Value
   /** Where its place ends, from the start of the struct, in place of a `size` */
   readonly to?: Value
@@ -96,24 +93,10 @@ export type FieldDeclaration = TypeExpression & Placement
 /** A field that says where it is */
 export type PlacedField = FieldDeclaration & { readonly at: Value }
 
-/**
- * A type the environment reads and writes. Without a size, its place gives it one. A library can
- * use one that it does not declare; saying its size checks the environment's, and tells a reader of
- * the library alone.
- */
-export interface BasicDeclaration {
-  readonly size?: number
-  readonly type?: never
-}
-/**
- * What a library says of a name: that the environment gives its meaning, or, with a `type`, what it
- * is made of, which needs nothing from the environment
- */
-export type TypeDeclaration = BasicDeclaration | TypeExpression
-
 /** A format, as plain data */
 export interface Library {
-  readonly types: { readonly [name: string]: TypeDeclaration }
+  /** The types that are made of others, by name. The rest are the environment's. */
+  readonly types: { readonly [name: string]: TypeExpression }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -121,7 +104,7 @@ export interface Library {
 
 /** How a basic type is read and written. Offsets are from the start of the DataView. */
 export interface BasicType {
-  /** Its size in bytes, which must be the one the library declares */
+  /** Its size in bytes. Without one, its place gives it one. */
   readonly size?: number
   read(dataView: DataView, byteOffset: number, byteLength: number): unknown
   /** Without one, the type is read-only */
@@ -133,20 +116,11 @@ export interface BasicType {
   parse?(value: unknown): unknown
 }
 
-/**
- * The types an environment must have for the library `L`: those that it declares as basic, and
- * those that it uses and does not declare
- */
+/** The types an environment must have for the library `L`: those that it uses and does not declare */
 export type TypesFor<L> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
     ? unknown
-    : {
-        readonly [
-          K in
-            | { [D in keyof T]: T[D] extends { readonly type: unknown } ? never : D }[keyof T]
-            | (Exclude<NamesIn<T[keyof T]>, keyof T> & string)
-        ]: BasicType
-      }
+    : { readonly [K in Exclude<NamesIn<T[keyof T]>, keyof T> & string]: BasicType }
   : unknown
 
 type HookName<D, Kind extends string> = D extends {
@@ -546,13 +520,11 @@ type SizeOption<L, E, F, D> =
 type HasSize<L, E, T> = T extends string
   ? Named<L, T> extends { readonly type: unknown }
     ? HasSize<L, E, Named<L, T>>
-    : Named<L, T> extends { readonly size: number }
-      ? true
-      : [InEnvironment<E, T>] extends [never] // for a hook written apart from the environment
-        ? false
-        : InEnvironment<E, T> extends { readonly size: number }
-          ? true
-          : false
+    : [InEnvironment<E, T>] extends [never] // for a hook written apart from the environment
+      ? false
+      : InEnvironment<E, T> extends { readonly size: number }
+        ? true
+        : false
   : T extends { readonly fields: unknown }
     ? false
     : T extends { readonly size: unknown }

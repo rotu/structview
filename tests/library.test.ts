@@ -225,7 +225,7 @@ describe("the interpretations agree", () => {
     const named = {
       types: { u8: { ...u8, read: (dv: DataView, at: number) => `#${u8.read(dv, at)}` } },
     }
-    const points = { types: { u8: { size: 1 }, Point: packets.types.Point } } as const
+    const points = { types: { Point: packets.types.Point } } as const
     const p = bind(points, named, object).Point.read(new Uint8Array([1, 2]))
     expect(p).toEqual({ x: "#1", y: "#2" })
     expectTypeOf(p).toEqualTypeOf<{ x: string; y: string }>()
@@ -248,7 +248,6 @@ describe("an interpretation says only what a struct and an array become", () => 
     const levels = (value: unknown) => (typeof value === "number" && value < 10 ? value : 0)
     const nested = {
       types: {
-        u16le: { size: 2 },
         Row: {
           type: "struct",
           fields: { cells: { at: 0, type: "array", of: "u16le", length: 2 } },
@@ -436,7 +435,6 @@ describe("json", () => {
 
 // ---- where things are ---------------------------------------------------------------------------
 
-const u8 = { size: 1 }
 const n = { at: 0, type: "u8", readonly: true } as const
 
 /** Read a struct of these fields, over the basic types, whose `layout` places those left to it */
@@ -494,35 +492,9 @@ describe("the walk", () => {
     }
   })
 
-  test("members that a hook places must not turn out to overlap", () => {
-    const fields = { n, a: { type: "u16le" }, b: { at: 3, type: "u8" } }
-    const layout = (c: any) => {
-      c.fields.a.place({ at: c.fields.n.value })
-      return { end: 4 }
-    }
-    expect(readFields(fields, [1, 5, 0, 7], layout)).toEqual({ n: 1, a: 5, b: 7 })
-    expect(() => readFields(fields, [0, 5, 0, 7], layout)).toThrow(
-      /S\.a is at 0, which is in n, which ends/,
-    )
-    expect(() => readFields(fields, [2, 5, 0, 7], layout)).toThrow(
-      /S\.b is at 3, which is in a, which ends/,
-    )
-    // one with no bytes is in nothing
-    const text = { type: "utf8" }
-    const z = { at: 1, type: "u8" }
-    const empty = ({ fields: f }: any) => {
-      f.text.place({ at: 1, size: f.n.value })
-      return { end: 2 }
-    }
-    expect(readFields({ n, text, z }, [0, 7], empty)).toEqual({ n: 0, text: "", z: 7 })
-    expect(() => readFields({ n, text, z }, [1, 7], empty)).toThrow(RangeError)
-  })
-
   test("a struct can give its own size, which a member that takes the rest fills", () => {
     const library = {
       types: {
-        u8,
-        bytes: {},
         S: { type: "struct", size: 3, fields: { a: n, rest: { at: 1, type: "bytes" } } },
         V: {
           type: "struct",
@@ -579,7 +551,6 @@ describe("the walk", () => {
   test("a place of a given size holds a struct that fills it", () => {
     const library = {
       types: {
-        u8,
         Pair: {
           type: "struct",
           vars: ["$space"],
@@ -629,8 +600,6 @@ describe("the walk", () => {
   test("an array of structs whose size a field outside them gives", () => {
     const library = {
       types: {
-        u8,
-        bytes: {},
         Row: {
           type: "struct",
           vars: ["$w"],
@@ -694,8 +663,6 @@ describe("an onLayout hook", () => {
   } as const
   const people = {
     types: {
-      u8,
-      utf8: {},
       Text,
       Person: {
         type: "struct",
@@ -781,8 +748,6 @@ describe("an onLayout hook", () => {
     const Header = { type: "struct", fields: { size: { at: 1, type: "u8", readonly: true } } }
     const library = {
       types: {
-        u8,
-        bytes: {},
         Header,
         Outer: { type: "struct", fields: { header: { at: 1, type: "Header" } } },
         S: {
@@ -826,9 +791,6 @@ describe("an onLayout hook", () => {
   test("is typed: only a field that is read-only has a value, and one is placed once", () => {
     const library = {
       types: {
-        u8,
-        u64le: { size: 8 },
-        utf8: {},
         Tag: { type: "utf8", size: 4, value: "TAG " },
         S: {
           type: "struct",
@@ -924,7 +886,6 @@ describe("an onLayout hook", () => {
   test("gives what it places the vars that takes", () => {
     const library = {
       types: {
-        u8,
         Row: {
           type: "struct",
           vars: ["$width"],
@@ -1002,7 +963,6 @@ test("an onFinish hook can be used by several structs", () => {
   const { types } = standard
   const shared = {
     types: {
-      u8,
       A: { type: "struct", onFinish: "zero", fields: { n: { at: 0, type: "u8" } } },
       B: {
         type: "struct",
@@ -1036,7 +996,6 @@ describe("vars", () => {
   test("a struct takes them from the one around it, and by itself from its caller", () => {
     const library = {
       types: {
-        u8,
         Leaf,
         Pair: {
           type: "struct",
@@ -1085,7 +1044,6 @@ describe("vars", () => {
   test("a hook reads them, and what it places has them, or what it gives instead", () => {
     const library = {
       types: {
-        u8,
         Leaf,
         S: {
           type: "struct",
@@ -1253,7 +1211,6 @@ describe("check and update", () => {
   test("list what does not hold by path, in items and nested structs too", () => {
     const library = {
       types: {
-        u8,
         Item: {
           type: "struct",
           onFinish: "item",
@@ -1301,7 +1258,6 @@ describe("check and update", () => {
   test("what a hook gives can depend on something else it gives", () => {
     const library = {
       types: {
-        u8,
         Inner: {
           type: "struct",
           onFinish: "inner",
@@ -1349,7 +1305,7 @@ describe("check and update", () => {
       fields: { sum: { at: 0, type: "u8" }, a: { at: 1, type: "u8" } },
     } as const
     const hooks = { sum: (_view: object, bytes: Uint8Array) => ({ sum: sum(bytes) }) }
-    const view = new (bind({ types: { u8, S } }, { types, hooks }).S)(new Uint8Array([0, 1]))
+    const view = new (bind({ types: { S } }, { types, hooks }).S)(new Uint8Array([0, 1]))
     expect(() => update(view)).toThrow(/hook sum gives another value for sum each time/)
   })
 
@@ -1359,7 +1315,7 @@ describe("check and update", () => {
       onFinish: "four",
       fields: { n: { at: 0, type: "u8", readonly: true } },
     } as const
-    const { S: Bound } = bind({ types: { u8, S } }, { types, hooks: { four: () => ({ n: 4 }) } })
+    const { S: Bound } = bind({ types: { S } }, { types, hooks: { four: () => ({ n: 4 }) } })
     const s = Bound.alloc({ n: 2 })
     expect(check(update(s))).toEqual(["n"])
     expect(s.n).toBe(2)
@@ -1379,7 +1335,7 @@ describe("check and update", () => {
       },
     } as const
     const checked = (given: unknown) => {
-      const { S: Bound } = bind({ types: { u8, Inner, S } } as const, {
+      const { S: Bound } = bind({ types: { Inner, S } } as const, {
         types,
         hooks: { give: () => given as { a: number } },
       })
@@ -1394,7 +1350,7 @@ describe("check and update", () => {
     expect(checked({ list: [0] })).toThrow(/gives list, which is not a value/)
     const wrong = { give: () => ({ inner: { a: 0 } }) }
     // @ts-expect-error a type error too
-    expect(() => bind({ types: { u8, Inner, S } } as const, { types, hooks: wrong })).not.toThrow()
+    expect(() => bind({ types: { Inner, S } } as const, { types, hooks: wrong })).not.toThrow()
   })
 
   test("fixed values are written as JSON can", () => {
@@ -1439,13 +1395,16 @@ describe("binding checks a library", () => {
     expect(() => bind(library, standard as never, object)).toThrow(error)
   }
 
-  test("a basic type is the environment's, and what the library says of one must agree", () => {
+  test("everything it uses is there", () => {
     fails(
       { S: { type: "struct", fields: { a: { at: 0, type: "u24" } } } },
       /Neither the library nor the environment has a type u24/,
     )
-    fails({ angle: { size: 2 } }, /The environment has no basic type angle/)
-    fails({ u8: { size: 2 } }, /u8 has 2 bytes in the library, but 1 bytes in the environment/)
+    fails({ u8: { size: 1 } }, /u8 has no type/)
+    const broken = { types: { u8: { size: 1 } } }
+    const S = { type: "struct", fields: { a: { at: 0, type: "u8" } } } as const
+    // @ts-expect-error it cannot be read
+    expect(() => bind({ types: { S } }, broken)).toThrow(/type u8 has no read function/)
     const { u8: _, ...types } = environment.types
     // @ts-expect-error u8 is missing
     expect(() => bind(packets, { ...environment, types })).toThrow(/has a type u8/)
@@ -1455,23 +1414,16 @@ describe("binding checks a library", () => {
     )
   })
 
-  test("a library need not declare the basic types that it uses", () => {
-    const S = {
-      type: "struct",
-      fields: { a: { at: 0, type: "u16le" }, b: { at: 2, type: "array", of: "u64le", length: 1 } },
-    } as const
-    const declared = { types: { u16le: { size: 2 }, S } } as const
-    for (const library of [{ types: { S } } as const, declared]) {
-      const s = bind(library, standard).S.alloc()
-      expectTypeOf(s.b.item(0)).toBeBigInt()
-      expect(structByteLength(s)).toBe(10)
-    }
+  test("a type of the library's hides one of the environment's", () => {
+    const S = { type: "struct", fields: { a: { at: 0, type: "u16le" } } } as const
+    const own = { types: { u16le: { type: "u8", value: 7 }, S } } as const
+    expect(bind(own, standard, object).S.read(new Uint8Array(1))).toEqual({ a: 0 })
+    // A basic type is the environment's to give
     const { u16le: _, ...others } = standard.types
     // @ts-expect-error u16le is missing
     expect(() => bind({ types: { S } }, { types: others })).toThrow(/has a type u16le/)
-    // and a type of its own hides one of the environment's
-    const own = { types: { u16le: { type: "u8", value: 7 }, S: { ...S, size: 10 } } } as const
-    expect(bind(own, standard, object).S.read(new Uint8Array(10)).a).toBe(0)
+    // @ts-expect-error and not the library's
+    expect(() => bind({ types: { u16le: { size: 2 }, S } }, standard)).toThrow(/u16le has no type/)
   })
 
   test("an environment extended with another has the types and hooks of both", () => {
@@ -1491,15 +1443,13 @@ describe("binding checks a library", () => {
   })
 
   test("a misspelled type is a type error too, wherever it is", () => {
-    const u8 = { size: 1 }
     const field = {
-      types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "u9" } } } },
+      types: { S: { type: "struct", fields: { a: { at: 0, type: "u9" } } } },
     } as const
     // @ts-expect-error no type u9
     expect(() => bind(field, standard)).toThrow(/environment has a type u9/)
     const item = {
       types: {
-        u8,
         S: {
           type: "struct",
           fields: { a: { at: 0, type: "array", of: { type: "u9", value: 1 }, length: 1 } },
@@ -1510,7 +1460,7 @@ describe("binding checks a library", () => {
     expect(() => bind(item, standard, object)).toThrow(/environment has a type u9/)
     const inCall = () =>
       // @ts-expect-error a library written in the call
-      bind({ types: { u8, S: { type: "struct", fields: { a: { at: 0, type: "S2" } } } } }, standard)
+      bind({ types: { S: { type: "struct", fields: { a: { at: 0, type: "S2" } } } } }, standard)
     expect(inCall).toThrow(/environment has a type S2/)
   })
 
@@ -1529,7 +1479,7 @@ describe("binding checks a library", () => {
       fails(S({ n }, [name]), /which is not a name that starts with \$/)
     }
     const misspelled = {
-      types: { u8, S: { type: "struct", vars: ["n"], fields: {} } },
+      types: { S: { type: "struct", vars: ["n"], fields: {} } },
     } as const
     // @ts-expect-error a type error too
     expect(() => bind(misspelled, standard)).toThrow(/starts with \$/)
@@ -1560,7 +1510,7 @@ describe("binding checks a library", () => {
     // but not one that gives it its size
     const sized = { type: "struct", fields: { rest: { at: 0, type: "Rest", size: 4 } } }
     expect(() =>
-      bind({ types: { bytes: {}, Rest, S: sized } } as unknown as Library, standard as never),
+      bind({ types: { Rest, S: sized } } as unknown as Library, standard as never),
     ).not.toThrow()
   })
 
@@ -1600,14 +1550,13 @@ describe("binding checks a library", () => {
     // JavaScript would put it first
     fails(S({ a, 1: { at: 2, type: "u8" } }), /a field named 1, a number/)
     const library = {
-      types: { u8: { size: 1 }, S: { type: "struct", fields: { a: { type: "u8" } } } },
+      types: { S: { type: "struct", fields: { a: { type: "u8" } } } },
     } as const
     // @ts-expect-error it is a type error too
     expect(() => bind(library, standard)).toThrow(/does not say where/)
     // A hook is not for what is in a struct without a name
     const inPlace = {
       types: {
-        u8,
         S: {
           type: "struct",
           onLayout: "hook",
@@ -1631,17 +1580,15 @@ describe("binding checks a library", () => {
     fails({ A: { type: "u8", at: 0 } }, /A has at, which/)
     fails({ A: { type: "array", of: "u8", size: 4 } }, /A has size, which/)
     fails({ A: { type: "bytes", size: "$n" } }, /only a field's can be a var/)
-    fails({ A: { value: 1 } }, /A has value, which a declaration without a type/)
-    fails({ A: { fields: {} } }, /A has fields, which a declaration without a type/)
-    fails({ struct: { size: 1 } }, /it is a kind of type/)
+    fails({ A: { value: 1 } }, /A has no type/)
+    fails({ A: { fields: {} } }, /A has no type/)
+    fails({ struct: { type: "u8" } }, /it is a kind of type/)
     fails({ A: { type: "A" } }, /A > A/)
   })
 
   test("a type can be another one, with a size and a value of its own", () => {
     const library = {
       types: {
-        u8: { size: 1 },
-        utf8: {},
         Tag: { type: "utf8", size: 4 },
         Riff: { type: "Tag", value: "RIFF" },
         Point: { type: "struct", fields: { x: { at: 0, type: "u8" } } },
@@ -1673,25 +1620,17 @@ describe("binding checks a library", () => {
   test("so where they are does not depend on the order they are listed in", () => {
     const { b, g, r } = bmp.types.Bgr.fields
     const Bgr = { type: "struct", fields: { r, g, b } } as const
-    const library = { types: { u8: { size: 1 }, Bgr } } as const
+    const library = { types: { Bgr } } as const
     const pixel = bind(library, standard, object).Bgr.read(new Uint8Array([1, 2, 3]))
     expect(pixel).toEqual({ b: 1, g: 2, r: 3 })
   })
 
-  test("fields do not overlap, and a gap between them is not an error", () => {
-    const a = { at: 0, type: "u16le" }
-    const u8 = (at: unknown) => ({ at, type: "u8" })
-    fails(
-      { S: { type: "struct", fields: { a, b: u8(1) } } },
-      /S\.b is at 1, which is in a, which ends at 2/,
-    )
-    // in whichever order they are listed
-    fails({ S: { type: "struct", fields: { b: u8(1), a } } }, /S\.b is at 1, which is in a/)
-    const text = { at: 1, type: "utf8", size: "$n" }
-    fails(
-      { S: { type: "struct", vars: ["$n"], fields: { n, text, z: u8(4) } } },
-      /z is at 4, which is in text, whose size is not fixed/,
-    )
-    expect(readFields({ a, b: u8(3) }, [1, 0, 9, 2])).toEqual({ a: 1, b: 2 })
+  test("fields can overlap, and can have a gap between them", () => {
+    const fields = {
+      word: { at: 0, type: "u16le" },
+      high: { at: 1, type: "u8" },
+      later: { at: 3, type: "u8" },
+    }
+    expect(readFields(fields, [1, 2, 9, 3])).toEqual({ word: 0x201, high: 2, later: 3 })
   })
 })

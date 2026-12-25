@@ -161,7 +161,6 @@ export function extend(environment: Partial<Environment>, more: Partial<Environm
  *   your own
  * @throws {TypeError} If the library uses a type that neither it nor the environment has, the
  *   environment lacks something the library needs, or a field does not say where it starts
- * @throws {RangeError} If fields overlap
  */
 export function bind<const L extends Library, const T extends TypesFor<L>>(
   library: L,

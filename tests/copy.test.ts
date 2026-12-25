@@ -169,7 +169,7 @@ describe("decode", () => {
       ["__proto__"]: { at: 0, type: "u8" },
       a: { at: 1, type: "u8" },
     } as const
-    const { S } = bind({ types: { u8: { size: 1 }, S: { type: "struct", fields } } }, standard)
+    const { S } = bind({ types: { S: { type: "struct", fields } } }, standard)
     const s = decode(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([
       ["__proto__", 1],

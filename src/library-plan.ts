@@ -10,14 +10,12 @@
 import { encodeExactly } from "./library-values.ts"
 import type {
   ArrayExpression,
-  BasicDeclaration,
   BasicType,
   Environment,
   FieldDeclaration,
   Library,
   NamedExpression,
   StructExpression,
-  TypeDeclaration,
   TypeExpression,
   TypeRef,
   Value,
@@ -89,8 +87,6 @@ export interface StructPlan {
   readonly takesRest: boolean
   /** Whether where it starts says where everything in it is, so that a frame needs no more */
   readonly simple: boolean
-  /** Whether where its members are can vary, so that they could turn out to overlap */
-  readonly moves: boolean
   /** Whether paths start from it: it has a name, or is an item of an array */
   readonly root: boolean
   readonly vars: readonly string[]
@@ -226,7 +222,7 @@ class Planner {
       if (!Object.hasOwn(this.environment.types, name)) {
         throw new TypeError(`Neither the library nor the environment has a type ${name}`)
       }
-      const plan = this.basic(undefined, name)
+      const plan = this.basic(name)
       this.plans.set(name, plan)
       return plan
     }
@@ -266,11 +262,10 @@ class Planner {
   }
 
   /** The plan of what a library says of a name */
-  declared(type: TypeDeclaration, name: string, names: Names): Plan {
+  declared(type: TypeExpression, name: string, names: Names): Plan {
     if (name === "struct" || name === "array") {
       throw new TypeError(`${name} is not a name the library can declare: it is a kind of type`)
     }
-    if (type.type === undefined) return this.basic(type, name)
     return this.expression(type, name, names, "", false)
   }
 
@@ -310,18 +305,10 @@ class Planner {
     return path === "" ? (name ?? "The type") : `${this.open.at(-1) ?? ""}.${path}`
   }
 
-  /** @param type What the library says of it, if it does: the environment must agree */
-  basic(type: BasicDeclaration | undefined, name: string): BasicPlan {
-    if (type !== undefined) checkOptions(name, type, ["size"])
-    const given = this.environment.types[name] as BasicType | undefined
-    if (typeof given?.read !== "function") {
-      throw new TypeError(`The environment has no basic type ${name}`)
-    }
-    if (type !== undefined && given.size !== type.size) {
-      const size = (n: number | undefined) => (n === undefined ? "no fixed size" : `${n} bytes`)
-      throw new TypeError(
-        `${name} has ${size(type.size)} in the library, but ${size(given.size)} in the environment`,
-      )
+  basic(name: string): BasicPlan {
+    const given = this.environment.types[name]!
+    if (typeof given.read !== "function") {
+      throw new TypeError(`The environment's type ${name} has no read function`)
     }
     return {
       kind: "basic",
@@ -408,7 +395,6 @@ class Planner {
       extent =
         extent === undefined || constEnd === undefined ? undefined : Math.max(extent, constEnd)
     }
-    checkOverlaps(what, entries)
     const size = this.value(type.size, names, `The size of ${what}`)
     const fixed = typeof type.size === "number" ? type.size : undefined
     if (fixed !== undefined && fixed < minSize) {
@@ -455,7 +441,6 @@ class Planner {
         entries.every(
           (e) => isFixed(e) && !e.optional && (e.plan.kind !== "struct" || e.plan.simple),
         ),
-      moves: !entries.every(isFixed),
     }
   }
 
@@ -607,11 +592,10 @@ function takenVars(plan: Plan): readonly string[] {
 const isStruct = (type: TypeExpression): type is StructExpression => type.type === "struct"
 const isArray = (type: TypeExpression): type is ArrayExpression => type.type === "array"
 
-function checkOptions(what: string, type: object, takes: readonly string[]): void {
+function checkOptions(what: string, type: TypeExpression, takes: readonly string[]): void {
   for (const [name, value] of Object.entries(type)) {
     if (value === undefined || takes.includes(name)) continue
-    const kind = "type" in type ? `the type ${String(type.type)}` : "a declaration without a type"
-    throw new TypeError(`${what} has ${name}, which ${kind} does not take here`)
+    throw new TypeError(`${what} has ${name}, which the type ${type.type} does not take here`)
   }
 }
 
@@ -646,33 +630,6 @@ function withValue(plan: Plan, type: NamedExpression, what: string): BasicPlan {
   const size = plan.fixedSize
   const bytes = size === undefined ? undefined : encodeExactly(plan.type, value, size, what)
   return { ...plan, readOnly: true, fixed: { value, bytes } }
-}
-
-/** Check that no two of a struct's fields that always start at the same place share bytes */
-function checkOverlaps(what: string, entries: readonly Entry[]): void {
-  const placed = entries.flatMap((e) =>
-    e.constOffset === undefined
-      ? []
-      : [{ name: e.name, start: e.constOffset, size: e.constSize ?? Infinity }],
-  )
-  // One whose size is not fixed can be empty, but it is there to have bytes
-  checkApart(what, placed)
-}
-
-/** Check that no two places share bytes. One without a size takes as many as it finds. */
-function checkApart(
-  what: string,
-  places: { readonly name: string; readonly start: number; readonly size: number }[],
-): void {
-  const placed = places.filter((p) => 0 < p.size).toSorted((a, b) => a.start - b.start)
-  // If any two overlap, so do two that are next to each other
-  for (const [i, b] of placed.entries()) {
-    const a = placed[i - 1]
-    if (a === undefined || a.start + a.size <= b.start) continue
-    const extent =
-      a.size === Infinity ? "whose size is not fixed" : `which ends at ${a.start + a.size}`
-    throw new RangeError(`${what}.${b.name} is at ${b.start}, which is in ${a.name}, ${extent}`)
-  }
 }
 
 function needsSpace(plan: Plan): boolean {
@@ -824,10 +781,6 @@ function structFrame(
   for (const [i, size] of sizes.entries()) {
     if (0 <= size) extent = Math.max(extent, offsets[i]! + size)
     else if (filling !== undefined) checkNotGiven(filling, entries[i]!)
-  }
-  if (plan.moves) {
-    const places = entries.map(({ name }, i) => ({ name, start: offsets[i]!, size: sizes[i]! }))
-    checkApart(plan.path, places)
   }
   const size = end ?? (plan.size === undefined ? extent : limit)
   if (space < size) throwTooShort(plan.path, size, space)
