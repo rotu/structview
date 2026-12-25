@@ -1,6 +1,6 @@
 /**
  * @file A 24-bit, uncompressed BMP image: the library, which is plain data, and its hook, which
- *   JSON cannot hold. Bind it to an environment whose `hooks` are `bmpHooks`.
+ *   JSON cannot hold. Bind it with `extend(standard, bmpEnvironment)`.
  */
 import type { LayoutContext } from "#src/library-standard.ts"
 
@@ -60,18 +60,20 @@ export const bmp = {
   },
 } as const
 
-/** The hook that `bmp` names */
-export const bmpHooks = {
-  /** The rows start where the file says. Each is 3 bytes a pixel, padded to a multiple of 4. */
-  bmp_rows(c: LayoutContext<typeof bmp, "Bitmap">): { end: number } {
-    const { file, info, rows } = c.fields
-    const { width, height } = info.fields
-    const { end } = rows.place({
-      at: file.fields.pixel_offset.value,
-      length: height.value,
-      stride: Math.ceil((width.value * 3) / 4) * 4,
-      vars: { $width: width.value },
-    })
-    return { end }
+/** What `bmp` needs of its environment, besides the standard types */
+export const bmpEnvironment = {
+  hooks: {
+    /** The rows start where the file says. Each is 3 bytes a pixel, padded to a multiple of 4. */
+    bmp_rows(c: LayoutContext<typeof bmp, "Bitmap">): { end: number } {
+      const { file, info, rows } = c.fields
+      const { width, height } = info.fields
+      const { end } = rows.place({
+        at: file.fields.pixel_offset.value,
+        length: height.value,
+        stride: Math.ceil((width.value * 3) / 4) * 4,
+        vars: { $width: width.value },
+      })
+      return { end }
+    },
   },
 }

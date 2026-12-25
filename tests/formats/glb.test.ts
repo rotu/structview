@@ -5,13 +5,13 @@
  *   vertices.
  */
 import { decode, structByteLength, structBytes } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import { glb as library, glbHooks, glbTypes } from "./glb.schema.ts"
+import { glb as library, glbEnvironment } from "./glb.schema.ts"
 
-const { Glb } = bind(library, { types: { ...standard.types, ...glbTypes }, hooks: glbHooks })
+const { Glb } = bind(library, extend(standard, glbEnvironment))
 
 /** A triangle, whose vertices have a position and a color, interleaved */
 const vertices = [

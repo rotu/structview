@@ -6,13 +6,13 @@
  *   headers and the pixels.
  */
 import { structByteLength } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
-import { bmp as library, bmpHooks } from "./bmp.schema.ts"
+import { bmp as library, bmpEnvironment } from "./bmp.schema.ts"
 
-const { Bitmap } = bind(library, { ...standard, hooks: bmpHooks })
+const { Bitmap } = bind(library, extend(standard, bmpEnvironment))
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
 function bitmapBytes(rows: number[][][], { headerSize = 40 } = {}): Uint8Array {

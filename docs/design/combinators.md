@@ -76,7 +76,7 @@ The spelling is a sketch. What it settles:
 - **The order of the keys means nothing,** since JSON does not promise to keep it. Fields that are placed by their order need another kind of type, whose fields are a list, which is [not decided](#not-decided-yet).
 - **Fields do not overlap,** which is what happens to one that should have moved and did not. It is an error when the library is bound, or for fields that a hook places, a `RangeError` when a struct is read or made. A gap is not an error, since padding is one. Overlapping on purpose, as a C `union` does, waits for unions and [bitfields](#not-decided-yet).
 - **A struct written in place has its own `size`,** as a named one does, and it can be more than its fields need. On a field whose type is a name, or an array, `size` is that of its place, which the type must fill.
-- **Basic types are the environment's, and the core knows none:** it has no `u16` and no `string`. A library need not declare the ones it uses: a name that it does not have is the environment's. It can declare one, with its size if that is fixed, `"tls.u24be": { "size": 3 }`, which the environment's must then have. That is worth doing for a type of the format's own, so that offsets can be worked out from the library alone: the size of a standard one follows from its name. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and fixed values.
+- **Basic types are the environment's, and the core knows none:** it has no `u16` and no `string`. A library need not declare the ones it uses: a name that it does not have is the environment's. It can declare one, with its size if that is fixed, `"tls.u24be": { "size": 3 }`, which the environment's must then have. That repeats the size, as a check, and lets offsets be worked out from the library alone, for a type that is not a standard one. The schemas here do without. One without a size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, vars, and fixed values.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
 - **Types can be written in place.** `{ "at": 3, "type": "u8", "value": 0 }` is a constant used once, and needs no name. Nor does a struct used once, or an array. A type that needs something from the environment has a name, since that is how the environment finds it.
 - **There is no arithmetic in the data.** It is all in [hooks](#hooks), which a struct names. The data says which fields a hook places. It does not say where the bytes put a field, or what a checksum covers, which a tool would need the hooks for: even for bytes that start with their own length, though one hook can do that for all of them. An expression language could be added later as another way to say it; it is not wanted now.
@@ -200,25 +200,28 @@ export const ipv4 = {
   },
 } as const
 
-export const ipv4Hooks = {
-  ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
-    const { version_ihl, total_length, destination, options, payload } = c.fields
-    const header_size = (version_ihl.value & 0xf) * 4
-    options.place({ at: destination.end, to: header_size })
-    payload.place({ at: header_size, to: total_length.value })
-    return { end: total_length.value }
+export const ipv4Environment = {
+  hooks: {
+    ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
+      const { version_ihl, total_length, destination, options, payload } = c.fields
+      const header_size = (version_ihl.value & 0xf) * 4
+      options.place({ at: destination.end, to: header_size })
+      payload.place({ at: header_size, to: total_length.value })
+      return { end: total_length.value }
+    },
+    // ipv4_checksum
   },
-  // ipv4_checksum
 }
 ```
 
 ```ts
-const { Ipv4 } = bind(ipv4, { ...standard, hooks: ipv4Hooks })
+const { Ipv4 } = bind(ipv4, extend(standard, ipv4Environment))
 ```
 
 - **The file imports a type at most.** `LayoutContext` is what a hook is given, worked out from the library, since it is too long to write by hand. It holds what belongs to the format, and not how a `u16be` is read, which is the program's choice when it binds the library. [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts) and [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) are complete examples, and in [`tls.schema.ts`](../../tests/formats/tls.schema.ts) a hook places four parts that each give their own size.
 - **`bind` checks the two against each other,** in TypeScript too: a hook that is missing, or that reads or places a field there is not, is an error there. TypeScript cannot see that a hook forgets to place one, which is a `TypeError` when a struct is read or made.
-- **A basic type of the format's own goes there too,** such as the space-padded JSON in [`glb.schema.ts`](../../tests/formats/glb.schema.ts), as an export for the environment's `types`: `{ types: { ...standard.types, ...glbTypes }, hooks: glbHooks }`.
+- **The second export is all that the format adds to an environment:** its hooks, and any basic types of its own, such as the space-padded JSON in [`glb.schema.ts`](../../tests/formats/glb.schema.ts). `extend(standard, ipv4Environment)` is an environment with the types and hooks of both, and of two with the same name, the second's.
+- **A hook that reads a type of the format's own is told of it,** with a third argument, `LayoutContext<typeof tls, "ClientHello", typeof types>`, since the library does not say what a type reads as. Those types are in a `const` of their own, `types`, that the export includes: TypeScript cannot work out the type of an object from a hook in it that refers to the same object. (Where `isolatedDeclarations` is on, the export has to say `types: types as typeof types`.)
 
 ### Interpretations
 
@@ -406,23 +409,25 @@ export const surveyor = {
   },
 } as const
 
-export const surveyorHooks = {
-  surveyor_layout(c: LayoutContext<typeof surveyor, "Packet">): { end: number } {
-    const { payload_length, dst_device_id, payload, checksum } = c.fields
-    const { end } = payload.place({ at: dst_device_id.end, size: payload_length.value })
-    return { end: checksum.place({ at: end }).end }
+export const surveyorEnvironment = {
+  hooks: {
+    surveyor_layout(c: LayoutContext<typeof surveyor, "Packet">): { end: number } {
+      const { payload_length, dst_device_id, payload, checksum } = c.fields
+      const { end } = payload.place({ at: dst_device_id.end, size: payload_length.value })
+      return { end: checksum.place({ at: end }).end }
+    },
+    // the sum of every byte before it
+    surveyor_checksum: (_view: object, bytes: Uint8Array): { checksum: number } => ({
+      checksum: bytes.subarray(0, -2).reduce((sum, x) => (sum + x) & 0xffff, 0),
+    }),
   },
-  // the sum of every byte before it
-  surveyor_checksum: (_view: object, bytes: Uint8Array): { checksum: number } => ({
-    checksum: bytes.subarray(0, -2).reduce((sum, x) => (sum + x) & 0xffff, 0),
-  }),
 }
 ```
 
 And a program that uses it:
 
 ```ts
-const { Packet, Report } = bind(surveyor, { ...standard, hooks: surveyorHooks })
+const { Packet, Report } = bind(surveyor, extend(standard, surveyorEnvironment))
 
 const p = new Packet(buffer) // resolve the layout, check bounds, return the view
 p.payload_length // number, read-only

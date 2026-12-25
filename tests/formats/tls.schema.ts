@@ -1,16 +1,14 @@
 /**
  * @file A TLS 1.3 ClientHello (RFC 8446, 4.1.2), with the header of the handshake message that it
  *   is. It has four parts in a row that each start with their own length, so a hook places each at
- *   the end of the one before. The library is plain data, and its hooks and its own type, which
- *   JSON cannot hold, are beside it. Bind it to an environment whose `types` include `tlsTypes`,
- *   and whose `hooks` are `tlsHooks`.
+ *   the end of the one before. The library is plain data, and what it needs of its environment,
+ *   which JSON cannot hold, is beside it: `bind(tls, extend(standard, tlsEnvironment))`.
  */
 import type { LayoutContext } from "#src/library-standard.ts"
 
 /** The format, as data */
 export const tls = {
   types: {
-    "tls.u24be": { size: 3 },
     ClientHello: {
       type: "struct",
       onLayout: "tls_client_hello_parts",
@@ -62,7 +60,7 @@ export const tls = {
 } as const
 
 /** The type that is this format's own */
-export const tlsTypes = {
+const types = {
   "tls.u24be": {
     size: 3,
     read: (dataView: DataView, byteOffset: number): number =>
@@ -74,25 +72,28 @@ export const tlsTypes = {
   },
 }
 
-/** The hooks that `tls` names */
-export const tlsHooks = {
-  /** Each part starts where the one before it ends, and the last fills the message */
-  tls_client_hello_parts(c: LayoutContext<typeof tls, "ClientHello", typeof tlsTypes>): {
-    end: number
-  } {
-    const { length, legacy_session_id } = c.fields
-    const { cipher_suites, legacy_compression_methods, extensions } = c.fields
-    const end = length.end + length.value
-    const suites = cipher_suites.place({ at: legacy_session_id.end })
-    const methods = legacy_compression_methods.place({ at: suites.end })
-    extensions.place({ at: methods.end, to: end })
-    return { end }
-  },
-  /** What RFC 8446 calls a vector: a length in bytes, and then as many */
-  tls_vector(
-    c: LayoutContext<typeof tls, "Opaque" | "CipherSuites" | "Extensions" | "Extension">,
-  ): { end: number } {
-    const { length, data } = c.fields
-    return { end: data.place({ at: length.end, size: length.value }).end }
+/** What `tls` needs of its environment, besides the standard types */
+export const tlsEnvironment = {
+  types,
+  hooks: {
+    /** Each part starts where the one before it ends, and the last fills the message */
+    tls_client_hello_parts(c: LayoutContext<typeof tls, "ClientHello", typeof types>): {
+      end: number
+    } {
+      const { length, legacy_session_id } = c.fields
+      const { cipher_suites, legacy_compression_methods, extensions } = c.fields
+      const end = length.end + length.value
+      const suites = cipher_suites.place({ at: legacy_session_id.end })
+      const methods = legacy_compression_methods.place({ at: suites.end })
+      extensions.place({ at: methods.end, to: end })
+      return { end }
+    },
+    /** What RFC 8446 calls a vector: a length in bytes, and then as many */
+    tls_vector(
+      c: LayoutContext<typeof tls, "Opaque" | "CipherSuites" | "Extensions" | "Extension">,
+    ): { end: number } {
+      const { length, data } = c.fields
+      return { end: data.place({ at: length.end, size: length.value }).end }
+    },
   },
 }

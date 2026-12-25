@@ -4,13 +4,13 @@
  *   the RIFF size follows from it: `update` writes it once the rest is filled in.
  */
 import { structByteLength, structBytes } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
-import { wav as library, wavHooks } from "./wav.schema.ts"
+import { wav as library, wavEnvironment } from "./wav.schema.ts"
 
-const { Wave, Frame } = bind(library, { ...standard, hooks: wavHooks })
+const { Wave, Frame } = bind(library, extend(standard, wavEnvironment))
 
 /** A WAV file of the given frames, each an array of one sample per channel */
 function waveBytes(frames: number[][]): Uint8Array {

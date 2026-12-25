@@ -1,8 +1,8 @@
 /**
  * @file A canonical 16-bit PCM WAV file: the RIFF header, the `fmt ` chunk, then the `data` chunk,
  *   whose frames hold one sample per channel. The library is plain data, and its hooks, which JSON
- *   cannot hold, are beside it. Bind it to an environment whose `hooks` are `wavHooks`. Files with
- *   other chunks need a sequence of chunks, which this does not read.
+ *   cannot hold, are beside it. Bind it with `extend(standard, wavEnvironment)`. Files with other
+ *   chunks need a sequence of chunks, which this does not read.
  */
 import type { LayoutContext } from "#src/library-standard.ts"
 
@@ -47,22 +47,24 @@ export const wav = {
   },
 } as const
 
-/** The hooks that `wav` names */
-export const wavHooks = {
-  /** As many frames as fill the data chunk, each with a sample for each channel */
-  wav_frames(c: LayoutContext<typeof wav, "Wave">): { end: number } {
-    const { format, data_size, frames } = c.fields
-    const { channels, block_align } = format.fields
-    const { end } = frames.place({
-      at: data_size.end,
-      size: data_size.value,
-      stride: block_align.value,
-      vars: { $channels: channels.value },
-    })
-    return { end }
+/** What `wav` needs of its environment, besides the standard types */
+export const wavEnvironment = {
+  hooks: {
+    /** As many frames as fill the data chunk, each with a sample for each channel */
+    wav_frames(c: LayoutContext<typeof wav, "Wave">): { end: number } {
+      const { format, data_size, frames } = c.fields
+      const { channels, block_align } = format.fields
+      const { end } = frames.place({
+        at: data_size.end,
+        size: data_size.value,
+        stride: block_align.value,
+        vars: { $channels: channels.value },
+      })
+      return { end }
+    },
+    /** The size of the rest of the file: 36 bytes of headers, and the data */
+    wav_sizes: (view: { readonly data_size: number }): { riff_size: number } => ({
+      riff_size: view.data_size + 36,
+    }),
   },
-  /** The size of the rest of the file: 36 bytes of headers, and the data */
-  wav_sizes: (view: { readonly data_size: number }): { riff_size: number } => ({
-    riff_size: view.data_size + 36,
-  }),
 }

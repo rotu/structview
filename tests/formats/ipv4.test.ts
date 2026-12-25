@@ -5,13 +5,13 @@
  *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
  */
 import { structByteLength } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import { check, update } from "#src/library-write.ts"
 import { standard } from "#src/library-standard.ts"
 import { describe, expect, test } from "vitest"
-import { ipv4, ipv4Hooks } from "./ipv4.schema.ts"
+import { ipv4, ipv4Environment } from "./ipv4.schema.ts"
 
-const { Ipv4 } = bind(ipv4, { ...standard, hooks: ipv4Hooks })
+const { Ipv4 } = bind(ipv4, extend(standard, ipv4Environment))
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
 const udpHeader = [0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]

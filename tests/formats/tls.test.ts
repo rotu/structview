@@ -3,13 +3,13 @@
  *   start with their own length, so where one is depends on the bytes of all those before it.
  */
 import { decode, encode, structBytes, structByteLength } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import { tls, tlsHooks, tlsTypes } from "./tls.schema.ts"
+import { tls, tlsEnvironment } from "./tls.schema.ts"
 
-const { ClientHello } = bind(tls, { types: { ...standard.types, ...tlsTypes }, hooks: tlsHooks })
+const { ClientHello } = bind(tls, extend(standard, tlsEnvironment))
 
 const fromHex = (text: string) =>
   Uint8Array.from(text.match(/[0-9a-f]{2}/g)!, (byte) => Number.parseInt(byte, 16))
@@ -40,6 +40,7 @@ describe("TLS ClientHello", () => {
     const hello = new ClientHello(example)
     expect(check(hello)).toEqual([])
     expect([hello.type, hello.length, structByteLength(hello)]).toEqual([1, 192, 196])
+    expectTypeOf(hello.length).toBeNumber()
     expect(hello.random).toEqual(example.subarray(6, 38))
     expect(hello.legacy_session_id.data.length).toBe(0)
     expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])

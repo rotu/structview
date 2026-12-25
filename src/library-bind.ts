@@ -111,6 +111,31 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
     }
   : never
 
+/** Those of `A` and `B`: of two with the same name, that of `B` */
+type Both<A, B> = Omit<A, keyof B> & B
+type Part<E, Name extends string> = E extends { readonly [K in Name]: infer P } ? P : {}
+
+/**
+ * An environment with the types and hooks of two: the ready-made one, say, and what a format adds.
+ * Of two with the same name, it has the second. Neither is changed.
+ *
+ * @example
+ *   const { ClientHello } = bind(tls, extend(standard, tlsEnvironment))
+ */
+export function extend<A extends Partial<Environment>, B extends Partial<Environment>>(
+  environment: A,
+  more: B,
+): {
+  readonly types: Both<Part<A, "types">, Part<B, "types">>
+  readonly hooks: Both<Part<A, "hooks">, Part<B, "hooks">>
+}
+export function extend(environment: Partial<Environment>, more: Partial<Environment>): unknown {
+  return {
+    types: { ...environment.types, ...more.types },
+    hooks: { ...environment.hooks, ...more.hooks },
+  }
+}
+
 /**
  * Put a library together with the environment that gives its names their meaning, for reading
  * bytes. Everything that can be checked without bytes is checked now.

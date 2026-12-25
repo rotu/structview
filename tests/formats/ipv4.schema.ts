@@ -1,6 +1,6 @@
 /**
  * @file An IPv4 packet (RFC 791): the library, which is plain data, and its hooks, which JSON
- *   cannot hold. Bind it to an environment whose `hooks` are `ipv4Hooks`.
+ *   cannot hold. Bind it with `extend(standard, ipv4Environment)`.
  */
 import type { LayoutContext } from "#src/library-standard.ts"
 
@@ -29,24 +29,26 @@ export const ipv4 = {
   },
 } as const
 
-/** The hooks that `ipv4` names */
-export const ipv4Hooks = {
-  /** The low nibble of the first byte is the header's length in 32-bit words */
-  ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
-    const { version_ihl, total_length, destination, options, payload } = c.fields
-    const header_size = (version_ihl.value & 0xf) * 4
-    options.place({ at: destination.end, to: header_size })
-    payload.place({ at: header_size, to: total_length.value })
-    return { end: total_length.value }
-  },
-  /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
-  ipv4_checksum(
-    view: { readonly options: Uint8Array; readonly header_checksum: number },
-    bytes: Uint8Array,
-  ): { header_checksum: number } {
-    let sum = -view.header_checksum
-    for (let i = 0; i < 20 + view.options.length; i += 2) sum += bytes[i]! * 256 + bytes[i + 1]!
-    while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
-    return { header_checksum: ~sum & 0xffff }
+/** What `ipv4` needs of its environment, besides the standard types */
+export const ipv4Environment = {
+  hooks: {
+    /** The low nibble of the first byte is the header's length in 32-bit words */
+    ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
+      const { version_ihl, total_length, destination, options, payload } = c.fields
+      const header_size = (version_ihl.value & 0xf) * 4
+      options.place({ at: destination.end, to: header_size })
+      payload.place({ at: header_size, to: total_length.value })
+      return { end: total_length.value }
+    },
+    /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
+    ipv4_checksum(
+      view: { readonly options: Uint8Array; readonly header_checksum: number },
+      bytes: Uint8Array,
+    ): { header_checksum: number } {
+      let sum = -view.header_checksum
+      for (let i = 0; i < 20 + view.options.length; i += 2) sum += bytes[i]! * 256 + bytes[i + 1]!
+      while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
+      return { header_checksum: ~sum & 0xffff }
+    },
   },
 }

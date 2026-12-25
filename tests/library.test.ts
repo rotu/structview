@@ -5,15 +5,15 @@
  *   agree: the laws below say how.
  */
 import { decode, encode, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
+import { bind, extend } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
 import { json, object, structView } from "#src/library-shapes.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import { bmp, bmpHooks } from "./formats/bmp.schema.ts"
-import { ipv4, ipv4Hooks } from "./formats/ipv4.schema.ts"
+import { bmp, bmpEnvironment as bmpOwn } from "./formats/bmp.schema.ts"
+import { ipv4, ipv4Environment as ipv4Own } from "./formats/ipv4.schema.ts"
 
 // ---- a packet with a bit of everything ----------------------------------------------------------
 
@@ -122,12 +122,12 @@ const packetValues = {
 
 // ---- IPv4 and BMP, whose libraries are in modules of their own ----------------------------------------------------------
 
-const ipv4Environment = { ...standard, hooks: ipv4Hooks }
+const ipv4Environment = extend(standard, ipv4Own)
 const ipv4Bytes = new Uint8Array(28)
 ipv4Bytes.set([0x46, 0, 0, 28])
 ipv4Bytes.set([9, 8, 7, 6, 1, 2, 3, 4], 20)
 
-const bmpEnvironment = { ...standard, hooks: bmpHooks }
+const bmpEnvironment = extend(standard, bmpOwn)
 const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
 {
   const dv = new DataView(bmpBytes.buffer)
@@ -1472,6 +1472,22 @@ describe("binding checks a library", () => {
     // and a type of its own hides one of the environment's
     const own = { types: { u16le: { type: "u8", value: 7 }, S: { ...S, size: 10 } } } as const
     expect(bind(own, standard, object).S.read(new Uint8Array(10)).a).toBe(0)
+  })
+
+  test("an environment extended with another has the types and hooks of both", () => {
+    const S = { type: "struct", onFinish: "both", fields: { a: { at: 0, type: "u8" } } } as const
+    const text = { ...standard.types.u8, read: (dv: DataView, at: number) => `${dv.getUint8(at)}` }
+    const first = { types: standard.types, hooks: { both: () => ({ a: "1" }), one: () => 1 } }
+    const all = extend(first, { types: { u8: text }, hooks: { both: () => ({ a: "2" }) } })
+    expect(Object.keys(all.hooks)).toEqual(["both", "one"])
+    // Of two with a name, it has the second
+    const s = new (bind({ types: { S } }, all).S)(new Uint8Array([2]))
+    expectTypeOf(s.a).toEqualTypeOf<string>()
+    expect(s.a).toBe("2")
+    expect(all.hooks.both()).toEqual({ a: "2" })
+    // Neither need have both, and neither is changed
+    expect(extend(standard, {})).toEqual({ ...standard, hooks: {} })
+    expect(first.types.u8).toBe(standard.types.u8)
   })
 
   test("a misspelled type is a type error too, wherever it is", () => {
