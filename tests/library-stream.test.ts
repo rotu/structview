@@ -262,6 +262,67 @@ describe("a StreamReader", () => {
   })
 })
 
+test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
+  const counted = {
+    types: {
+      Fixed: { type: "struct", size: 2, fields: { x: { at: 0, type: "u16le" } } },
+      Varied: {
+        type: "struct",
+        onLayout: "varied",
+        fields: { n: { at: 0, type: "u8", value: 1 }, data: { type: "bytes" } },
+      },
+      FixedList: {
+        type: "struct",
+        onLayout: "list",
+        fields: {
+          count: { at: 0, type: "u32le", readonly: true },
+          items: { type: "sequence", of: "Fixed" },
+        },
+      },
+      VariedList: {
+        type: "struct",
+        onLayout: "list",
+        fields: {
+          count: { at: 0, type: "u32le", readonly: true },
+          items: { type: "sequence", of: "Varied" },
+        },
+      },
+      Filled: {
+        type: "struct",
+        onLayout: "filled",
+        fields: {
+          size: { at: 0, type: "u32le", readonly: true },
+          items: { type: "sequence", of: "Fixed" },
+        },
+      },
+    },
+  } as const
+  const { FixedList, VariedList, Filled } = bind(counted, {
+    types: standard.types,
+    hooks: {
+      varied: ({ fields: { n, data } }: LayoutContext<typeof counted, "Varied">) =>
+        data.place({ at: n.end, size: n.value }),
+      list: ({
+        fields: { count, items },
+      }: LayoutContext<typeof counted, "FixedList" | "VariedList">) =>
+        items.place({ at: count.end, length: count.value }),
+      filled: ({ fields: { size, items } }: LayoutContext<typeof counted, "Filled">) =>
+        items.place({ at: size.end, size: size.value }),
+    },
+  })
+  const most = 2 ** 32 - 1
+  const bytes = new Uint8Array([255, 255, 255, 255, 1])
+  // Items of one size: all that it takes. Others: a byte for each that is not there.
+  expect(FixedList.measure(bytes)).toBe(4 + 2 * most)
+  expect(VariedList.measure(bytes)).toBe(4 + 2 + (most - 1))
+  expect(Filled.measure(bytes)).toBe(4 + most)
+  for (const type of [FixedList, VariedList, Filled]) {
+    const reader = new StreamReader([bytes], { maxSize: 1024 })
+    await expect(reader.read<unknown>(type)).rejects.toThrow(/at most 1024 are read/)
+  }
+  expect(FixedList.measure(new Uint8Array([3, 0, 0, 0, 1]))).toBe(10)
+})
+
 describe("structChunks", () => {
   test("gives the bytes of each struct, from a list, a generator, or a sequence", async () => {
     async function* generated() {

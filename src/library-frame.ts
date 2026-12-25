@@ -197,11 +197,12 @@ function arrayFrame(
   const stride = plan.stride!
   const size = count * stride
   if (space < size) throwTooShort(path, size, space)
-  if (filling !== undefined && plan.needsParams) {
+  // Also for fixed values in the items, which their hooks can read
+  if (filling !== undefined && item.kind !== "basic" && (plan.needsParams || plan.expects)) {
     for (let i = 0; i < count; i++) {
       frameOf(item, dataView, start + i * stride, exactly(stride), fillingFor(filling, i))
     }
-    checkCount(plan, filling, count)
+    if (plan.needsParams) checkCount(plan, filling, count)
   }
   return { plan, dataView, byteOffset: start, byteLength: size, count }
 }
@@ -215,17 +216,23 @@ function sequenceFrame(
 ): SequenceFrame {
   const { item, path, length } = plan
   if (length === undefined && !exact) throwNoSpace(path)
-  const own = plan.needsParams ? filling : undefined
   const items: Frame[] = []
   let at = 0
   while (length === undefined ? at < space : items.length < length) {
-    const params = own && fillingFor(own, items.length)
+    const params = filling && fillingFor(filling, items.length)
     const frame = frameOf(item, dataView, start + at, atMost(space - at), params)
     if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
     items.push(frame)
     at += frame.byteLength
+    // Only `measure` gets past the end of the bytes. The length or the size there can be anything, so
+    // it must not go through all of the items: each that is left takes at least a byte.
+    if (filling === undefined && dataView.byteLength < start + at) {
+      const left =
+        length === undefined ? space - at : (length - items.length) * (item.fixedSize ?? 1)
+      if (0 < left) throw new NeedsBytes(start + at + left)
+    }
   }
-  if (own !== undefined) checkCount(plan, own, items.length)
+  if (filling !== undefined && plan.needsParams) checkCount(plan, filling, items.length)
   return { plan, dataView, byteOffset: start, byteLength: at, items }
 }
 

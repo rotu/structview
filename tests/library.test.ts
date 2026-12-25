@@ -1181,6 +1181,48 @@ describe("alloc", () => {
     expect(v.norm).toBe(5)
   })
 
+  test("a hook reads the fixed values of items that are made from nothing", () => {
+    const chunks = {
+      types: {
+        Chunk: {
+          type: "struct",
+          onLayout: "chunk",
+          fields: {
+            n: { at: 0, type: "u8", value: 3 },
+            data: { type: "bytes" },
+            end: { type: "u8", value: 255 },
+          },
+        },
+        Apart: {
+          type: "struct",
+          size: 12,
+          fields: { items: { at: 0, type: "array", of: "Chunk", length: 2, stride: 6 } },
+        },
+        Together: {
+          type: "struct",
+          onLayout: "together",
+          fields: { items: { type: "sequence", of: "Chunk", length: 2 } },
+        },
+      },
+    } as const
+    const { Apart, Together } = bind(chunks, {
+      types: standard.types,
+      hooks: {
+        chunk({ fields: { n, data, end } }: LayoutContext<typeof chunks, "Chunk">) {
+          return end.place({ at: data.place({ at: n.end, size: n.value }).end })
+        },
+        together: ({ fields: { items } }: LayoutContext<typeof chunks, "Together">) =>
+          items.place({ at: 0 }),
+      },
+    })
+    const apart = Apart.alloc()
+    expect([...structBytes(apart)]).toEqual([3, 0, 0, 0, 255, 0, 3, 0, 0, 0, 255, 0])
+    expect(check(apart)).toEqual([])
+    const together = Together.alloc()
+    expect([...structBytes(together)]).toEqual([3, 0, 0, 0, 255, 3, 0, 0, 0, 255])
+    expect(check(together)).toEqual([])
+  })
+
   test("what does not fit is an error", () => {
     expect(() => Packet.alloc(params)).toThrow(/so something must say how much/)
     expect(() => Packet.alloc(params, 40)).toThrow(/is 33 bytes, not 40/)

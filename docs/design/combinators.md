@@ -301,7 +301,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 ```
 
 - **It is a layer on top of `bind`,** and uses two functions of a type: `read`, and `measure`.
-- **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It resolves the layout with no end to the space, and stops at the first value a hook reads that is not there. So it needs nothing more from a format, and its hooks do not know of it.
+- **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It resolves the layout with no end to the space, and stops at the first value a hook reads that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do. So it needs nothing more from a format, and its hooks do not know of it.
 - **A struct that takes the space it is given cannot be read from a stream,** since nothing says where it ends: a `RangeError`. That is one whose hook reads `c.space`. If it is the last thing in the stream, that says where: `input.readRest(Report)` waits for the end, and reads all of the rest as one.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`. So a file whose last field is a long sequence can be read without holding all of it, by reading its parts in place of the whole.
