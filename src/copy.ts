@@ -1,5 +1,5 @@
 /**
- * @file `decode` and `encode`: copy values between a struct and an ordinary JavaScript object,
+ * @file `toObject` and `assign`: copy values between a struct and an ordinary JavaScript object,
  *   recursively. They work on any struct, through its properties, and are no part of how its bytes
  *   are laid out or accessed.
  */
@@ -23,7 +23,7 @@ type FieldName<V, K extends keyof V> = K extends keyof Struct
     : K
 
 /**
- * What `decode` gives for a struct `V`: a plain object of the same members. The structs in it are
+ * What `toObject` gives for a struct `V`: a plain object of the same members. The structs in it are
  * plain objects, its arrays are JavaScript arrays, and its bytes are a `Uint8Array` of their own.
  */
 export type Plain<V> = V extends Primitive | ArrayBufferView
@@ -35,15 +35,15 @@ export type Plain<V> = V extends Primitive | ArrayBufferView
       : V
 
 /**
- * What `encode` takes for a struct `V`: an object of any of its members. What `decode` gives for it
- * is one, and so is another struct with the same members.
+ * What `assign` takes for a struct `V`: an object of any of its members. What `toObject` gives for
+ * it is one, and so is another struct with the same members.
  */
-export type Encodable<V> = V extends Primitive | ArrayBufferView
+export type Assignable<V> = V extends Primitive | ArrayBufferView
   ? V
   : V extends ArrayOfItems<infer Item>
-    ? Iterable<Encodable<Item>> & { readonly length: number }
+    ? Iterable<Assignable<Item>> & { readonly length: number }
     : V extends Struct
-      ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
+      ? { readonly [K in keyof V as FieldName<V, K>]?: Assignable<V[K]> }
       : V
 
 /**
@@ -57,16 +57,16 @@ export type Encodable<V> = V extends Primitive | ArrayBufferView
  *
  * @example
  *   class Point extends defineStruct({ x: f32(0), y: f32(4) }) {}
- *   decode(new Point(bytes)) // { x: 0.5, y: 2 }
+ *   toObject(new Point(bytes)) // { x: 0.5, y: 2 }
  */
-export function decode<V extends Struct>(struct: V & NotBytes<V>): Plain<V>
-export function decode(struct: Struct): unknown {
+export function toObject<V extends Struct>(struct: V & NotBytes<V>): Plain<V>
+export function toObject(struct: Struct): unknown {
   if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
   return copyOut(struct)
 }
 
 /**
- * Copy values from an object into a struct, recursively: the reverse of `decode`. Members that
+ * Copy values from an object into a struct, recursively: the reverse of `toObject`. Members that
  * `values` leaves out, or gives as `undefined`, stay as they are. It gives back the struct.
  *
  * The struct's layout does not change, so arrays and bytes must have the length they have in the
@@ -77,15 +77,15 @@ export function decode(struct: Struct): unknown {
  *
  * @example
  *   class Point extends defineStruct({ x: f32(0), y: f32(4) }) {}
- *   encode(new Point({ byteLength: 8 }), { x: 0.5, y: 2 })
+ *   assign(new Point({ byteLength: 8 }), { x: 0.5, y: 2 })
  *
  * @throws {TypeError} If `values` has a member the struct does not, or one of another kind
  * @throws {RangeError} If an array, bytes, or a field that sets the layout does not match the
  *   struct's, or an optional member is given that the struct does not have
  */
-export function encode<V extends Struct>(
+export function assign<V extends Struct>(
   struct: V & NotBytes<V>,
-  values: NoInfer<Encodable<V>>,
+  values: NoInfer<Assignable<V>>,
 ): V {
   if (!(struct instanceof Struct)) throw new TypeError("Expected a struct")
   copyInto(struct, values, "")
@@ -179,7 +179,7 @@ function copyInto(struct: Struct, values: unknown, path: string): void {
   }
 }
 
-/** An array, as `encode` writes one */
+/** An array, as `assign` writes one */
 interface Items {
   readonly length: number
   item(index: number): unknown

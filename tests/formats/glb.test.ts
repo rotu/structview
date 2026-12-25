@@ -4,7 +4,7 @@
  *   says what is in the buffer, so a library made from it when the file is read gives the
  *   vertices.
  */
-import { decode, structByteLength, structBytes } from "#src/mod.ts"
+import { toObject, structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
@@ -123,7 +123,7 @@ describe("GLB", () => {
       },
     } as const
     const read = bind(mesh, standard).Vertices.read(glb.chunks.item(0).data)
-    expect(decode(read)).toEqual(vertices)
+    expect(toObject(read)).toEqual(vertices)
     read.item(2).position.z = 2
     expect(new DataView(bytes.buffer).getFloat32(bytes.length - 8, true)).toBe(2)
   })

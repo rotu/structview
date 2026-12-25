@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `decode(struct)` and `encode(struct, values)`, which copy values between any struct (an instance of a class from `defineStruct` or `defineArray`) and an ordinary object, recursively. `decode` gives plain objects and arrays, typed as `Plain<Struct>`, which can be spread, logged, or cloned. `encode` takes an object of any of the struct's members, or another struct with the same ones; it changes no lengths, and gives back the struct.
+- Add `toObject(struct)` and `assign(struct, values)`, which copy values between any struct (an instance of a class from `defineStruct` or `defineArray`) and an ordinary object, recursively. `toObject` gives plain objects and arrays, typed as `Plain<Struct>`, which can be spread, logged, or cloned. `assign` takes an object of any of the struct's members, or another struct with the same ones; it changes no lengths, and gives back the struct.
 - BREAKING: Require Node 24 or later. In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (see 0.17.0), and CI no longer tests it.
 - Add `biguintbe` and `bigintbe`: big-endian integer fields of any byte length, like `biguintle` and `bigintle`.
 - `biguintle` and `bigintle` (and the new big-endian ones) take their byte length as a number, as `string` and `bytes` do: `biguintle(2, 12)`. Deprecate the `{ byteLength: 12 }` form, which still works for `biguintle` and `bigintle`.

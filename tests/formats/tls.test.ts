@@ -2,7 +2,7 @@
  * @file A TLS 1.3 ClientHello, read and written through its schema file. Four parts in a row each
  *   start with their own length, so where one is depends on the bytes of all those before it.
  */
-import { decode, encode, structBytes, structByteLength } from "#src/mod.ts"
+import { toObject, assign, structBytes, structByteLength } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
 import { standard } from "#src/library-standard.ts"
 import { check } from "#src/library-write.ts"
@@ -74,7 +74,7 @@ describe("TLS ClientHello", () => {
       expect([...copy.extensions.data].map((e) => e.length)).toEqual(
         [...hello.extensions.data].map((e) => e.length),
       )
-      encode(copy, decode(hello))
+      assign(copy, toObject(hello))
       expect(structBytes(copy)).toEqual(bytes)
     }
   })

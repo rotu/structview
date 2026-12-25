@@ -1,14 +1,14 @@
 /**
- * @file `decode` and `encode`: values copied between a struct and an ordinary JavaScript object,
+ * @file `toObject` and `assign`: values copied between a struct and an ordinary JavaScript object,
  *   recursively. They work through a struct's properties, so on any struct: an instance of a class
  *   from `defineStruct` or `defineArray`, or a view of a library's struct.
  */
 import {
   array,
-  decode,
+  toObject,
   defineArray,
   defineStruct,
-  encode,
+  assign,
   f32,
   fromStruct,
   string,
@@ -125,9 +125,9 @@ class Mesh extends defineStruct({
   static BYTE_LENGTH = 20
 }
 
-describe("decode", () => {
+describe("toObject", () => {
   test("gives plain values, typed from the struct", () => {
-    const shape = decode(new Shape(bytes))
+    const shape = toObject(new Shape(bytes))
     expect(shape).toStrictEqual(values)
     expect(Object.keys(shape)).toEqual(Object.keys(values))
     expectTypeOf(shape).toEqualTypeOf<{
@@ -145,7 +145,7 @@ describe("decode", () => {
 
   test("copies: the struct's bytes can be reused", () => {
     const source = bytes.slice()
-    const shape = decode(new Shape(source))
+    const shape = toObject(new Shape(source))
     source.fill(0)
     expect(shape).toStrictEqual(values)
     shape.raw[0] = 1
@@ -153,17 +153,17 @@ describe("decode", () => {
   })
 
   test("an array gives a JavaScript array", () => {
-    expect(decode(Points.read(new Uint8Array([1, 2, 3, 4])))).toEqual(values.points)
+    expect(toObject(Points.read(new Uint8Array([1, 2, 3, 4])))).toEqual(values.points)
     class Samples extends defineArray({ of: u16 }) {}
-    const samples = decode(new Samples(new Uint16Array([5, 6])))
+    const samples = toObject(new Samples(new Uint16Array([5, 6])))
     expect(samples).toEqual([5, 6])
     expectTypeOf(samples).toEqualTypeOf<number[]>()
   })
 
   test("a class from defineStruct gives its fields and getters, not its methods", () => {
     const v = new Vec2(new Float32Array([3, 4]))
-    expect(decode(v)).toStrictEqual({ x: 3, y: 4, sum: 7, norm: 5 })
-    expectTypeOf(decode(v)).toEqualTypeOf<{ x: number; y: number; sum: number; norm: number }>()
+    expect(toObject(v)).toStrictEqual({ x: 3, y: 4, sum: 7, norm: 5 })
+    expectTypeOf(toObject(v)).toEqualTypeOf<{ x: number; y: number; sum: number; norm: number }>()
   })
 
   test("a member named __proto__ is a value like any other", () => {
@@ -172,105 +172,105 @@ describe("decode", () => {
       a: { at: 1, type: "u8" },
     } as const
     const { S } = bind({ types: { S: { type: "struct", size: 2, fields } } }, standard)
-    const s = decode(new S(new Uint8Array([1, 2])))
+    const s = toObject(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([
       ["__proto__", 1],
       ["a", 2],
     ])
     expect(Object.getPrototypeOf(s)).toBe(Object.prototype)
-    const copy = encode(S.alloc(), s)
+    const copy = assign(S.alloc(), s)
     expect([...structBytes(copy)]).toEqual([1, 2])
   })
 
   test("takes a struct", () => {
     // @ts-expect-error bytes are not a struct
-    expect(() => decode(bytes)).toThrow(TypeError)
+    expect(() => toObject(bytes)).toThrow(TypeError)
   })
 })
 
-describe("encode", () => {
-  test("writes what decode gives, and gives back the struct", () => {
+describe("assign", () => {
+  test("writes what toObject gives, and gives back the struct", () => {
     const shape = Shape.alloc({ count: 2 }, bytes.length)
-    expect(encode(shape, values)).toBe(shape)
+    expect(assign(shape, values)).toBe(shape)
     expect(structBytes(shape)).toEqual(bytes)
-    encode(shape, decode(shape))
+    assign(shape, toObject(shape))
     expect(structBytes(shape)).toEqual(bytes)
   })
 
   test("members left out, or undefined, stay as they are", () => {
     const shape = new Shape(bytes.slice())
-    encode(shape, { origin: { y: 1 }, name: undefined })
-    expect(decode(shape)).toStrictEqual({ ...values, origin: { x: 9, y: 1 } })
+    assign(shape, { origin: { y: 1 }, name: undefined })
+    expect(toObject(shape)).toStrictEqual({ ...values, origin: { x: 9, y: 1 } })
   })
 
   test("copies from another struct with the same members, whatever its layout", () => {
-    const wide = encode(Wide.alloc(), new Point(new Uint8Array([3, 4])))
-    expect(decode(wide)).toEqual({ y: 4, x: 3 })
-    const point = encode(Point.alloc(), wide)
+    const wide = assign(Wide.alloc(), new Point(new Uint8Array([3, 4])))
+    expect(toObject(wide)).toEqual({ y: 4, x: 3 })
+    const point = assign(Point.alloc(), wide)
     expect([...structBytes(point)]).toEqual([3, 4])
   })
 
   test("arrays and bytes keep their length", () => {
     const shape = new Shape(bytes.slice())
-    encode(shape, { tags: new Uint16Array([8, 9]), points: [{ x: 5 }, {}] })
+    assign(shape, { tags: new Uint16Array([8, 9]), points: [{ x: 5 }, {}] })
     expect([...shape.tags]).toEqual([8, 9])
-    expect(decode(shape).points).toEqual([
+    expect(toObject(shape).points).toEqual([
       { x: 5, y: 2 },
       { x: 3, y: 4 },
     ])
-    expect(() => encode(shape, { points: [{ x: 1 }] })).toThrow(
+    expect(() => assign(shape, { points: [{ x: 1 }] })).toThrow(
       /^points has 2 items in this struct, but is given 1$/,
     )
-    expect(() => encode(shape, { tags: [1, 2, 3] })).toThrow(RangeError)
-    expect(() => encode(shape, { raw: new Uint8Array(3) })).toThrow(/raw has 2 bytes/)
+    expect(() => assign(shape, { tags: [1, 2, 3] })).toThrow(RangeError)
+    expect(() => assign(shape, { raw: new Uint8Array(3) })).toThrow(/raw has 2 bytes/)
     // @ts-expect-error not an array
-    expect(() => encode(shape, { points: 3 })).toThrow(/^points must be an array/)
-    expect(() => encode(shape, { points: "ab" })).toThrow(/^points must be an array/)
+    expect(() => assign(shape, { points: 3 })).toThrow(/^points must be an array/)
+    expect(() => assign(shape, { points: "ab" })).toThrow(/^points must be an array/)
   })
 
   test("a field that sets the layout must have the value the struct has", () => {
     const shape = new Shape(bytes.slice())
-    encode(shape, { count: 2 })
-    expect(() => encode(shape, { count: 3 })).toThrow(/count is 2 in this struct, not 3/)
+    assign(shape, { count: 2 })
+    expect(() => assign(shape, { count: 3 })).toThrow(/count is 2 in this struct, not 3/)
   })
 
   test("constants and checksums are skipped: update writes them", () => {
-    const p = update(encode(Packet.alloc(), { start: 0, id: 1, sum: 99 }))
-    expect(decode(p)).toEqual({ start: 0x7e, id: 1, sum: 0x7f })
+    const p = update(assign(Packet.alloc(), { start: 0, id: 1, sum: 99 }))
+    expect(toObject(p)).toEqual({ start: 0x7e, id: 1, sum: 0x7f })
     expect(check(p)).toEqual([])
   })
 
   test("a member the struct does not have is an error", () => {
     const shape = new Shape(bytes.slice())
     // @ts-expect-error misspelled
-    expect(() => encode(shape, { orgin: { x: 1 } })).toThrow(/orgin is not a member/)
+    expect(() => assign(shape, { orgin: { x: 1 } })).toThrow(/orgin is not a member/)
     // @ts-expect-error a nested one is named by its path
-    expect(() => encode(shape, { points: [{}, { z: 1 }] })).toThrow(/^points\.1\.z is not a member/)
+    expect(() => assign(shape, { points: [{}, { z: 1 }] })).toThrow(/^points\.1\.z is not a member/)
     // more is optional, and the bytes are too short for it
-    expect(() => encode(shape, { more: 1 })).toThrow(RangeError)
+    expect(() => assign(shape, { more: 1 })).toThrow(RangeError)
     // @ts-expect-error not an object
-    expect(() => encode(shape, 3)).toThrow(TypeError)
+    expect(() => assign(shape, 3)).toThrow(TypeError)
   })
 
   test("a class from defineStruct: a length is written before the array it gives", () => {
     const mesh = new Mesh({ byteLength: 20 })
     // in the class's order, not the object's
-    encode(mesh, { ids: [7, 8, 9], at: { x: 3, y: 4 }, name: "abc", count: 3 })
-    expect(decode(mesh)).toStrictEqual({
+    assign(mesh, { ids: [7, 8, 9], at: { x: 3, y: 4 }, name: "abc", count: 3 })
+    expect(toObject(mesh)).toStrictEqual({
       count: 3,
       name: "abc",
       at: { x: 3, y: 4, sum: 7, norm: 5 },
       ids: [7, 8, 9],
     })
     // its computed fields and getters cannot be set, so they are skipped
-    const copy = encode(new Mesh({ byteLength: 20 }), decode(mesh))
+    const copy = assign(new Mesh({ byteLength: 20 }), toObject(mesh))
     expect(structBytes(copy)).toEqual(structBytes(mesh))
   })
 
   test("an array", () => {
     const points = Points.read(new Uint8Array(4))
-    encode(points, values.points)
+    assign(points, values.points)
     expect([...structBytes(points)]).toEqual([1, 2, 3, 4])
-    expect(() => encode(points, [])).toThrow(/^The array has 2 items/)
+    expect(() => assign(points, [])).toThrow(/^The array has 2 items/)
   })
 })
