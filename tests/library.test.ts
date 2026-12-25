@@ -391,7 +391,7 @@ describe("the walk", () => {
   })
 
   test("a hook can say where a field ends, in place of its size", () => {
-    const some = { type: "array", of: "u8" }
+    const some = { type: "bytes" }
     const fields = { from: n, to: { ...n, at: 1 }, some, rest: { type: "bytes" } }
     const layout = ({ fields: { from, to, some, rest }, space }: any) => {
       some.place({ at: from.value, to: to.value })
@@ -400,7 +400,7 @@ describe("the walk", () => {
     expect(readFields(fields, [2, 4, 7, 8, 9], layout)).toEqual({
       from: 2,
       to: 4,
-      some: [7, 8],
+      some: new Uint8Array([7, 8]),
       rest: new Uint8Array([9]),
     })
     expect(() => readFields(fields, [4, 2, 7, 8, 9], layout)).toThrow(
@@ -451,7 +451,11 @@ describe("the walk", () => {
   test("an array of arrays whose length a field outside them gives", () => {
     const rows = { type: "array", of: { type: "array", of: "u8" } }
     const layout = ({ fields: { n, rows }, space }: any) => ({
-      end: rows.place({ at: n.end, to: space, of: { length: n.value } }).end,
+      end: rows.place({
+        at: n.end,
+        length: (space - n.end) / n.value,
+        of: { length: n.value },
+      }).end,
     })
     const read = (...bytes: number[]) => readFields({ n, rows }, bytes, layout)
     expect(read(2, 1, 2, 3, 4)).toEqual({
@@ -461,9 +465,8 @@ describe("the walk", () => {
         [3, 4],
       ],
     })
-    expect(() => read(2, 1, 2, 3)).toThrow(/S\.rows is 3 bytes, not a whole number of items of 2/)
-    // items of no bytes would never fill the space
-    expect(() => read(0, 1)).toThrow(/The stride of S\.rows must be at least 1, not 0/)
+    expect(() => read(2, 1, 2, 3)).toThrow(/The length of S\.rows is 1\.5, which is not a non-neg/)
+    expect(() => read(0, 1)).toThrow(/The length of S\.rows is Infinity, which is not/)
   })
 
   test("a count too large for the bytes is an error before anything is read", () => {
@@ -777,7 +780,7 @@ describe("an onLayout hook", () => {
           },
         },
         Sequence: { type: "sequence", of: "Report" },
-        Array: { type: "array", of: "Report", stride: 2 },
+        Array: { type: "array", of: "Report", stride: 2, length: 2 },
         Before: {
           type: "struct",
           onLayout: "before",
@@ -1052,6 +1055,39 @@ describe("an array has a stride, and a sequence has none", () => {
     const placed = { type: "array", at: 0, of: "Name", length: 2 }
     const library = { types: { Name, S: { type: "struct", size: 8, fields: { names: placed } } } }
     expect(() => bind(library as unknown as Library, environment as never)).toThrow(error)
+  })
+
+  test("only a sequence fills its space: something says the length of an array", () => {
+    const types = { u8: standard.types.u8 }
+    const Pairs = { type: "array", of: { type: "array", of: "u8" } } as const
+    const S = { type: "struct", onLayout: "all", fields: { xs: { type: "Pairs" } } } as const
+    const read = (all: (c: LayoutContext<typeof library, "S">) => { end: number }) =>
+      decode(bind(library, { types, hooks: { all } }).S.read(new Uint8Array([1, 2, 3, 4])))
+    const library = { types: { Pairs, S } } as const
+    const given = read(({ fields: { xs } }) => xs.place({ at: 0, length: 2, of: { length: 2 } }))
+    expect(given).toEqual({
+      xs: [
+        [1, 2],
+        [3, 4],
+      ],
+    })
+    const outer = /^Pairs is an array, so something must say its length/
+    const inner = /^Pairs\[\] is an array, so something must say its length/
+    // @ts-expect-error a type error too
+    expect(() => read(({ fields: { xs } }) => xs.place({ at: 0 }))).toThrow(outer)
+    // @ts-expect-error a size does not say it
+    expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, size: 4 }))).toThrow(outer)
+    // @ts-expect-error nor does the stride say that of its items
+    expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, length: 2, stride: 2 }))).toThrow(
+      inner,
+    )
+    // By itself, it has no hook to say it
+    const { Pairs: Bound } = bind(library, { types, hooks: { all: () => ({ end: 0 }) } })
+    expect(() => Bound.read(new Uint8Array(4))).toThrow(outer)
+    // and nor does a hook, for one that the library places
+    const placed = { types: { Pairs, S: { ...S, fields: { xs: { at: 0, type: "Pairs" } } } } }
+    const hooks = { all: () => ({ end: 4 }) }
+    expect(() => bind(placed as unknown as Library, { types, hooks } as never)).toThrow(outer)
   })
 
   test("a sequence says only what it takes", () => {

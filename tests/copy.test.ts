@@ -33,7 +33,7 @@ const library = {
         y: { at: 1, type: "u8" },
       },
     },
-    Points: { type: "array", of: "Point" },
+    Points: { type: "array", of: "Point", length: 2 },
     Wide: {
       type: "struct",
       size: 16,

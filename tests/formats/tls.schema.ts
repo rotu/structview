@@ -33,7 +33,7 @@ export const tls = {
     },
     CipherSuites: {
       type: "struct",
-      onLayout: "tls_vector",
+      onLayout: "tls_cipher_suites",
       fields: {
         length: { at: 0, type: "u16be", readonly: true },
         data: { type: "array", of: "u16be" },
@@ -89,11 +89,16 @@ export const tlsEnvironment = {
       return { end }
     },
     /** What RFC 8446 calls a vector: a length in bytes, and then as many */
-    tls_vector(
-      c: LayoutContext<typeof tls, "Opaque" | "CipherSuites" | "Extensions" | "Extension">,
-    ): { end: number } {
+    tls_vector(c: LayoutContext<typeof tls, "Opaque" | "Extensions" | "Extension">): {
+      end: number
+    } {
       const { length, data } = c.fields
       return { end: data.place({ at: length.end, size: length.value }).end }
+    },
+    /** The same, of 2 bytes each */
+    tls_cipher_suites(c: LayoutContext<typeof tls, "CipherSuites">): { end: number } {
+      const { length, data } = c.fields
+      return { end: data.place({ at: length.end, length: length.value / 2 }).end }
     },
   },
 }

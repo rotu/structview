@@ -42,7 +42,7 @@ export interface ArrayExpression {
   readonly type: "array"
   /** The items' type */
   readonly of: string | TypeExpression
-  /** Number of items. Without one, an `onLayout` hook says, or it is as many as fill the space. */
+  /** Number of items. Without one, an `onLayout` hook says. */
   readonly length?: number
   /** Bytes from the start of one item to the start of the next. Defaults to the item's size. */
   readonly stride?: number
@@ -437,7 +437,7 @@ type PlaceOptions<R, L, E> = {
   readonly at: number
 } & (R extends { readonly of: unknown }
   ? ItemOptions<R, L, E> &
-      (R extends { readonly length: unknown }
+      (R extends { readonly type: "array" } | { readonly length: unknown }
         ? NoSize
         : SomeSize | (NoSize & { readonly length: number }))
   : R extends { readonly fields: unknown }
@@ -453,24 +453,27 @@ type SomeSize =
 type NoSize = { readonly size?: never; readonly to?: never }
 
 /** What a hook says of the items of the array or sequence `R` */
-type ItemOptions<R, L, E> = {
-  readonly [
-    K in Exclude<R extends { readonly type: "sequence" } ? "length" : "length" | "stride", keyof R>
-  ]?: number
-} & (R extends { readonly of: infer Item }
-  ? Resolved<L, E, Item> extends infer Inner
-    ? Inner extends { readonly of: unknown }
-      ? {
-          /** The same of each item, which is an array or a sequence too */
-          readonly of?: ItemOptions<Inner, L, E>
-        }
-      : R extends { readonly type: "sequence" } | { readonly stride: unknown }
-        ? unknown
-        : Inner extends { readonly onLayout: string }
+type ItemOptions<R, L, E> = (R extends { readonly type: "sequence" }
+  ? { readonly [K in Exclude<"length", keyof R>]?: number }
+  : { readonly [K in Exclude<"length", keyof R>]: number } & {
+      readonly [K in Exclude<"stride", keyof R>]?: number
+    }) &
+  (R extends { readonly of: infer Item }
+    ? Resolved<L, E, Item> extends infer Inner
+      ? Inner extends { readonly of: unknown }
+        ? {} extends ItemOptions<Inner, L, E>
           ? {
-              /** The distance from one item to the next, which can vary in size */
-              readonly stride: number
+              /** The same of each item, which is an array or a sequence too */
+              readonly of?: ItemOptions<Inner, L, E>
             }
-          : unknown
-    : never
-  : never)
+          : { readonly of: ItemOptions<Inner, L, E> }
+        : R extends { readonly type: "sequence" } | { readonly stride: unknown }
+          ? unknown
+          : Inner extends { readonly onLayout: string }
+            ? {
+                /** The distance from one item to the next, which can vary in size */
+                readonly stride: number
+              }
+            : unknown
+      : never
+    : never)

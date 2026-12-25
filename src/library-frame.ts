@@ -8,11 +8,12 @@
 
 import {
   arranged,
+  checkCounted,
   sizeOf,
   strideOf,
   takesParams,
   takesRest,
-  throwVaries,
+  throwIncomplete,
   type ArrayPlan,
   type BasicPlan,
   type Entry,
@@ -189,18 +190,14 @@ function arrayFrame(
   plan: ArrayPlan,
   dataView: DataView,
   start: number,
-  { size: space, exact }: Space,
+  { size: space }: Space,
   filling: Filling | undefined,
 ): ArrayFrame {
-  const { item, path, length } = plan
-  if (length === undefined && !exact) throwNoSpace(path)
-  const stride = strideOf(plan) ?? throwVaries(plan)
-  const count = length ?? Math.floor(space / stride)
+  const { item, path, length: count } = plan
+  const stride = strideOf(plan)
+  if (count === undefined || stride === undefined) return throwIncomplete(plan)
   const size = count * stride
   if (space < size) throwTooShort(path, size, space)
-  if (length === undefined && size !== space) {
-    throw new RangeError(`${path} is ${space} bytes, not a whole number of items of ${stride}`)
-  }
   if (filling !== undefined && plan.needsParams) {
     for (let i = 0; i < count; i++) {
       frameOf(item, dataView, start + i * stride, exactly(stride), fillingFor(filling, i))
@@ -420,6 +417,7 @@ class FieldPlace {
     const { to, size = to === undefined ? to : to - at } = options
     if (size !== undefined) this.#number(size, "size")
     const plan = arranged(e.plan, options)
+    checkCounted(plan)
     if (size === undefined && takesRest(plan)) {
       throw new TypeError(
         `${this.#entry.path} would take the rest of the space: give it a size, or "to", which can be the space of its struct`,

@@ -88,6 +88,8 @@ describe("TLS ClientHello", () => {
     }
     // 2 + 32 + 1 + (2 + 2) + (1 + 1) + 2
     expect(structByteLength(ClientHello.alloc({ length: 43, ...parts }))).toBe(47)
+    const odd = { ...parts, cipher_suites: { length: 3 } }
+    expect(() => ClientHello.alloc({ length: 44, ...odd })).toThrow(/length of .* is 1\.5/)
     expect(() => ClientHello.alloc({ length: 44, ...parts })).toThrow(
       /extensions is 2 bytes, but its place is 3/,
     )

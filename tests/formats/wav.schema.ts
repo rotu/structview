@@ -50,7 +50,7 @@ export const wavEnvironment = {
       const { channels, block_align } = format.fields
       const { end } = frames.place({
         at: data_size.end,
-        size: data_size.value,
+        length: data_size.value / block_align.value,
         stride: block_align.value,
         of: { length: channels.value },
       })

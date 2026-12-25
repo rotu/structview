@@ -117,14 +117,25 @@ export const strideOf = ({ stride, item }: ArrayPlan): number | undefined =>
 
 /** Whether a type takes all the space it is given, so that something must say how much that is */
 export function takesRest(plan: Plan): boolean {
-  if (plan.kind === "struct") return false
   if (plan.kind === "basic") return plan.fixedSize === undefined
-  return plan.length === undefined || (plan.kind === "sequence" && takesRest(plan.item))
+  return plan.kind === "sequence" && (plan.length === undefined || takesRest(plan.item))
 }
 
-/** For an array that nothing gives a stride */
-export function throwVaries({ path }: ArrayPlan): never {
-  throw new TypeError(`The items of ${path} vary in size: give it a stride, or make it a sequence`)
+/** @throws {TypeError} If nothing gives an array its length: it, or one that is its items */
+export function checkCounted(plan: Plan): void {
+  if (plan.kind === "basic" || plan.kind === "struct") return
+  if (plan.kind === "array" && plan.length === undefined) {
+    throw new TypeError(`${plan.path} is an array, so something must say its length`)
+  }
+  checkCounted(plan.item)
+}
+
+/** For an array that nothing gives a length or a stride */
+export function throwIncomplete(plan: ArrayPlan): never {
+  checkCounted(plan)
+  throw new TypeError(
+    `The items of ${plan.path} vary in size: give it a stride, or make it a sequence`,
+  )
 }
 
 function arrayOf(
@@ -327,15 +338,16 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
     const plan = expression(field, what, ["at", "readonly", "optional"])
     const at = field.at === undefined ? undefined : sizeOf(field.at, `The offset of ${what}`)
-    // The hook of its struct could only give it one with its place
+    // The hook of its struct could only give it one with its place, and the same goes for a length
     if (at !== undefined && plan.kind === "array" && strideOf(plan) === undefined) {
-      throwVaries(plan)
+      throwIncomplete(plan)
     }
     if (!hasHook && (at === undefined || plan.fixedSize === undefined)) {
       throw new TypeError(
         `${what} has no fixed ${at === undefined ? "place" : "size"}, so its struct needs an onLayout hook`,
       )
     }
+    if (at !== undefined) checkCounted(plan)
     if (at !== undefined && takesRest(plan)) {
       throw new TypeError(`${what} does not say its size: leave its "at" to the onLayout hook too`)
     }
