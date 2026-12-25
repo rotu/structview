@@ -153,7 +153,7 @@ describe("toObject", () => {
   })
 
   test("an array gives a JavaScript array", () => {
-    expect(toObject(Points.read(new Uint8Array([1, 2, 3, 4])))).toEqual(values.points)
+    expect(toObject(Points.view(new Uint8Array([1, 2, 3, 4])))).toEqual(values.points)
     class Samples extends defineArray({ of: u16 }) {}
     const samples = toObject(new Samples(new Uint16Array([5, 6])))
     expect(samples).toEqual([5, 6])
@@ -268,7 +268,7 @@ describe("assign", () => {
   })
 
   test("an array", () => {
-    const points = Points.read(new Uint8Array(4))
+    const points = Points.view(new Uint8Array(4))
     assign(points, values.points)
     expect([...structBytes(points)]).toEqual([1, 2, 3, 4])
     expect(() => assign(points, [])).toThrow(/^The array has 2 items/)

@@ -128,6 +128,20 @@ export function takesRest(plan: Plan): boolean {
   return (plan.length ?? plan.onNext) === undefined || takesRest(plan.item)
 }
 
+/** Whether a type has a value to read: whether each basic type in it does */
+export function canRead(plan: Plan): boolean {
+  if (plan.kind === "basic") return plan.type.read !== undefined
+  if (plan.kind === "struct") return plan.entries.every((e) => canRead(e.plan))
+  return canRead(plan.item)
+}
+
+/** Whether all of a type can be written: whether each basic type in it can, or is fixed */
+export function canWrite(plan: Plan): boolean {
+  if (plan.kind === "basic") return plan.fixed !== undefined || plan.type.write !== undefined
+  if (plan.kind === "struct") return plan.entries.every((e) => canWrite(e.plan))
+  return canWrite(plan.item)
+}
+
 /** @throws {TypeError} If nothing gives an array its length or its stride: it, or one in it */
 export function checkArrays(plan: Plan): void {
   if (plan.kind === "basic" || plan.kind === "struct") return
@@ -236,8 +250,8 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       throw new TypeError(`Neither the library nor the environment has a type ${name}`)
     }
     const type = environment.types[name]!
-    if (typeof type.read !== "function") {
-      throw new TypeError(`The environment's type ${name} has no read function`)
+    if (typeof type.read !== "function" && typeof type.view !== "function") {
+      throw new TypeError(`The environment's type ${name} has neither a read nor a view function`)
     }
     return { kind: "basic", type, fixedSize: type.size, fixed: undefined }
   }
@@ -385,7 +399,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (at !== undefined && field.optional === true) {
       throw new TypeError(`${what} is optional, so its "at" is for a hook to give`)
     }
-    if (field.readonly === true && plan.kind !== "basic") {
+    if (field.readonly === true && (plan.kind !== "basic" || !canRead(plan))) {
       throw new TypeError(`${what} is read-only, which only a value can be`)
     }
     return {

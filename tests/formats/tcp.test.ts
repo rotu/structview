@@ -75,6 +75,13 @@ describe("TCP", () => {
     expect(() => Tcp.alloc({ data_offset: 0x50, options })).toThrow(RangeError)
   })
 
+  test("encode takes the header as a value", () => {
+    const options = [{ kind: 3, length: 3, data: new Uint8Array([7]) }, { kind: 0 }]
+    const bytes = Tcp.encode({ source_port: 443, data_offset: 0x60, options })
+    expect([...bytes.subarray(0, 2), ...bytes.subarray(20)]).toEqual([1, 187, 3, 3, 7, 0])
+    expect(Tcp.encode(Tcp.read(bytes))).toEqual(bytes)
+  })
+
   test("in a stream, what follows them is what is read next", async () => {
     const bytes = [...syn, 0, 9, 9, 9]
     for (const chunks of [[new Uint8Array(bytes)], bytes.map((byte) => new Uint8Array([byte]))]) {

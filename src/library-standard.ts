@@ -55,8 +55,11 @@ export interface Text {
 /** Bytes, of the size their place gives them */
 export interface Bytes {
   readonly size?: undefined
-  /** A view of the bytes, to change in place */
+  /** The bytes themselves, to change in place */
+  view(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
+  /** A copy of them */
   read(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
+  write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number): void
   /** For a fixed value: hexadecimal text, `"89504e47"` */
   parse(value: unknown): Uint8Array
 }
@@ -125,10 +128,11 @@ function throwCannotHold(name: string, value: unknown): never {
   throw new RangeError(`${name} cannot hold ${String(value)}`)
 }
 
+const region = (dataView: DataView, byteOffset: number, byteLength: number) =>
+  new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength)
+
 /** @param endOf Where the text ends in its bytes */
 function text(name: string, endOf: (bytes: Uint8Array) => number): Text {
-  const region = (dataView: DataView, byteOffset: number, byteLength: number) =>
-    new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength)
   return Object.freeze({
     read(dataView: DataView, byteOffset: number, byteLength: number) {
       const bytes = region(dataView, byteOffset, byteLength)
@@ -216,8 +220,16 @@ export const standard: {
     f64le: scalar(f64, 8, number),
     f64be: scalar(f64be, 8, number),
     bytes: Object.freeze({
+      view: region,
       read: (dataView: DataView, byteOffset: number, byteLength: number) =>
-        new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength),
+        region(dataView, byteOffset, byteLength).slice(),
+      write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number) {
+        if (!(value instanceof Uint8Array)) throw new TypeError("Expected a Uint8Array")
+        if (value.length !== byteLength) {
+          throw new RangeError(`It is ${byteLength} bytes, but its value is ${value.length}`)
+        }
+        region(dataView, byteOffset, byteLength).set(value)
+      },
       parse: hex,
     }),
     utf8: text("utf8", endOfPadded),

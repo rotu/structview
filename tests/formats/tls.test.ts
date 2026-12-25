@@ -81,6 +81,14 @@ describe("TLS ClientHello", () => {
     }
   })
 
+  test("a value of it can be read, and written back", () => {
+    for (const bytes of [example, withSessionId()]) {
+      const value = ClientHello.read(bytes)
+      expect(value).toEqual(toObject(new ClientHello(bytes)))
+      expect(ClientHello.encode(value)).toEqual(bytes)
+    }
+  })
+
   test("the extensions can be read as they arrive", async () => {
     const { Extension } = tls.types
     const { Extensions } = bind(
@@ -121,7 +129,7 @@ describe("TLS ClientHello", () => {
     expect(() => ClientHello.alloc({ length: 42, ...parts })).toThrow(RangeError)
     const bytes = example.slice()
     bytes[3]! -= 1
-    expect(() => ClientHello.readPrefix(bytes)).toThrow(RangeError)
+    expect(() => ClientHello.viewPrefix(bytes)).toThrow(RangeError)
   })
 
   test("a message that is cut off is an error, wherever that is", () => {

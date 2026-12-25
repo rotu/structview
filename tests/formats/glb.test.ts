@@ -124,7 +124,7 @@ describe("GLB", () => {
         Vertices: { type: "array", of: "Vertex", length: position!.count, stride: byteStride },
       },
     } as const
-    const read = bind(mesh, standard).Vertices.read([...glb.chunks][0]!.data)
+    const read = bind(mesh, standard).Vertices.view([...glb.chunks][0]!.data)
     expect(toObject(read)).toEqual(vertices)
     read.item(2).position.z = 2
     expect(new DataView(bytes.buffer).getFloat32(bytes.length - 8, true)).toBe(2)
@@ -167,7 +167,7 @@ describe("GLB", () => {
     const oddJson = glbBytes("{}  ", [])
     oddJson[8]! -= 1
     oddJson[12]! -= 1
-    expect(check(Glb.readPrefix(oddJson))).toEqual(["json.length"])
+    expect(check(Glb.viewPrefix(oddJson))).toEqual(["json.length"])
   })
 
   test("its chunks can be read as they arrive", async () => {

@@ -24,7 +24,7 @@ import {
   type StructPlan,
 } from "./library-plan.ts"
 import { START, step } from "./library-step.ts"
-import { encodeValue } from "./library-values.ts"
+import { encodeValue, readValue } from "./library-values.ts"
 
 /** A struct, an array or a sequence in some bytes */
 export type Frame = StructFrame | ListFrame
@@ -512,7 +512,7 @@ class FieldPlace {
     if (part.value !== undefined) return part.value
     const end = byteOffset + part.at + part.size
     if (dataView.byteLength < end) throw new NeedsBytes(end)
-    return (part.value = plan.type.read(dataView, byteOffset + part.at, part.size))
+    return (part.value = readValue(plan.type, dataView, byteOffset + part.at, part.size))
   }
 
   /** The fields of a struct, by name: `undefined` for an optional one that is not there */
@@ -563,7 +563,7 @@ function fill(
   const bytes = isStatic ? encodeValue(type, value, size, path) : fixed
   if (bytes === undefined) return undefined
   writes.push({ start, bytes })
-  return type.read(new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)
+  return readValue(type, new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)
 }
 
 /** What a field or an item is made from. That it is there is checked by what takes it. */

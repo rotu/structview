@@ -30,6 +30,10 @@ export function encodeValue(
   return value
 }
 
+/** What a basic type reads as: what it shows, if it has no value of its own */
+export const readValue = (type: BasicType, dataView: DataView, start: number, size: number) =>
+  type.read === undefined ? type.view!(dataView, start, size) : type.read(dataView, start, size)
+
 /** An error from a `write`, which does not know what it writes, with that in its message */
 function errorAbout(what: string, error: unknown): unknown {
   if (error instanceof RangeError)

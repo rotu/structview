@@ -12,7 +12,7 @@ import {
   registerArrayView,
   STATIC_FIELDS,
 } from "./internals.ts"
-import type { SequenceView, StructSource } from "./library.ts"
+import type { BasicType, SequenceView, StructSource } from "./library.ts"
 import {
   fieldFrame,
   isList,
@@ -93,9 +93,18 @@ export function frameOfView(view: Struct): Frame {
   return frame
 }
 
-/** Whether a field or an item of a basic type can be written by itself */
-const canWrite = ({ type, fixed }: BasicPlan): boolean =>
-  fixed === undefined && type.write !== undefined
+/**
+ * Whether a field or an item of a basic type can be set: one with a view is changed through that,
+ * as a struct is
+ */
+const canSet = ({ type, fixed }: BasicPlan): boolean =>
+  fixed === undefined && type.write !== undefined && type.view === undefined
+
+/** What a field or an item of a basic type gives: a view, if the type has one, or else the value */
+const shows = (type: BasicType): NonNullable<BasicType["read"]> =>
+  type.view === undefined
+    ? (dataView, start, size) => type.read!(dataView, start, size)
+    : (dataView, start, size) => type.view!(dataView, start, size)
 
 /** A member: a getter, and a setter if it can be set, which read and write the bytes */
 function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
@@ -110,6 +119,17 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
     }
   }
   const { type } = plan
+  const show = shows(type)
+  if (isStatic && type.view !== undefined) {
+    return {
+      // The layout depends on it, so this is no way to change it: a value of its own, each time
+      get() {
+        const { parts, dataView, byteOffset } = this[FRAME]
+        const part = parts[index]
+        return part && type.read!(dataView, byteOffset + part.at, part.size)
+      },
+    }
+  }
   return {
     get() {
       const { parts, dataView, byteOffset } = this[FRAME]
@@ -117,10 +137,10 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
       if (part === undefined) return undefined
       // One that the layout read keeps the value it had then
       const known = isStatic ? part.value : undefined
-      return known ?? type.read(dataView, byteOffset + part.at, part.size)
+      return known ?? show(dataView, byteOffset + part.at, part.size)
     },
     ...(!isStatic &&
-      canWrite(plan) && {
+      canSet(plan) && {
         set(value: unknown) {
           const { parts, dataView, byteOffset } = this[FRAME]
           const part = parts[index]
@@ -156,10 +176,10 @@ function structClass({ path, entries }: StructPlan) {
       super({ buffer: dataView.buffer, byteOffset, byteLength })
       ;(this as unknown as Framed)[FRAME] = frame
     }
-    static read(source: StructSource): unknown {
+    static view(source: StructSource): unknown {
       return new this(source)
     }
-    static readPrefix(source: StructSource): unknown {
+    static viewPrefix(source: StructSource): unknown {
       const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
       return new this({ buffer: dataView.buffer, byteOffset, byteLength })
     }
@@ -207,8 +227,7 @@ export function itemReader(
   item: Plan,
 ): (dataView: DataView, start: number, size: number, frame: Frame | undefined) => unknown {
   if (item.kind === "basic") {
-    const { type } = item
-    return (dataView, start, size) => type.read(dataView, start, size)
+    return shows(item.type)
   }
   const { make } = viewsOf(item)
   return (_dataView, _start, _size, frame) => make(frame!)
@@ -240,9 +259,9 @@ function arrayClass(
   const frameOfList = (list: object) => (list as Framed<ArrayFrame>)[FRAME]
   let get: (list: ArrayFrame, index: number) => unknown
   if (item.kind === "basic") {
-    const { type } = item
+    const show = shows(item.type)
     const size = item.fixedSize!
-    get = (list, i) => type.read(list.dataView, itemStart(list, i), size)
+    get = (list, i) => show(list.dataView, itemStart(list, i), size)
   } else {
     // Looked up once, and not for each item
     const { make } = viewsOf(item)
@@ -264,7 +283,7 @@ function arrayClass(
       return get(frameAt(this, index), index)
     }
   }
-  if (item.kind !== "basic" || !canWrite(item)) return ArrayView
+  if (item.kind !== "basic" || !canSet(item)) return ArrayView
   return class extends ArrayView {
     setItem(index: number, value: unknown): void {
       const list = frameAt(this, index)

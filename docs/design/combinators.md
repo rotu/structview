@@ -213,7 +213,7 @@ A field can have a value that it should hold: a fixed one, which the library say
 
 ### The environment
 
-For JavaScript, a basic type is how to read and write one value, and its size if it is fixed. Its [hooks](#hooks) are under the names that structs give them:
+For JavaScript, a basic type is what can be done with a value of it, and its size if it is fixed. Its [hooks](#hooks) are under the names that structs give them:
 
 ```ts
 const environment = {
@@ -224,7 +224,10 @@ const environment = {
       read: (dv, at) => dv.getUint16(at, true),
       write: (dv, at, v) => dv.setUint16(at, v, true),
     },
-    bytes: { read: (dv, at, size) => new Uint8Array(dv.buffer, at, size) },
+    bytes: {
+      view: (dv, at, size) => new Uint8Array(dv.buffer, at, size),
+      read: (dv, at, size) => new Uint8Array(dv.buffer, at, size).slice(),
+    },
   },
   hooks: {
     tile_pixels({ fields: { width, height, pixels } }) {
@@ -242,7 +245,8 @@ const environment = {
 ```
 
 - **`bind` checks it:** everything the library needs is there. In TypeScript, a type that is missing is a type error too. `Magic` needs nothing: the library says all there is to say.
-- **A basic type without a `write` is read-only,** as `bytes` is here: its value is a view of the bytes, to change in place.
+- **`read` and `write` are for a value, and `view` for something live over the bytes,** as `bytes` has: a `Uint8Array`, to change in place. A field of a type with a `view` gives that and is not set, as one that is a struct is not. If the field is `"readonly": true` it gives the value, so there is no changing what the layout depends on.
+- **A basic type need not offer all of these,** only a `read` or a `view`. One without a `write` is read-only. What a type does not offer is not there, in TypeScript either.
 - **A basic type is written with what it reads as.** One whose `write` takes something else is read-only in TypeScript.
 - **Which values are valid is for `write` to say,** by throwing. The core does not check that what it wrote reads back the same. The integers of `standard` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`, and another environment's can wrap it, as a DataView does.
 - **A basic type turns a fixed value into bytes:** its `parse` gives the value that the JSON stands for, if that is not the value itself. `bind` does it once for each and keeps the bytes, so checking one compares bytes, whatever the type reads as, and one that its `write` throws for is an error when the library is bound. For a basic type that says nothing about the form its values have in JSON, the JSON value is the value.
@@ -312,9 +316,25 @@ class Packet extends bind(library, environment).Packet {
 new Packet(bytes).farthest
 ```
 
-The library still names no class, so the types stay data; the class is what `bind` makes of one. `new` views a source that holds exactly one struct, and `Packet.readPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
+The library still names no class, so the types stay data; the class is what `bind` makes of one. `new` views a source that holds exactly one struct, and `Packet.viewPrefix(bytes)` the start of a longer one. **A struct nested in another is a plain view,** not an instance of a class that extends its type's: nothing tells the outer struct about that class. A function that takes a view works for both.
 
-**There is one object model, a view, live over the bytes,** and `toObject(view)` copies one out into plain objects and arrays. An earlier draft had interpretations, which said what a struct and an array become, so that the same walk could make other things of them. The only other thing it made was what `toObject` gives.
+### Views and values
+
+A primitive in a DataView is a value, which is got and set whole: `getUint16`, `setUint16`. A struct can be that too, or a view, which stays on the bytes. They are separate functions, on what `bind` gives for a type:
+
+|  | From | Gives |  |
+| --- | --- | --- | --- |
+| `Packet.view(bytes)`, or `new` | bytes | a view | shows the bytes as they are, and changes them |
+| `Packet.read(bytes)` | bytes | a value | plain objects and arrays, that nothing done to the bytes changes |
+| `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
+| `Packet.encode(value)` | a value | new bytes | as `write` does |
+
+- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`, and one with a field that can only be viewed has no `read`. A fixed value needs no `write`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
+- **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, whose layout stays. `write` takes the layout from the value, as `alloc` does, so the fields that set it must be in the value, and it must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
+- **Fixed values and those of an `onFinish` hook are the format's,** so `write` writes them itself, whatever the value has for them. So a checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
+- **What no field covers is not in a value.** Padding, and bytes after the last item of a sequence, are 0 when it is written.
+
+**There is one object model, a view, live over the bytes,** and `toObject(view)` copies one out into plain objects and arrays. An earlier draft had interpretations, which said what a struct and an array become, so that the same walk could make other things of them. The only other thing it made was what `read` gives.
 
 **Later, when something needs it:** the environment will give the classes for nested structs, as it gives the meaning of every other name, so `packet.origin` could be a class of the program's own. It is not in the draft. One thing to settle then: such a class would extend the one `bind` gives, which does not exist until the environment does.
 
@@ -379,12 +399,12 @@ A type's size and the space it is given are separate, and the two can come from 
 
 **A struct's size is its own, or its space.** A struct that says its `size`, or whose hook works out where it ends from its fields, has a size of its own. A struct whose hook reads `c.space` (Kaitai's `_io.size`) can take all of the space it is given, or use it only to decide whether an optional member is there.
 
-**Leftover bytes are the placement's decision.** Where a struct with a size of its own is placed in more space than it needs, the bytes left over are an error by default, a `RangeError` when the view is made. The places that give a struct its space say otherwise where they mean to. `Packet.readPrefix(source)` makes a view over the start of `source`, the rest not part of it, as a reader of consecutive records needs. A member of a given size should be able to say the same, as an Ethernet frame holding an IPv4 packet followed by padding needs; how a field says so in the data is not decided. With an exact placement, a hook that ends the struct where a field says is a check: the view fails unless the field matches the space. An array's stride larger than its items is not leftover: padding there is the array's layout rule. In C and WGSL, an array's stride follows from the element's size and alignment, so there is nothing to reconcile.
+**Leftover bytes are the placement's decision.** Where a struct with a size of its own is placed in more space than it needs, the bytes left over are an error by default, a `RangeError` when the view is made. The places that give a struct its space say otherwise where they mean to. `Packet.viewPrefix(source)` makes a view over the start of `source`, the rest not part of it, as a reader of consecutive records needs. A member of a given size should be able to say the same, as an Ethernet frame holding an IPv4 packet followed by padding needs; how a field says so in the data is not decided. With an exact placement, a hook that ends the struct where a field says is a check: the view fails unless the field matches the space. An array's stride larger than its items is not leftover: padding there is the array's layout rule. In C and WGSL, an array's stride follows from the element's size and alignment, so there is nothing to reconcile.
 
 A format that grows is read in one of two ways, each explicit:
 
 - A field added in a later version is `"optional": true`, and the struct's hook places it if the space given covers it, which is decided once, when the view is made. Otherwise it reads `undefined`. A report of `pitch`, `roll`, and an optional `heave_m`, each an `f32le`, reads 8 bytes or 12, and 10 is an error.
-- A packet whose payload holds a newer, longer report reads with the older report type by prefix, `Report.readPrefix(p.payload)`, unless that type reads its space. One that does can allow for longer ones itself: its hook places the fields it knows, and ends the struct at `c.space`.
+- A packet whose payload holds a newer, longer report reads with the older report type by prefix, `Report.viewPrefix(p.payload)`, unless that type reads its space. One that does can allow for longer ones itself: its hook places the fields it knows, and ends the struct at `c.space`.
 
 Making a view fails if the space given is shorter than the layout needs.
 
@@ -410,7 +430,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Checks when a view is made | **Bounds only**: the space given must be what the layout needs, or, by prefix, at least that much. Nothing else is checked, and nothing else throws: what to do about a wrong checksum or magic number is the caller's decision. `check(view)` says which fields do not hold what they should (see [What fields should hold](#what-fields-should-hold)). |
 | Scope of hooks | An `onFinish` hook is about the struct that names it: it is given that struct and its bytes, and gives values of its own fields, and not of those in the structs that it holds. |
 | What a checksum covers | **The hook decides,** from the struct's bytes. So it can skip ranges, or count itself as 0, and the data has no notation for it. The cost is that a tool cannot tell from the data what a checksum covers. |
-| Reading from a bigger buffer | **Exact by default, prefix when asked.** `new Packet(source)` fails if `source` holds more than the struct; `Packet.readPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. A struct that reads its space has no prefix to view: that is a `RangeError`. Classes from `defineStruct` keep their behavior: they run to the end of the space they are given. |
+| Reading from a bigger buffer | **Exact by default, prefix when asked.** `new Packet(source)` fails if `source` holds more than the struct; `Packet.viewPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. A struct that reads its space has no prefix to view: that is a `RangeError`. Classes from `defineStruct` keep their behavior: they run to the end of the space they are given. |
 | References from outside a struct | **There are none.** A struct's hook reads its own fields, and those of the structs in it, and lays out all that is in it but what those structs lay out themselves. A field in an array's item has a value per item, so nothing outside the item can read it. The values read are snapshots taken when the view is made, like any field that sets the layout. |
 | Complete types | **Every struct makes views by itself.** |
 | Arrays and sequences | **The data says which** (see [Arrays and sequences](#arrays-and-sequences)). An array has a `length`, and a `stride`, which may be more than the item's size, both from the data or a hook. Only a sequence can take as many items as fill its space. A view of an array is indexable (`item(i)`, `length`) and iterable, and one of a sequence only iterable. Items whose size depends on their bytes are a sequence: each starts where the one before ends, or where a hook says, and is found by going through them. |

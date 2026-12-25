@@ -3,7 +3,7 @@
  *   environment, which gives a class of views for each struct in it.
  */
 import { toObject, assign, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
+import { bind, extend, type ValueReader, type ValueWriter } from "#src/library-bind.ts"
 import { standard, type FieldsOf, type LayoutContext } from "#src/library-standard.ts"
 import { remainder } from "#src/library-shapes.ts"
 import { check, update } from "#src/library-write.ts"
@@ -142,7 +142,7 @@ const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
 describe("copying a view out", () => {
   test("has what was written to it", () => {
     const bytes = packetBytes.slice()
-    const v = bind(packets, environment).Packet.read(bytes)
+    const v = bind(packets, environment).Packet.view(bytes)
     v.points.item(0).x = 50
     v.tags.setItem(1, 600)
     v.points.item(1).y = 7
@@ -156,7 +156,7 @@ describe("copying a view out", () => {
       ],
       tags: [5, 600],
     })
-    expect(toObject(bind(packets, environment).Packet.read(bytes))).toEqual(copy)
+    expect(toObject(bind(packets, environment).Packet.view(bytes))).toEqual(copy)
   })
 
   test("maps with what a basic type reads as, and nothing else changes", () => {
@@ -176,7 +176,7 @@ describe("copying a view out", () => {
         },
       },
     }
-    expect(toObject(bind(packets, doubled).Packet.read(packetBytes))).toEqual({
+    expect(toObject(bind(packets, doubled).Packet.view(packetBytes))).toEqual({
       ...packetValues,
       start: double(packetValues.start),
       tags: packetValues.tags.map(double),
@@ -186,13 +186,13 @@ describe("copying a view out", () => {
       types: { u8: { ...u8, read: (dv: DataView, at: number) => `#${u8.read(dv, at)}` } },
     }
     const points = { types: { Point: packets.types.Point } } as const
-    const p = toObject(bind(points, named).Point.read(new Uint8Array([1, 2])))
+    const p = toObject(bind(points, named).Point.view(new Uint8Array([1, 2])))
     expect(p).toEqual({ x: "#1", y: "#2" })
     expectTypeOf(p).toEqualTypeOf<{ x: string; y: string }>()
   })
 
   test("gives plain values, typed from the library and the environment", () => {
-    const packet = toObject(bind(packets, environment).Packet.read(packetBytes))
+    const packet = toObject(bind(packets, environment).Packet.view(packetBytes))
     expect(packet).toEqual(packetValues)
     expectTypeOf(packet).toEqualTypeOf<{
       start: number
@@ -214,18 +214,18 @@ describe("a view", () => {
   const { Packet } = bind(packets, environment)
 
   test("is a Struct: what takes one takes it", () => {
-    const p = Packet.read(packetBytes)
+    const p = Packet.view(packetBytes)
     expect(p).toBeInstanceOf(Struct)
     expect(structByteLength(p)).toBe(packetBytes.length)
     expect(structBytes(p.points)).toEqual(new Uint8Array([1, 2, 3, 4]))
     const { Point } = bind(packets, environment)
-    const point = Point.read(new Uint8Array(2))
+    const point = Point.view(new Uint8Array(2))
     assign(point, { x: 3, y: 4 })
     expect([point.x, point.y]).toEqual([3, 4])
   })
 
   test("members that are decided when a struct is made are read-only", () => {
-    const p = Packet.read(packetBytes.slice())
+    const p = Packet.view(packetBytes.slice())
     // @ts-expect-error the library says so
     expect(() => (p.info.count = 3)).toThrow(TypeError)
     // @ts-expect-error a fixed value
@@ -238,13 +238,13 @@ describe("a view", () => {
 
   test("a field the layout reads keeps the value it had", () => {
     const bytes = packetBytes.slice()
-    const p = Packet.read(bytes)
+    const p = Packet.view(bytes)
     bytes[3] = 1
     expect([p.info.count, p.points.length]).toEqual([2, 2])
   })
 
   test("array items are checked, and set only if they are values", () => {
-    const p = Packet.read(packetBytes.slice())
+    const p = Packet.view(packetBytes.slice())
     expect(() => p.tags.item(2)).toThrow(RangeError)
     p.tags.set([1, 2])
     expect([...p.tags]).toEqual([1, 2])
@@ -278,8 +278,8 @@ describe("a struct type is a class", () => {
     const bytes = new Uint8Array([3, 4, 5])
     for (const v of [
       new Vector(bytes.subarray(0, 2)),
-      Vector.read(bytes.subarray(0, 2)),
-      Vector.readPrefix(bytes),
+      Vector.view(bytes.subarray(0, 2)),
+      Vector.viewPrefix(bytes),
     ]) {
       expectTypeOf(v).toEqualTypeOf<Vector>()
       expect(v).toBeInstanceOf(Vector)
@@ -324,7 +324,7 @@ function readFields(
     types: { S: { type: "struct"; size: number; fields: {} } }
   }
   const bound = bind(library, { ...standard, hooks: { layout } } as never)
-  return toObject((bound.S as { read(source: Uint8Array): Struct }).read(new Uint8Array(bytes)))
+  return toObject((bound.S as { view(source: Uint8Array): Struct }).view(new Uint8Array(bytes)))
 }
 
 describe("the walk", () => {
@@ -343,22 +343,22 @@ describe("the walk", () => {
 
   test("a library survives JSON", () => {
     const again = JSON.parse(JSON.stringify(packets)) as typeof packets
-    expect(toObject(bind(again, environment).Packet.read(packetBytes))).toEqual(packetValues)
+    expect(toObject(bind(again, environment).Packet.view(packetBytes))).toEqual(packetValues)
   })
 
   test("a source is filled, unless it is read by prefix; and may start anywhere in a buffer", () => {
     const { Packet, Name } = bind(packets, environment)
     const longer = new Uint8Array([0, 0, 0, ...packetBytes, 5])
-    expect(toObject(Packet.read(longer.subarray(3)))).toEqual({ ...packetValues, extra: 5 })
+    expect(toObject(Packet.view(longer.subarray(3)))).toEqual({ ...packetValues, extra: 5 })
     const evenLonger = new Uint8Array([...packetBytes, 5, 6])
-    expect(() => Packet.read(evenLonger)).toThrow(/is 33 bytes, but it is given 34/)
-    expect(toObject(Name.readPrefix(new Uint8Array([1, 65, 66])))).toEqual({ n: 1, text: "A" })
+    expect(() => Packet.view(evenLonger)).toThrow(/is 33 bytes, but it is given 34/)
+    expect(toObject(Name.viewPrefix(new Uint8Array([1, 65, 66])))).toEqual({ n: 1, text: "A" })
   })
 
   test("any cut-off packet is a RangeError", () => {
     const { Packet } = bind(packets, environment)
     for (let i = 0; i < packetBytes.length; i++) {
-      expect(() => Packet.read(packetBytes.subarray(0, i))).toThrow(RangeError)
+      expect(() => Packet.view(packetBytes.subarray(0, i))).toThrow(RangeError)
     }
   })
 
@@ -379,7 +379,7 @@ describe("the walk", () => {
     } as const
     const { Padded, Both } = bind(library, standard)
     expect([Padded.alloc(), Both.alloc()].map(structByteLength)).toEqual([4, 12])
-    expect(structByteLength(Padded.readPrefix(new Uint8Array(5)))).toBe(4)
+    expect(structByteLength(Padded.viewPrefix(new Uint8Array(5)))).toBe(4)
     expect(() => new Padded(new Uint8Array(3))).toThrow(/Padded needs 4 bytes, but only 3 are left/)
     const both = new Both(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0]))
     expect(toObject(both)).toEqual({ all: [{ a: 1 }, { a: 5 }], last: { a: 9 } })
@@ -445,7 +445,7 @@ describe("the walk", () => {
         },
       },
     })
-    const read = (...bytes: number[]) => toObject(S.read(new Uint8Array(bytes)))
+    const read = (...bytes: number[]) => toObject(S.view(new Uint8Array(bytes)))
     expect(read(2, 5, 9)).toEqual({ z_at: 2, pair: { a: 5 }, z: 9 })
     expect(read(3, 5, 6, 9)).toEqual({ z_at: 3, pair: { a: 5, b: 6 }, z: 9 })
     expect(() => read(4, 5, 6, 7, 9)).toThrow(/pair is 2 bytes, but its place is 3/)
@@ -811,19 +811,19 @@ describe("an onLayout hook", () => {
       })
     const { Report, Sequence, Array: Pairs, Before } = bound(true)
     const two = { a: 1, b: 2 }
-    expect(toObject(Report.read(new Uint8Array([1, 2])))).toEqual(two)
-    expect(toObject(Report.read(new Uint8Array([1, 2, 3])))).toEqual({ ...two, c: 3 })
-    expect(toObject(Pairs.read(new Uint8Array([1, 2, 1, 2])))).toEqual([two, two])
-    expect(toObject(Before.read(new Uint8Array([2, 1, 2, 9])))).toEqual({
+    expect(toObject(Report.view(new Uint8Array([1, 2])))).toEqual(two)
+    expect(toObject(Report.view(new Uint8Array([1, 2, 3])))).toEqual({ ...two, c: 3 })
+    expect(toObject(Pairs.view(new Uint8Array([1, 2, 1, 2])))).toEqual([two, two])
+    expect(toObject(Before.view(new Uint8Array([2, 1, 2, 9])))).toEqual({
       size: 2,
       report: two,
       sum: 9,
     })
     // What follows it there is not its own, and it cannot tell
     const error = /Report takes all the space it is given, so something must say how much that is/
-    expect(() => Report.readPrefix(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
-    expect(() => [...Sequence.read(new Uint8Array([1, 2, 1, 2]))]).toThrow(error)
-    expect(() => bound(false).Before.read(new Uint8Array([2, 1, 2, 9]))).toThrow(error)
+    expect(() => Report.viewPrefix(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
+    expect(() => [...Sequence.view(new Uint8Array([1, 2, 1, 2]))]).toThrow(error)
+    expect(() => bound(false).Before.view(new Uint8Array([2, 1, 2, 9]))).toThrow(error)
   })
 
   test("says how far apart the items of an array are, in place of the data", () => {
@@ -988,7 +988,7 @@ describe("fields with onPlace hooks", () => {
     const { name, city, email, note } = new Person(plain)
     expect([name.data, city.data, email.data, note]).toEqual(["Hi", "", "!", undefined])
     expect(new Person(noted).note?.data).toBe("OK")
-    const two = People.read(new Uint8Array([...plain, ...noted]))
+    const two = People.view(new Uint8Array([...plain, ...noted]))
     expect([...two].map((p) => p.note?.data)).toEqual([undefined, "OK"])
   })
 
@@ -1049,9 +1049,9 @@ describe("fields with onPlace hooks", () => {
       hooks: { at_offset: ({ offset }) => ({ at: offset.value }) },
     })
     const bytes = new Uint8Array([1, 0, 7, 0, 0, 0, 4, 0, 0, 0, 0, 8])
-    expect([...Tables.read(bytes)].map((t) => t.entry)).toEqual([7, 8])
+    expect([...Tables.view(bytes)].map((t) => t.entry)).toEqual([7, 8])
     bytes[0] = 5
-    expect(() => Tables.read(bytes).item(0)).toThrow(RangeError)
+    expect(() => Tables.view(bytes).item(0)).toThrow(RangeError)
   })
 
   test("are typed: each gives what the library does not say", () => {
@@ -1145,7 +1145,7 @@ describe("an array has a stride, and a sequence has none", () => {
   test("so the items of a sequence can differ in size", () => {
     const library = { types: { Name, Names: { type: "sequence", of: "Name" } } } as const
     const { Names } = bind(library, { types, hooks: { name_text } })
-    const view = Names.read(bytes)
+    const view = Names.view(bytes)
     expect(toObject(view)).toEqual(names)
     expect([...view].map((name) => structByteLength(name))).toEqual([2, 3, 1])
     // They are found by going through them: there is no telling how many there are, or where one is
@@ -1153,14 +1153,14 @@ describe("an array has a stride, and a sequence has none", () => {
     // Its items are structs, which are changed through themselves
     expect("setItem" in view).toBe(false)
     // and so is what is wrong with them
-    const cut = Names.read(bytes.subarray(0, 4))
+    const cut = Names.view(bytes.subarray(0, 4))
     const read: string[] = []
     expect(() => {
       for (const { text } of cut) read.push(text)
     }).toThrow(RangeError)
     expect(read).toEqual(["A"])
     // It would take whatever follows it for its own
-    expect(() => Names.readPrefix(bytes)).toThrow(/Names takes all the space it is given, so/)
+    expect(() => Names.viewPrefix(bytes)).toThrow(/Names takes all the space it is given, so/)
   })
 
   test("a hook can say where the next item starts, or that there is none", () => {
@@ -1177,17 +1177,17 @@ describe("an array has a stride, and a sequence has none", () => {
       },
     })
     const padded = new Uint8Array([1, 65, 2, 66, 67, 9, 0, 9, 9])
-    expect(toObject(Names.read(padded))).toEqual(names)
-    expect([...remainder(Names.read(padded))]).toEqual([9, 9])
+    expect(toObject(Names.view(padded))).toEqual(names)
+    expect([...remainder(Names.view(padded))]).toEqual([9, 9])
     // It says itself where it ends, so it can be at the start of more
-    expect(structByteLength(Names.readPrefix(padded))).toBe(7)
+    expect(structByteLength(Names.viewPrefix(padded))).toBe(7)
     expect(Names.measure(padded.subarray(0, 3))).toBe(5)
     // Or it can end with its place, padding and all
-    expect(toObject(Names.read(padded.subarray(0, 6)))).toEqual(names.slice(0, 2))
-    expect(toObject(Names.read(padded.subarray(0, 5)))).toEqual(names.slice(0, 2))
+    expect(toObject(Names.view(padded.subarray(0, 6)))).toEqual(names.slice(0, 2))
+    expect(toObject(Names.view(padded.subarray(0, 5)))).toEqual(names.slice(0, 2))
 
     const read = (next_name: () => { at: number } | undefined) => () => [
-      ...bind(library, { types, hooks: { name_text, next_name } }).Names.read(padded),
+      ...bind(library, { types, hooks: { name_text, next_name } }).Names.view(padded),
     ]
     expect(read(() => ({ at: 1 }))).toThrow(/starts at 1, before the last ends at 2/)
     expect(read(() => ({ at: 99 }))).toThrow(RangeError)
@@ -1310,7 +1310,7 @@ describe("an array has a stride, and a sequence has none", () => {
     } as const
     const S = { type: "struct", onLayout: "all", fields: { xs: { type: "Pairs" } } } as const
     const read = (all: (c: LayoutContext<typeof library, "S">) => { end: number }) =>
-      toObject(bind(library, { types, hooks: { all } }).S.read(new Uint8Array([1, 2, 3, 4])))
+      toObject(bind(library, { types, hooks: { all } }).S.view(new Uint8Array([1, 2, 3, 4])))
     const library = { types: { Pairs, S } } as const
     const given = read(({ fields: { xs } }) => xs.place({ at: 0, length: 2, of: { length: 2 } }))
     expect(given).toEqual({
@@ -1329,7 +1329,7 @@ describe("an array has a stride, and a sequence has none", () => {
     expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, length: 2 }))).toThrow(inner)
     // By itself, it has no hook to say it
     const { Pairs: Bound } = bind(library, { types, hooks: { all: () => ({ end: 0 }) } })
-    expect(() => Bound.read(new Uint8Array(4))).toThrow(outer)
+    expect(() => Bound.view(new Uint8Array(4))).toThrow(outer)
     // and nor does a hook, for one that the library places
     const placed = { types: { Pairs, S: { ...S, fields: { xs: { at: 0, type: "Pairs" } } } } }
     const hooks = { all: () => ({ end: 4 }) }
@@ -1368,21 +1368,21 @@ describe("an array is a sequence", () => {
 
   test("that has a length, and finds an item without those before it", () => {
     const sum = (items: SequenceView<number>) => [...items].reduce((a, b) => a + b, 0)
-    const numbers = Numbers.read(bytes())
+    const numbers = Numbers.view(bytes())
     expect(sum(numbers)).toBe(5)
     expect([numbers.length, numbers.item(1)]).toEqual([2, 4])
     expect(remainder(numbers).length).toBe(0)
     const firsts = (items: SequenceView<{ readonly a: number }>) => [...items].map(({ a }) => a)
-    expect(firsts(Pairs.read(bytes()))).toEqual([1, 4])
-    expect(firsts(List.read(bytes()))).toEqual([1, 3, 5])
+    expect(firsts(Pairs.view(bytes()))).toEqual([1, 4])
+    expect(firsts(List.view(bytes()))).toEqual([1, 3, 5])
     // but a sequence is not an array
-    expectTypeOf(List.read(bytes())).not.toExtend<ArrayView<unknown>>()
-    expect("item" in List.read(bytes())).toBe(false)
+    expectTypeOf(List.view(bytes())).not.toExtend<ArrayView<unknown>>()
+    expect("item" in List.view(bytes())).toBe(false)
   })
 
   test("whether its items can be set is apart from that, and follows from their type", () => {
     type Settable = SettableItems<never>
-    const numbers = Numbers.read(bytes())
+    const numbers = Numbers.view(bytes())
     expectTypeOf(numbers).toExtend<Settable>()
     // One whose items can be set can be used as one whose cannot
     expectTypeOf(numbers).toExtend<ArrayView<number>>()
@@ -1393,11 +1393,11 @@ describe("an array is a sequence", () => {
     // Structs and arrays are changed through themselves, and a fixed value or a type without a
     // `write` is not to be set
     const others = [
-      Pairs.read(bytes()),
-      Magics.read(bytes()),
-      Chunks.read(bytes()),
-      Rows.read(bytes()),
-      List.read(bytes()),
+      Pairs.view(bytes()),
+      Magics.view(bytes()),
+      Chunks.view(bytes()),
+      Rows.view(bytes()),
+      List.view(bytes()),
     ] as const
     expectTypeOf<(typeof others)[number]>().not.toExtend<Settable>()
     expectTypeOf<Extract<(typeof others)[number], Settable>>().toBeNever()
@@ -1405,23 +1405,189 @@ describe("an array is a sequence", () => {
   })
 
   test("assign changes what can be changed in place, and leaves the rest", () => {
-    const chunks = Chunks.read(bytes())
+    const chunks = Chunks.view(bytes())
     assign(chunks, [new Uint8Array([8, 8]), new Uint8Array([9, 9])])
     expect([...structBytes(chunks)]).toEqual([8, 8, 3, 9, 9, 6])
     expect(() => assign(chunks, [new Uint8Array(1), new Uint8Array(2)])).toThrow(
       /0 has 2 bytes in this struct, but is given 1/,
     )
     // As a field with a fixed value is: `update` writes those
-    const magics = Magics.read(bytes())
+    const magics = Magics.view(bytes())
     assign(magics, [7, 7])
     expect([...magics]).toEqual([1, 4])
     expect(check(magics)).toEqual(["0", "1"])
     expect([...update(magics)]).toEqual([7, 7])
     expect(
-      assign(Rows.read(bytes()), [[5, 6]])
+      assign(Rows.view(bytes()), [[5, 6]])
         .item(0)
         .item(1),
     ).toBe(6)
+  })
+})
+
+describe("a value, apart from a view", () => {
+  const library = {
+    types: {
+      Point: {
+        type: "struct",
+        size: 4,
+        fields: { x: { at: 0, type: "u8" }, y: { at: 2, type: "u16be" } },
+      },
+      Shape: {
+        type: "struct",
+        onSize: "shape_size",
+        onFinish: "shape_sum",
+        fields: {
+          magic: { at: 0, type: "u8", value: 7 },
+          count: { at: 1, type: "u8", readonly: true },
+          sum: { at: 2, type: "u16be" },
+          key: { at: 4, type: "bytes", size: 2 },
+          points: { type: "array", of: "Point", stride: 4, onPlace: "shape_points" },
+        },
+      },
+      Points: { type: "sequence", of: "Point" },
+      Bytes: { type: "array", of: "u8", stride: 1, length: 3 },
+    },
+  } as const
+  type Fields = FieldsOf<typeof library, "Shape">
+  const { Shape, Point, Points, Bytes } = bind(
+    library,
+    extend(standard, {
+      hooks: {
+        shape_size: ({ points }: Fields) => points.end,
+        shape_points: ({ count }: Fields) => ({ at: 6, length: count.value }),
+        shape_sum: ({ points }: { points: Iterable<{ x: number }> }) => ({
+          sum: [...points].reduce((sum, { x }) => sum + x, 0),
+        }),
+      },
+    }),
+  )
+  const value = {
+    magic: 7,
+    count: 2,
+    sum: 4,
+    key: new Uint8Array([8, 9]) as Uint8Array,
+    points: [
+      { x: 1, y: 2 },
+      { x: 3, y: 4 },
+    ],
+  }
+  const bytes = () => new Uint8Array([7, 2, 0, 4, 8, 9, 1, 0, 0, 2, 3, 0, 0, 4])
+
+  test("read gives one that the bytes do not change, and view what does", () => {
+    const source = bytes()
+    const read = Shape.read(source)
+    const view = Shape.view(source)
+    expectTypeOf(read).toEqualTypeOf<typeof value>()
+    expectTypeOf(read).toEqualTypeOf<Plain<typeof view>>()
+    expect(read).toEqual(value)
+    source.fill(9, 4)
+    expect(read).toEqual(value)
+    expect([view.points.item(0).x, ...view.key]).toEqual([9, 9, 9])
+    expect(Bytes.read(new Uint8Array([1, 2, 3]))).toEqual([1, 2, 3])
+    expect(Points.read(bytes().subarray(6))).toEqual(value.points)
+    expect(() => Shape.read(bytes().subarray(1))).toThrow(RangeError)
+  })
+
+  test("write puts one over whatever was there, or changes nothing", () => {
+    const target = new Uint8Array(14).fill(255)
+    Shape.write(target, value)
+    expect(target).toEqual(bytes())
+    // Its own fields are its to write, and what is left out is 0
+    Shape.write(target, { count: 2, magic: 1, sum: 99, points: [{ x: 1 }, { x: 3 }] })
+    expect([...target]).toEqual([7, 2, 0, 4, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0])
+
+    const before = target.slice()
+    const wrong = (given: object) => () => Shape.write(target, { ...value, ...given })
+    expect(wrong({ points: [{ x: 1 }, { x: 300 }] })).toThrow(/^points\.1\.x: u8 cannot hold 300/)
+    expect(wrong({ points: [{ x: 1 }] })).toThrow(/points has 1 items, but there are 2/)
+    expect(wrong({ count: 1, points: [{ x: 1 }] })).toThrow(/is 10 bytes, not 14/)
+    expect(wrong({ key: new Uint8Array(3) })).toThrow(/^key: It is 2 bytes, but its value is 3/)
+    expect(wrong({ other: 1 })).toThrow(/^other is not a member/)
+    expect(wrong({ points: 3 })).toThrow(/^points must be an array/)
+    // @ts-expect-error the layout needs the count
+    expect(() => Shape.write(target, { points: [] })).toThrow(/Shape needs count/)
+    expect(target).toEqual(before)
+  })
+
+  test("encode gives the bytes of one", () => {
+    expect(Shape.encode(value)).toEqual(bytes())
+    expect(Shape.encode(Shape.view(bytes()))).toEqual(bytes())
+    expect([...Point.encode({ y: 258 })]).toEqual([0, 0, 1, 2])
+    // One that nothing gives a length has that of its value
+    expect(Points.encode(value.points)).toEqual(bytes().subarray(6))
+    expect([...Bytes.encode(new Set([1, 2, 3]))]).toEqual([1, 2, 3])
+    expect(() => Bytes.encode([1])).toThrow(/The value has 1 items, but there are 3/)
+  })
+
+  test("a type offers what all that is in it does", () => {
+    const { u8 } = standard.types
+    const view = (dv: DataView, at: number, size: number) => new Uint8Array(dv.buffer, at, size)
+    const write = (dv: DataView, at: number, value: Uint8Array) => dv.setUint8(at, value[0]!)
+    const types = {
+      u8,
+      // Any of these can be left out, but not both `read` and `view`
+      only_read: { size: 1, read: () => 5 },
+      only_view: { size: 1, view },
+      no_read: { size: 1, view, write },
+    }
+    const one = <const T extends string>(type: T) =>
+      ({ type: "struct", size: 1, fields: { a: { at: 0, type } } }) as const
+    const lists = {
+      All: one("u8"),
+      Read: one("only_read"),
+      View: one("only_view"),
+      Write: one("no_read"),
+      Reads: { type: "array", of: "Read", length: 1, stride: 1 },
+      // A fixed value needs no `write`
+      Fixed: {
+        type: "struct",
+        size: 1,
+        fields: { a: { at: 0, type: "raw", value: new Uint8Array([5]) as never } },
+      },
+    } as const
+    const bound = bind({ types: lists }, { types: { ...types, raw: { size: 1, read: () => 5 } } })
+    const offers = Object.fromEntries(
+      Object.entries(bound).map(([name, type]) => [
+        name,
+        ["view", "read", "write", "encode"].filter((what) => what in type),
+      ]),
+    )
+    expect(offers).toEqual({
+      All: ["view", "read", "write", "encode"],
+      Read: ["view", "read"],
+      View: ["view"],
+      Write: ["view", "write", "encode"],
+      Reads: ["view", "read"],
+      Fixed: ["view", "read", "write", "encode"],
+    })
+    // And so do their types: what takes a type asks only for what it uses
+    expectTypeOf(bound.All).toExtend<ValueReader<{ a: number }> & ValueWriter<{ a: number }>>()
+    expectTypeOf(bound.Read).toExtend<ValueReader<{ a: number }>>()
+    expectTypeOf(bound.Reads).toExtend<ValueReader<{ a: number }[]>>()
+    expectTypeOf(bound.Read).not.toHaveProperty("write")
+    expectTypeOf(bound.Reads).not.toHaveProperty("write")
+    expectTypeOf(bound.View).not.toHaveProperty("read")
+    expectTypeOf(bound.View).not.toHaveProperty("write")
+    expectTypeOf(bound.Write).not.toHaveProperty("read")
+    expectTypeOf(bound.Fixed).toHaveProperty("write")
+    bound.View.view(new Uint8Array(1)).a.fill(0)
+    expect([...bound.Write.encode({ a: new Uint8Array([6]) })]).toEqual([6])
+
+    const S = { ...one("only_view"), fields: { a: { at: 0, type: "only_view", readonly: true } } }
+    expect(() => bind({ types: { S } } as const, { types } as never)).toThrow(/S.a is read-only/)
+  })
+
+  test("what the layout depends on cannot be changed through a view", () => {
+    const S = {
+      type: "struct",
+      size: 2,
+      fields: { a: { at: 0, type: "bytes", size: 1, readonly: true }, b: { at: 1, type: "u8" } },
+    } as const
+    const { S: Bound } = bind({ types: { S } } as const, standard)
+    const s = Bound.view(new Uint8Array([1, 2]))
+    s.a.fill(9)
+    expect([...s.a, ...structBytes(s)]).toEqual([1, 1, 2])
   })
 })
 
@@ -1874,7 +2040,9 @@ describe("binding checks a library", () => {
     const broken = { types: { u8: { size: 1 } } }
     const S = { type: "struct", size: 1, fields: { a: { at: 0, type: "u8" } } } as const
     // @ts-expect-error it cannot be read
-    expect(() => bind({ types: { S } }, broken)).toThrow(/type u8 has no read function/)
+    expect(() => bind({ types: { S } }, broken)).toThrow(
+      /type u8 has neither a read nor a view function/,
+    )
     const { u8: _, ...types } = environment.types
     // @ts-expect-error u8 is missing
     expect(() => bind(packets, { ...environment, types })).toThrow(/has a type u8/)
@@ -1887,7 +2055,7 @@ describe("binding checks a library", () => {
   test("a type of the library's hides one of the environment's", () => {
     const S = { type: "struct", size: 1, fields: { a: { at: 0, type: "u16le" } } } as const
     const own = { types: { u16le: { type: "u8", value: 7 }, S } } as const
-    expect(toObject(bind(own, standard).S.read(new Uint8Array(1)))).toEqual({ a: 0 })
+    expect(toObject(bind(own, standard).S.view(new Uint8Array(1)))).toEqual({ a: 0 })
     // A basic type is the environment's to give
     const { u16le: _, ...others } = standard.types
     // @ts-expect-error u16le is missing
@@ -2093,7 +2261,7 @@ describe("binding checks a library", () => {
     const { b, g, r } = bmp.types.Bgr.fields
     const Bgr = { type: "struct", size: 3, fields: { r, g, b } } as const
     const library = { types: { Bgr } } as const
-    const pixel = toObject(bind(library, standard).Bgr.read(new Uint8Array([1, 2, 3])))
+    const pixel = toObject(bind(library, standard).Bgr.view(new Uint8Array([1, 2, 3])))
     expect(pixel).toEqual({ b: 1, g: 2, r: 3 })
   })
 

@@ -7,6 +7,7 @@ import type {
   Environment,
   EnvironmentFor,
   KindOf,
+  Lacks,
   Library,
   ParamArguments,
   ParamsFor,
@@ -14,26 +15,63 @@ import type {
   SequenceView,
   StructSource,
   TypesFor,
+  ValueOf,
+  Written,
 } from "./library.ts"
 import { exactly, frameOf, measure, type Frame } from "./library-frame.ts"
-import { planLibrary, type ListPlan, type Plan } from "./library-plan.ts"
-import { allocate } from "./library-write.ts"
+import { canRead, canWrite, planLibrary, type ListPlan, type Plan } from "./library-plan.ts"
+import { allocate, encodeAll, readAll } from "./library-write.ts"
 
-/** What reads the structs, arrays or sequences of one type of a library */
-export interface Reader<T> {
+// What can be done with a type, each apart from the others: a type has those that make sense for it.
+// A function that takes one should ask for no more than it uses.
+
+/** Gives a value of a type */
+export interface ValueReader<Value> {
+  /**
+   * The value that `source` holds, which must be exactly one: plain objects and arrays, that
+   * nothing that happens to the bytes changes
+   *
+   * @throws {RangeError} As viewing it does
+   */
+  read(source: StructSource): Value
+}
+
+/** Takes a value of a type */
+export interface ValueWriter<Written> {
+  /**
+   * Write a whole value over all of `target`, whatever it held. Fields that `value` leaves out are
+   * 0, but for those whose value is fixed or given by an `onFinish` hook: those are written
+   * whatever `value` has for them. To change some fields of what is there, use a view, or
+   * `assign`.
+   *
+   * @throws {TypeError} If `value` lacks a field that the layout needs, or has one there is not
+   * @throws {RangeError} If something cannot hold what it is given, or it does not take all of
+   *   `target`. Then nothing is written.
+   */
+  write(target: StructSource, value: Written): void
+  /**
+   * The bytes of a value: as `write` does, but new
+   *
+   * @param size Its size, for one that takes the space it is given
+   */
+  encode(value: Written, size?: number): Uint8Array<ArrayBuffer>
+}
+
+/** Makes views of a type: they show the bytes as they are, and change them */
+export interface Viewer<T> {
   /**
    * A view of `source`, which must hold exactly one
    *
    * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
    *   is not a non-negative integer
    */
-  read(source: StructSource): T
+  view(source: StructSource): T
   /**
-   * As `read`, for the start of a `source` that may hold more
+   * As `view`, for the start of a `source` that may hold more
    *
    * @throws {RangeError} Also if it takes all the space it is given
    */
-  readPrefix(source: StructSource): T
+  viewPrefix(source: StructSource): T
   /**
    * How many bytes the one at the start of `source` takes. They need not all be there: if there are
    * too few to tell, this is more than there are, and with that many it can tell more.
@@ -67,13 +105,13 @@ export interface StructClass<View, Params> {
   new (source: StructSource): View
   readonly prototype: View
   /** The same as `new` */
-  read<T>(this: new (source: StructSource) => T, source: StructSource): T
+  view<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
    * As `new`, for the start of a `source` that may hold more
    *
    * @throws {RangeError} Also if the struct takes all the space it is given
    */
-  readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
+  viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
    * How many bytes the struct at the start of `source` takes. They need not all be there: if there
    * are too few to tell, this is more than there are, and with that many it can tell more.
@@ -105,22 +143,32 @@ export interface ItemSource<Item> {
   readonly read: (bytes: Uint8Array) => Item
 }
 export const ITEMS: unique symbol = Symbol("structview.items")
-/** What reads sequences or arrays of one type */
-export interface ListReader<List extends SequenceView<unknown>> extends Reader<List> {
+/** Makes views of the sequences or arrays of one type */
+export interface ListViewer<List extends SequenceView<unknown>> extends Viewer<List> {
   readonly [ITEMS]: ItemSource<List extends SequenceView<infer Item> ? Item : never>
 }
 
-/** What `bind` gives for a library: a class or a reader for each type in it that is not basic */
+/** What a type offers for its values: nothing for one that has a part without that */
+type Values<L, E, T> = ([Lacks<L, E, T, "read">] extends [never]
+  ? ValueReader<ValueOf<L, E, T>>
+  : unknown) &
+  ([Lacks<L, E, T, "write">] extends [never] ? ValueWriter<Written<L, E, T>> : unknown)
+
+/**
+ * What `bind` gives for a library: for each type in it that is not basic, what makes views of it,
+ * and what reads and writes its values, if it can. For a struct type that is a class.
+ */
 export type Bound<L, E> = L extends { readonly types: infer T }
   ? {
-      readonly [K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never]: KindOf<
+      readonly [K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never]: (KindOf<
         L,
         T[K]
       > extends "struct"
         ? StructClass<Reads<L, E, K>, ParamsFor<L, E, K>>
         : Reads<L, E, K> extends infer List extends SequenceView<unknown>
-          ? ListReader<List>
-          : never
+          ? ListViewer<List>
+          : never) &
+        Values<L, E, K>
     }
   : never
 
@@ -197,7 +245,7 @@ export function bind(library: Library, environment: unknown): unknown {
       const frame = frameOf(plan, dataView, start, { size: space, exact })
       if (exact && frame.byteLength !== space) {
         throw new RangeError(
-          `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use readPrefix to read the start of the bytes.`,
+          `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use viewPrefix to view the start of the bytes.`,
         )
       }
       return frame
@@ -207,18 +255,29 @@ export function bind(library: Library, environment: unknown): unknown {
       const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
       return measure(plan, new DataView(buffer, byteOffset, byteLength))
     }
+    const values = {
+      ...(canRead(plan) && { read: (source: StructSource) => readAll(locate(source, true)) }),
+      ...(canWrite(plan) && {
+        write(target: StructSource, value: unknown) {
+          const bytes = structBytes(regionOf(target))
+          bytes.set(encodeAll(plan, value, bytes.length))
+        },
+        encode: (value: unknown, size?: number) => encodeAll(plan, value, size),
+      }),
+    }
     if (plan.kind === "struct") {
       View[SOURCE] = {
         locate,
         measure: measured,
         allocate: (params, size) => allocate(plan, params, size),
       }
-      bound[name] = View
+      bound[name] = Object.assign(View, values)
     } else {
       bound[name] = Object.freeze({
-        read: (source: StructSource) => make(locate(source, true)),
-        readPrefix: (source: StructSource) => make(locate(source, false)),
+        view: (source: StructSource) => make(locate(source, true)),
+        viewPrefix: (source: StructSource) => make(locate(source, false)),
         measure: measured,
+        ...values,
         [ITEMS]: itemSource(plan),
       })
     }

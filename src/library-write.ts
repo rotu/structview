@@ -5,8 +5,25 @@
  */
 
 import type { Struct } from "./core.ts"
-import { exactly, fieldFrame, frameOf, isList, type Filling, type Frame } from "./library-frame.ts"
-import { expectsSomething, type BasicPlan, type Entry, type StructPlan } from "./library-plan.ts"
+import {
+  exactly,
+  fieldFrame,
+  frameOf,
+  isList,
+  type Filling,
+  type Frame,
+  type Part,
+} from "./library-frame.ts"
+import {
+  arranged,
+  expectsSomething,
+  takesParams,
+  type BasicPlan,
+  type Entry,
+  type ListPlan,
+  type Plan,
+  type StructPlan,
+} from "./library-plan.ts"
 import { frameOfView, viewsOf } from "./library-shapes.ts"
 import { endOf, itemsOf } from "./library-step.ts"
 import { encodeValue, sameBytes } from "./library-values.ts"
@@ -17,8 +34,8 @@ import { encodeValue, sameBytes } from "./library-values.ts"
  * @param size Its size, which one that takes the space it is given needs
  */
 export function allocate(
-  plan: StructPlan,
-  params: object = {},
+  plan: StructPlan | ListPlan,
+  params: unknown = {},
   size = Infinity,
 ): Uint8Array<ArrayBuffer> {
   const writes: Filling["writes"] = []
@@ -33,6 +50,112 @@ export function allocate(
     complete(frameOf(plan, new DataView(bytes.buffer), 0, exactly(byteLength)), "", false)
   }
   return bytes
+}
+
+/**
+ * The bytes of a new struct, array or sequence that holds `values`, and what `update` writes. What
+ * they leave out is 0.
+ */
+export function encodeAll(
+  plan: StructPlan | ListPlan,
+  values: unknown,
+  size?: number,
+): Uint8Array<ArrayBuffer> {
+  const params = paramsOf(plan, values, "")
+  let sized = plan
+  if (plan.kind !== "struct" && size === undefined) {
+    // It is as long as what it is made from, if nothing else says how long it is
+    const isOpen = plan.length === undefined && !(plan.kind === "sequence" && plan.onNext)
+    if (isOpen) sized = arranged(plan, { length: [...(values as Iterable<unknown>)].length })
+  }
+  const bytes = allocate(sized, params, size)
+  const frame = frameOf(sized, new DataView(bytes.buffer), 0, exactly(bytes.length))
+  writeAll(frame, values, "")
+  complete(frame, "", true)
+  return bytes
+}
+
+const whatIs = (path: string) => (path === "" ? "The value" : path)
+
+function membersOf(values: unknown, path: string): { readonly [name: string]: unknown } {
+  if (typeof values === "object" && values !== null) return values as { [name: string]: unknown }
+  throw new TypeError(`${whatIs(path)} must be an object`)
+}
+function itemsIn(values: unknown, path: string): unknown[] {
+  if (typeof (values as Partial<Iterable<unknown>>)?.[Symbol.iterator] === "function") {
+    if (typeof values !== "string") return [...(values as Iterable<unknown>)]
+  }
+  throw new TypeError(`${whatIs(path)} must be an array`)
+}
+const inside = (path: string, key: string | number) => (path === "" ? `${key}` : `${path}.${key}`)
+
+/** What `allocate` takes of the values that something is to hold: those that its layout needs */
+function paramsOf(plan: Plan, values: unknown, path: string): unknown {
+  if (plan.kind === "basic") return values
+  if (plan.kind !== "struct") {
+    return itemsIn(values, path).map((value, i) => paramsOf(plan.item, value, inside(path, i)))
+  }
+  const members = membersOf(values, path)
+  const params: [string, unknown][] = []
+  for (const entry of plan.entries) {
+    const value = members[entry.name]
+    if (value === undefined || !takesParams(entry)) continue
+    params.push([entry.name, paramsOf(entry.plan, value, inside(path, entry.name))])
+  }
+  return Object.fromEntries(params)
+}
+
+/** Write what is not written yet: neither what the layout needs, nor fixed values */
+function writeAll(frame: Frame, values: unknown, path: string): void {
+  const put = (plan: Plan, { at, size, frame: inner }: Part, value: unknown, where: string) => {
+    if (plan.kind !== "basic") writeAll(inner!, value, where)
+    else if (plan.fixed === undefined) {
+      bytesAt(frame, frame.byteOffset + at, size).set(encodeValue(plan.type, value, size, where))
+    }
+  }
+  if (isList(frame)) {
+    const items = itemsIn(values, path)
+    const parts = [...itemsOf(frame)]
+    if (parts.length !== items.length) {
+      throw new RangeError(
+        `${whatIs(path)} has ${items.length} items, but there are ${parts.length} in its place`,
+      )
+    }
+    for (const [i, part] of parts.entries()) put(frame.plan.item, part, items[i], inside(path, i))
+    return
+  }
+  const { entries } = frame.plan
+  const members = membersOf(values, path)
+  for (const name of Object.keys(members)) {
+    if (entries.some((e) => e.name === name)) continue
+    throw new TypeError(`${inside(path, name)} is not a member of the struct`)
+  }
+  for (const entry of entries) {
+    const value = members[entry.name]
+    if (value === undefined || entry.isStatic) continue
+    const where = inside(path, entry.name)
+    const part = frame.parts[entry.index]
+    if (part === undefined) throw new RangeError(`${where} is not in this struct`)
+    const { at, size } = part
+    const inner = entry.plan.kind === "basic" ? undefined : fieldFrame(frame, entry, part)
+    put(entry.plan, { at, size, frame: inner }, value, where)
+  }
+}
+
+/** The value of what is at a frame, which nothing that happens to its bytes changes */
+export function readAll(frame: Frame): unknown {
+  const { dataView, byteOffset } = frame
+  const valueOf = (plan: Plan, { at, size, frame: inner }: Part) =>
+    plan.kind === "basic" ? plan.type.read!(dataView, byteOffset + at, size) : readAll(inner!)
+  if (isList(frame)) return Array.from(itemsOf(frame), (part) => valueOf(frame.plan.item, part))
+  return Object.fromEntries(
+    frame.plan.entries.map((entry) => {
+      const part = frame.parts[entry.index]
+      if (part === undefined) return [entry.name, undefined]
+      if (entry.plan.kind === "basic") return [entry.name, valueOf(entry.plan, part)]
+      return [entry.name, readAll(fieldFrame(frame, entry, part))]
+    }),
+  )
 }
 
 /** What a struct that is being made has: everything is read from what it is made from */

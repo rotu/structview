@@ -1,11 +1,11 @@
 /**
  * @file Structs that arrive one after another in a stream of bytes, and back: a layer on top of
- *   what `bind` gives. `read` uses only the `measure` and `read` of a type, and `readItems` takes
+ *   what `bind` gives. `read` uses only the `measure` and `view` of a type, and `readItems` takes
  *   the steps of a sequence. Every item is copied, and every read is asynchronous.
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import { ITEMS, type Reader, type ItemSource } from "./library-bind.ts"
+import { ITEMS, type Viewer, type ItemSource } from "./library-bind.ts"
 import { START, step } from "./library-step.ts"
 import type { StructSource } from "./library.ts"
 
@@ -23,10 +23,10 @@ export type ByteSource =
   | Iterable<Uint8Array>
 
 /** A class that `bind` gives, or one that extends it */
-interface ReadableClass<T> {
+interface ViewableClass<T> {
   new (source: StructSource): T
   measure(source: StructSource): number
-  read(source: StructSource): unknown
+  view(source: StructSource): unknown
 }
 
 /**
@@ -54,14 +54,15 @@ export class StreamReader {
   }
 
   /**
-   * The next struct, in a buffer of its own; or `undefined`, if the stream ends before it starts
+   * A view of the next struct, in a buffer of its own; or `undefined`, if the stream ends before it
+   * starts
    *
    * @throws {RangeError} If the stream ends in the middle of it, it is larger than `maxSize`, or it
    *   takes all the space it is given, so that nothing says where it ends: see `readRest`
    */
-  read<T>(type: ReadableClass<T>): Promise<T | undefined>
-  read<T>(type: Reader<T>): Promise<T | undefined>
-  async read(type: ReadableClass<unknown> | Reader<unknown>): Promise<unknown> {
+  read<T>(type: ViewableClass<T>): Promise<T | undefined>
+  read<T>(type: Viewer<T>): Promise<T | undefined>
+  async read(type: ViewableClass<unknown> | Viewer<unknown>): Promise<unknown> {
     let size = 1
     for (;;) {
       await this.#fill(size)
@@ -78,7 +79,7 @@ export class StreamReader {
       if (size <= available) {
         const bytes = this.#bytes.slice(0, size)
         this.#bytes = this.#bytes.subarray(size)
-        return type.read(bytes)
+        return type.view(bytes)
       }
     }
   }
@@ -89,13 +90,13 @@ export class StreamReader {
    *
    * @throws {RangeError} As `read` does
    */
-  readAll<T>(type: ReadableClass<T>): AsyncGenerator<T, void, undefined>
-  readAll<T>(type: Reader<T>): AsyncGenerator<T, void, undefined>
+  readAll<T>(type: ViewableClass<T>): AsyncGenerator<T, void, undefined>
+  readAll<T>(type: Viewer<T>): AsyncGenerator<T, void, undefined>
   async *readAll(
-    type: ReadableClass<unknown> | Reader<unknown>,
+    type: ViewableClass<unknown> | Viewer<unknown>,
   ): AsyncGenerator<unknown, void, undefined> {
     for (;;) {
-      const item = await this.read(type as Reader<unknown>)
+      const item = await this.read(type as Viewer<unknown>)
       if (item === undefined) return
       yield item
     }
@@ -150,16 +151,16 @@ export class StreamReader {
    *
    * @throws {RangeError} If the rest is not exactly one, or is larger than `maxSize`
    */
-  readRest<T>(type: ReadableClass<T>): Promise<T>
-  readRest<T>(type: Reader<T>): Promise<T>
-  async readRest(type: ReadableClass<unknown> | Reader<unknown>): Promise<unknown> {
+  readRest<T>(type: ViewableClass<T>): Promise<T>
+  readRest<T>(type: Viewer<T>): Promise<T>
+  async readRest(type: ViewableClass<unknown> | Viewer<unknown>): Promise<unknown> {
     await this.#fill(this.#maxSize + 1)
     if (this.#maxSize < this.#bytes.length) {
       throw new RangeError(`The rest is more than the ${this.#maxSize} bytes that are read at most`)
     }
     const bytes = this.#bytes.slice()
     this.#bytes = new Uint8Array(0)
-    return type.read(bytes)
+    return type.view(bytes)
   }
 
   /** Tell the source that no more is wanted */

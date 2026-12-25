@@ -61,7 +61,7 @@ describe("IPv4", () => {
   test("in a minimum-size Ethernet frame, padding follows the packet: read it by prefix", () => {
     const bytes = ipv4Bytes({ payload: udpHeader, padding: 18 })
     expect(() => new Ipv4(bytes)).toThrow(RangeError) // the total length is 28, not 46
-    const ip = Ipv4.readPrefix(bytes)
+    const ip = Ipv4.viewPrefix(bytes)
     expect(structByteLength(ip)).toBe(28)
     expect([...ip.payload]).toEqual(udpHeader)
   })

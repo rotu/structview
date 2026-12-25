@@ -1,6 +1,7 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
-import { toObject, structByteLength, structBytes } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
+import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
+import { update } from "#src/library-write.ts"
+import { bind, extend, type ValueReader, type ValueWriter } from "#src/library-bind.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
@@ -85,6 +86,17 @@ const allocated = (() => {
   ] as const
 })()
 
+test.each(allocated)("%s: a value that is read writes the same bytes", (_name, type, struct) => {
+  const bytes = structBytes(update(struct as Struct))
+  const values = type as ValueReader<unknown> & ValueWriter<unknown>
+  const value = values.read(bytes)
+  expect(value).toEqual(toObject(struct as Struct))
+  expect(values.encode(value, bytes.length)).toEqual(bytes)
+  const target = new Uint8Array(bytes.length).fill(255)
+  values.write(target, value)
+  expect(target).toEqual(bytes)
+})
+
 describe("measure", () => {
   test.each(allocated)("%s: asks for more until it can tell the size", (_name, type, struct) => {
     const bytes = structBytes(struct)
@@ -127,7 +139,7 @@ describe("a StreamReader", () => {
   test("gives the items of the sequence that all the bytes would be", async () => {
     const items = await all(new StreamReader([messageBytes]).readAll(Message))
     expectTypeOf(items).toEqualTypeOf<InstanceType<typeof Message>[]>()
-    expect(items.map((m) => toObject(m))).toEqual(toObject(Messages.read(messageBytes)))
+    expect(items.map((m) => toObject(m))).toEqual(toObject(Messages.view(messageBytes)))
     // Each has a buffer of its own
     expect(items.map((m) => structBytes(m).buffer.byteLength)).toEqual(items.map(structByteLength))
   })
@@ -232,7 +244,7 @@ describe("a StreamReader", () => {
     expectTypeOf(shout).toEqualTypeOf<Shout | undefined>()
     expect(shout?.loud).toBe("ONE")
     const pair = await new StreamReader([messageBytes]).read(Pair)
-    expectTypeOf(pair).toEqualTypeOf<ReturnType<(typeof Pair)["read"]> | undefined>()
+    expectTypeOf(pair).toEqualTypeOf<ReturnType<(typeof Pair)["view"]> | undefined>()
     expect([...pair!]).toEqual([0, 3])
   })
 
@@ -352,7 +364,7 @@ describe("structChunks", () => {
     async function* generated() {
       for (const text of texts) yield Promise.resolve(messageOf(text))
     }
-    for (const messages of [texts.map(messageOf), generated(), Messages.read(messageBytes)]) {
+    for (const messages of [texts.map(messageOf), generated(), Messages.view(messageBytes)]) {
       expect(join(await all(structChunks(messages)))).toEqual(messageBytes)
     }
   })
