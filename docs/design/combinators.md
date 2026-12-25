@@ -101,9 +101,10 @@ Both are items of one type, one after another. What differs is how an item is fo
 - **A sequence of values is an error.** Those have one size, so they are an array.
 - **An array has a `length` and a `stride`,** each of which the data says, or the hook that places it: `data.place({ at, length: length.value / 2 })`. The stride is not taken from the size of its items, since how a language spaces them is its own to say: in WGSL, a `vec3<f32>` takes 12 bytes, and an array has one every 16. Nothing works the length out from the space there is, so a hook that knows only a size divides it, and one that does not divide evenly is a `RangeError`, as any other length that is not a whole number is. An array of arrays needs both for each. One that is read by itself, and not as a field, needs them in the data.
 - **A sequence can have a `length`, a size, or both.** With only a size, it has as many items as fill that, since there is no knowing how many those are without going through them.
-- **A view of an array has `length`, `item(i)`, and an iterator. One of a sequence has only the iterator:** its items are found by going through them, each time. For an array of them, spread it.
+- **When it is read, an array is a sequence that can do more.** A view of a sequence has only an iterator: its items are found by going through them, each time. A view of an array has that, and `length` and `item(i)`, so code that takes a sequence takes an array too. In the data they are two kinds, since what an array promises should not depend on what a hook gives: a `length` alone does not find an item, and a `stride` can be a hook's to say.
+- **Whether items can be set is a third thing, apart from both.** `setItem` and `set` are there only for values that the environment can write and the library does not fix, on the view and in its type. Structs, arrays, and bytes are changed in place, through what the iterator gives. An iterator gives a value and not a way to set it, so nothing about going through a sequence promises that.
 
-A sequence is defined by its steps. From a place in it, and the bytes that there are, a step gives one of these:
+A sequence is defined by its steps, and an array is one whose steps are all its stride. From a place in it, and the bytes that there are, a step gives one of these:
 
 |  | What it says |  |
 | --- | --- | --- |
@@ -348,7 +349,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 
 - **It is a layer on top of `bind`,** and uses two functions of a type: `read`, and `measure`.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It resolves the layout with no end to the space, and stops at the first value a hook reads that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do. So it needs nothing more from a format, and its hooks do not know of it.
-- **`input.readItems(Options)` gives the items of a sequence as they arrive,** by its steps, so it is never in memory as a whole. What follows it stays, for the next read. If something outside the sequence says its size, that is an option: `readItems(Extensions, { size: 145 })`.
+- **`input.readItems(Options)` gives the items of a sequence or an array as they arrive,** by its steps, so it is never in memory as a whole. What follows it stays, for the next read. If something outside the sequence says its size, that is an option: `readItems(Extensions, { size: 145 })`.
 - **A struct that takes the space it is given cannot be read from a stream,** since nothing says where it ends: a `RangeError`. That is one whose hook reads `c.space`. If it is the last thing in the stream, that says where: `input.readRest(Report)` waits for the end, and reads all of the rest as one.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`. So a file whose last field is a long sequence can be read without holding all of it, by reading its parts in place of the whole.

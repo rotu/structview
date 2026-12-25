@@ -5,7 +5,7 @@
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import { ITEMS, type Reader, type SequenceReader } from "./library-bind.ts"
+import { ITEMS, type Reader, type ItemSource } from "./library-bind.ts"
 import { START, step } from "./library-step.ts"
 import type { StructSource } from "./library.ts"
 
@@ -102,7 +102,7 @@ export class StreamReader {
   }
 
   /**
-   * The items of the sequence that starts here, each as soon as it is there: the sequence is never
+   * The items of the sequence or array that starts here, each as soon as it is there: it is never
    * in memory as a whole. What follows it stays, to be read next. If nothing in the library says
    * where the sequence ends, it does where the stream does.
    *
@@ -112,7 +112,7 @@ export class StreamReader {
    *   `maxSize`, or the items are not what they should be
    */
   async *readItems<Item>(
-    type: SequenceReader<Item>,
+    type: { readonly [ITEMS]: ItemSource<Item> },
     { size }: { readonly size?: number } = {},
   ): AsyncGenerator<Item, void, undefined> {
     const { plan, read } = type[ITEMS]
@@ -127,7 +127,8 @@ export class StreamReader {
         return
       }
       if (taken.kind === "item") {
-        const { next, at } = taken
+        const { next } = taken
+        const { at } = taken.part
         this.#checkSize(next.at - at)
         const bytes = this.#bytes.slice(at - cursor.at, next.at - cursor.at)
         this.#bytes = this.#bytes.subarray(next.at - cursor.at)

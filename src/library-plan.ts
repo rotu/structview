@@ -441,7 +441,7 @@ function narrowed(plan: Plan, { size, value }: NamedExpression, what: string): P
   return { ...plan, fixedSize, fixed: encodeValue(type, fixed, fixedSize, what) }
 }
 
-function expectsSomething(plan: Plan): boolean {
+export function expectsSomething(plan: Plan): boolean {
   return plan.kind === "basic" ? plan.fixed !== undefined : plan.expects
 }
 

@@ -5,20 +5,10 @@
  */
 
 import type { Struct } from "./core.ts"
-import {
-  exactly,
-  fieldFrame,
-  frameOf,
-  isSequence,
-  itemFrame,
-  itemStart,
-  type Filling,
-  type ArrayFrame,
-  type Frame,
-} from "./library-frame.ts"
-import type { BasicPlan, Entry, StructPlan } from "./library-plan.ts"
+import { exactly, fieldFrame, frameOf, isList, type Filling, type Frame } from "./library-frame.ts"
+import { expectsSomething, type BasicPlan, type Entry, type StructPlan } from "./library-plan.ts"
 import { frameOfView, viewsOf } from "./library-shapes.ts"
-import { endOf, framesOf } from "./library-step.ts"
+import { endOf, itemsOf } from "./library-step.ts"
 import { encodeValue, sameBytes } from "./library-values.ts"
 
 /**
@@ -96,19 +86,15 @@ function eachPlace(
   place: (place: Place) => void,
   inner: (frame: Frame, prefix: string) => void,
 ): void {
-  if (isSequence(frame)) {
-    if (!frame.plan.item.expects) return
+  if (isList(frame)) {
+    const { item } = frame.plan
+    if (!expectsSomething(item)) return
     let i = 0
-    for (const item of framesOf(frame)) inner(item, `${prefix}${i++}.`)
-    return
-  }
-  if (isArray(frame)) {
-    const { item, expects } = frame.plan
-    for (let i = 0; expects && i < frame.count; i++) {
-      const path = `${prefix}${i}`
-      if (item.kind !== "basic") inner(itemFrame(frame, i), `${path}.`)
+    for (const part of itemsOf(frame)) {
+      const path = `${prefix}${i++}`
+      if (item.kind !== "basic") inner(part.frame!, `${path}.`)
       else {
-        const bytes = bytesAt(frame, itemStart(frame, i), item.fixedSize!)
+        const bytes = bytesAt(frame, frame.byteOffset + part.at, part.size)
         place({ plan: item, entry: undefined, path, bytes })
       }
     }
@@ -125,8 +111,6 @@ function eachPlace(
   }
 }
 
-const isArray = (frame: Frame): frame is ArrayFrame => frame.plan.kind === "array"
-
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   const finished = finishedBy(frame)
   const place = (p: Place) => {
@@ -137,7 +121,12 @@ function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   }
   // If its library says both how many items a sequence has and its size, those should agree. One
   // that its hook ends says itself what is not part of it.
-  if (isSequence(frame) && frame.plan.length !== undefined && frame.plan.onNext === undefined) {
+  if (
+    isList(frame) &&
+    frame.plan.kind === "sequence" &&
+    frame.plan.length !== undefined &&
+    frame.plan.onNext === undefined
+  ) {
     if (endOf(frame) !== frame.byteLength) failing.push(prefix.slice(0, -1))
   }
   eachPlace(frame, prefix, place, (f, path) => checkFrame(f, path, failing))

@@ -258,6 +258,34 @@ describe("a StreamReader", () => {
   })
 })
 
+test("the items of an array can be read as they arrive, as those of a sequence can", async () => {
+  const library = {
+    types: {
+      Point: { type: "struct", size: 2, fields: { x: { at: 0, type: "u8" } } },
+      Points: { type: "array", of: "Point", length: 2, stride: 3 },
+      Numbers: { type: "array", of: "u16be", length: 2, stride: 3 },
+      Chunks: { type: "array", of: { type: "bytes", size: 1 }, length: 2, stride: 3 },
+    },
+  } as const
+  const { Points, Numbers, Chunks } = bind(library, standard)
+  const bytes = new Uint8Array([1, 2, 0, 3, 4, 0, 99])
+  for (const size of [1, 4, 7]) {
+    const input = () => new StreamReader(split(bytes, size))
+    const points = input()
+    expect((await all(points.readItems(Points))).map((p) => p.x)).toEqual([1, 3])
+    // What follows it is still there, after what pads the last item
+    const last = await points.readRest(Rest)
+    expect([...last.all]).toEqual([99])
+    const numbers = await all(input().readItems(Numbers))
+    expectTypeOf(numbers).toEqualTypeOf<number[]>()
+    expect(numbers).toEqual([0x0102, 0x0304])
+    expect(await all(input().readItems(Chunks))).toEqual([bytes.slice(0, 1), bytes.slice(3, 4)])
+  }
+  // Unlike a sequence that nothing ends, it is not whole where the stream happens to end
+  const cut = new StreamReader([bytes.subarray(0, 3)])
+  await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of Points/)
+})
+
 test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
   const counted = {
     types: {

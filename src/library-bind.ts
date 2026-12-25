@@ -2,7 +2,7 @@
 
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
-import { SOURCE, viewsOf, type Source } from "./library-shapes.ts"
+import { itemReader, SOURCE, viewsOf, type Source } from "./library-shapes.ts"
 import type {
   Environment,
   EnvironmentFor,
@@ -16,7 +16,7 @@ import type {
   TypesFor,
 } from "./library.ts"
 import { exactly, frameOf, measure, type Frame } from "./library-frame.ts"
-import { planLibrary, type Plan, type SequencePlan } from "./library-plan.ts"
+import { planLibrary, type ListPlan, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
 
 /** What reads the structs, arrays or sequences of one type of a library */
@@ -100,14 +100,14 @@ export interface StructClass<View, Params> {
 
 /** What `StreamReader.readItems` goes through a sequence with */
 export interface ItemSource<Item> {
-  readonly plan: SequencePlan
-  /** A view of an item that is all of `bytes` */
+  readonly plan: ListPlan
+  /** An item that is all of `bytes`: a view of it, or its value */
   readonly read: (bytes: Uint8Array) => Item
 }
 export const ITEMS: unique symbol = Symbol("structview.items")
-/** What reads sequences of one type */
-export interface SequenceReader<Item> extends Reader<SequenceView<Item>> {
-  readonly [ITEMS]: ItemSource<Item>
+/** What reads sequences or arrays of one type */
+export interface ListReader<List extends SequenceView<unknown>> extends Reader<List> {
+  readonly [ITEMS]: ItemSource<List extends SequenceView<infer Item> ? Item : never>
 }
 
 /** What `bind` gives for a library: a class or a reader for each type in it that is not basic */
@@ -118,9 +118,9 @@ export type Bound<L, E> = L extends { readonly types: infer T }
         T[K]
       > extends "struct"
         ? StructClass<Reads<L, E, K>, ParamsFor<L, E, K>>
-        : Reads<L, E, K> extends SequenceView<infer Item>
-          ? SequenceReader<Item>
-          : Reader<Reads<L, E, K>>
+        : Reads<L, E, K> extends infer List extends SequenceView<unknown>
+          ? ListReader<List>
+          : never
     }
   : never
 
@@ -219,7 +219,7 @@ export function bind(library: Library, environment: unknown): unknown {
         read: (source: StructSource) => make(locate(source, true)),
         readPrefix: (source: StructSource) => make(locate(source, false)),
         measure: measured,
-        ...(plan.kind === "sequence" && { [ITEMS]: itemSource(plan) }),
+        [ITEMS]: itemSource(plan),
       })
     }
     known.set(plan, bound[name])
@@ -227,13 +227,16 @@ export function bind(library: Library, environment: unknown): unknown {
   return Object.freeze(bound)
 }
 
-function itemSource(plan: SequencePlan): ItemSource<unknown> {
+function itemSource(plan: ListPlan): ItemSource<unknown> {
   const { item } = plan
-  const { make } = viewsOf(item)
+  const readItem = itemReader(item)
   return {
     plan,
-    read: ({ buffer, byteOffset, byteLength }) =>
-      make(frameOf(item, new DataView(buffer, byteOffset, byteLength), 0, exactly(byteLength))),
+    read({ buffer, byteOffset, byteLength }) {
+      const dataView = new DataView(buffer, byteOffset, byteLength)
+      if (item.kind === "basic") return readItem(dataView, 0, item.fixedSize!, undefined)
+      return readItem(dataView, 0, byteLength, frameOf(item, dataView, 0, exactly(byteLength)))
+    },
   }
 }
 

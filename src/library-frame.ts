@@ -42,7 +42,10 @@ export interface StructFrame {
   parts: readonly (Part | undefined)[]
 }
 
-/** A field in a struct: where it is, and what is known of it, if its struct's layout is its own */
+/**
+ * A field in a struct, or an item in a sequence: where it is, and what is known of it, if its
+ * struct's layout is its own
+ */
 export interface Part extends Extent {
   /** For a struct or an array */
   frame?: Frame | undefined
@@ -283,7 +286,8 @@ export function itemFrame(array: ArrayFrame, index: number): Frame {
   return frameOf(plan.item, dataView, itemStart(array, index), exactly(plan.stride!))
 }
 
-export const isSequence = (frame: Frame): frame is SequenceFrame => frame.plan.kind === "sequence"
+/** Whether it is a sequence or an array, and not a struct */
+export const isList = (frame: Frame): frame is ListFrame => frame.plan.kind !== "struct"
 
 // ---------------------------------------------------------------------------------------------
 // Fields with hooks of their own
@@ -366,9 +370,9 @@ function settlingFields(plan: StructPlan): new (settling: Settling) => SettlingF
 }
 
 /** What an `onNext` hook is given: where the item before is in the sequence, and its fields */
-export function previousPlace(at: number, frame: Frame): object {
-  const fields = frame.plan.kind === "struct" ? fieldsOf(frame as StructFrame) : undefined
-  return { at, end: at + frame.byteLength, fields }
+export function previousPlace({ at, size, frame }: Part): object {
+  const fields = frame?.plan.kind === "struct" ? fieldsOf(frame as StructFrame) : undefined
+  return { at, end: at + size, fields }
 }
 
 /** What a hook says of the place of a field */

@@ -359,24 +359,28 @@ export type SequenceView<Item> = Struct & {
 }
 
 /**
- * An array in a struct view: its items are read when asked for
+ * An array in a struct view: a sequence that knows its length, and finds an item without those
+ * before it. So it can be used as a sequence, and one whose items can be set as one whose cannot.
  *
  * @template Item What an item reads as
  * @template Written What an item can be set to: `never`, if it cannot be set
  */
-export type ArrayView<Item, Written> = Struct & {
+export type ArrayView<Item, Written = never> = SequenceView<Item> & {
   readonly length: number
   /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
   item(index: number): Item
-  [Symbol.iterator](): IterableIterator<Item>
-} & ([Written] extends [never]
-    ? unknown
-    : {
-        /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
-        setItem(index: number, value: Written): void
-        /** Write every item from as many values, as `encode` does */
-        set(values: Iterable<Written> & { readonly length: number }): void
-      })
+} & ([Written] extends [never] ? unknown : SettableItems<Written>)
+
+/**
+ * What an array has if its items can be set. Those that cannot are structs and arrays, which are
+ * changed through themselves; fixed values; and those of a type that the environment cannot write.
+ */
+export interface SettableItems<Written> {
+  /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
+  setItem(index: number, value: Written): void
+  /** Write every item from as many values, as `encode` does */
+  set(values: Iterable<Written> & { readonly length: number }): void
+}
 
 /** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
 type FinishedFor<L, E, D> = D extends { readonly fields: infer Fields }

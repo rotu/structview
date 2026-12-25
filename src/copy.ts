@@ -5,7 +5,7 @@
  */
 
 import { Struct } from "./core.ts"
-import { IS_SEQUENCE, isArrayView, STATIC_FIELDS } from "./internals.ts"
+import { type IS_SEQUENCE, isArrayView, STATIC_FIELDS } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
@@ -171,11 +171,8 @@ function copyInto(struct: Struct, values: unknown, path: string): void {
       continue
     }
     const current = target[name]
-    if (current instanceof Struct) {
-      copyInto(current, value, `${path}${name}.`)
-    } else if (ArrayBuffer.isView(current) && !(current instanceof DataView)) {
-      copyBytes(current as Uint8Array, value, path + name)
-    } else if (current === undefined) {
+    if (copyInPlace(current, value, path + name)) continue
+    if (current === undefined) {
       throw new RangeError(`${path}${name} is not in this struct`)
     } else if (isStaticField(struct, name) && !Object.is(current, value)) {
       const [is, not] = [current, value] as [number, number] // a static field is a scalar
@@ -186,10 +183,11 @@ function copyInto(struct: Struct, values: unknown, path: string): void {
   }
 }
 
-/** An array, as `encode` writes one */
-interface Items {
+/** An array or a sequence, as `encode` writes one: only one whose items can be set has `set` */
+type Items = Iterable<unknown> & ({} | SettableItems)
+interface SettableItems {
   readonly length: number
-  item(index: number): unknown
+  setItem(index: number, value: unknown): void
   set(source: unknown): void
 }
 
@@ -199,19 +197,33 @@ function copyItems(items: Items, values: object, path: string): void {
   if (typeof source.length !== "number" || typeof source[Symbol.iterator] !== "function") {
     throw new TypeError(`${where} must be an array`)
   }
-  // The items of a sequence are found once, before any is written
-  const views = IS_SEQUENCE in items ? [...(items as unknown as Iterable<Struct>)] : undefined
-  checkLength((views ?? items).length, source.length, "items", where)
-  // Only an array of scalars has setItem
   if ("setItem" in items) {
+    checkLength(items.length, source.length, "items", where)
     items.set(source)
     return
   }
+  // Items that cannot be set can still be changed in place, if they are structs or bytes. Those of a
+  // sequence are found once, before any is written.
+  const targets = [...items]
+  checkLength(targets.length, source.length, "items", where)
   let i = 0
   for (const value of source) {
-    copyInto(views === undefined ? (items.item(i) as Struct) : views[i]!, value, `${path}${i}.`)
+    copyInPlace(targets[i], value, `${path}${i}`)
     i += 1
   }
+}
+
+/**
+ * Copy into what a member or an item reads as
+ *
+ * @returns Whether it is something to copy into: a struct, an array, or bytes
+ */
+function copyInPlace(target: unknown, value: unknown, where: string): boolean {
+  if (target instanceof Struct) copyInto(target, value, `${where}.`)
+  else if (ArrayBuffer.isView(target) && !(target instanceof DataView)) {
+    copyBytes(target as Uint8Array, value, where)
+  } else return false
+  return true
 }
 
 function copyBytes(target: Uint8Array, value: unknown, where: string): void {

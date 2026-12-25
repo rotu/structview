@@ -15,16 +15,16 @@ import {
 import type { SequenceView, StructSource } from "./library.ts"
 import {
   fieldFrame,
-  isSequence,
+  isList,
   itemFrame,
   itemStart,
   type ArrayFrame,
   type Frame,
-  type SequenceFrame,
+  type ListFrame,
   type StructFrame,
 } from "./library-frame.ts"
 import type { ArrayPlan, BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
-import { endOf, framesOf } from "./library-step.ts"
+import { endOf, itemsOf } from "./library-step.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
@@ -189,17 +189,29 @@ function structClass({ path, entries }: StructPlan) {
 }
 
 function listClass(plan: ListPlan): { readonly prototype: object } {
-  if (plan.kind === "array") return arrayClass(plan)
-  const { make } = viewsOf(plan.item)
+  const read = itemReader(plan.item)
   class SequenceView extends Struct {
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
-      for (const frame of framesOf((this as unknown as Framed<SequenceFrame>)[FRAME])) {
-        yield make(frame)
+      const list = (this as unknown as Framed<ListFrame>)[FRAME]
+      for (const { at, size, frame } of itemsOf(list)) {
+        yield read(list.dataView, list.byteOffset + at, size, frame)
       }
     }
   }
   Object.defineProperty(SequenceView.prototype, IS_SEQUENCE, { value: true })
-  return SequenceView
+  return plan.kind === "array" ? arrayClass(plan, SequenceView) : SequenceView
+}
+
+/** What reads an item: a value, or the view of one that has a frame */
+export function itemReader(
+  item: Plan,
+): (dataView: DataView, start: number, size: number, frame: Frame | undefined) => unknown {
+  if (item.kind === "basic") {
+    const { type } = item
+    return (dataView, start, size) => type.read(dataView, start, size)
+  }
+  const { make } = viewsOf(item)
+  return (_dataView, _start, _size, frame) => make(frame!)
 }
 
 /**
@@ -210,14 +222,21 @@ function listClass(plan: ListPlan): { readonly prototype: object } {
  */
 export function remainder(sequence: SequenceView<unknown>): Uint8Array {
   const frame = frameOfView(sequence)
-  if (!isSequence(frame)) throw new TypeError("Expected a sequence")
+  if (!isList(frame)) throw new TypeError("Expected a sequence")
   const { dataView, byteOffset, byteLength } = frame
   const end = endOf(frame)
   const { buffer, byteOffset: origin } = dataView
   return new Uint8Array(buffer, origin + byteOffset + end, byteLength - end)
 }
 
-function arrayClass({ item }: ArrayPlan): { readonly prototype: object } {
+/**
+ * An array is a sequence that also has a length, and finds an item without those before it. Whether
+ * its items can be set is another matter, and follows from their type.
+ */
+function arrayClass(
+  { item }: ArrayPlan,
+  SequenceView: typeof Struct,
+): { readonly prototype: object } {
   const frameOfList = (list: object) => (list as Framed<ArrayFrame>)[FRAME]
   let get: (list: ArrayFrame, index: number) => unknown
   if (item.kind === "basic") {
@@ -237,16 +256,12 @@ function arrayClass({ item }: ArrayPlan): { readonly prototype: object } {
     }
     return frame
   }
-  class ArrayView extends Struct {
+  class ArrayView extends SequenceView {
     get length(): number {
       return frameOfList(this).count
     }
     item(index: number): unknown {
       return get(frameAt(this, index), index)
-    }
-    *[Symbol.iterator](): Generator<unknown, void, undefined> {
-      const frame = frameOfList(this)
-      for (let i = 0; i < frame.count; i++) yield get(frame, i)
     }
   }
   if (item.kind !== "basic" || !canWrite(item)) return ArrayView

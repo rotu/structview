@@ -7,7 +7,7 @@ import { bind, extend } from "#src/library-bind.ts"
 import { standard, type FieldsOf, type LayoutContext } from "#src/library-standard.ts"
 import { remainder } from "#src/library-shapes.ts"
 import { check, update } from "#src/library-write.ts"
-import type { Library } from "#src/library.ts"
+import type { ArrayView, Library, SequenceView, SettableItems } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { bmp, bmpEnvironment as bmpOwn } from "./formats/bmp.schema.ts"
 import { ipv4, ipv4Environment as ipv4Own } from "./formats/ipv4.schema.ts"
@@ -1342,6 +1342,82 @@ describe("an array has a stride, and a sequence has none", () => {
     fails({ type: "sequence", of: "u8" }, /items of S\.names are values, which only an array/)
     fails({ type: "sequence", of: "Name", length: -1 }, /The length of S\.names is -1/)
     fails({ type: "sequence" }, /S\.names\[\] has no type/)
+  })
+})
+
+describe("an array is a sequence", () => {
+  const { types } = standard
+  const library = {
+    types: {
+      Magic: { type: "u8", value: 7 },
+      Pair: { type: "struct", size: 2, fields: { a: { at: 0, type: "u8" } } },
+      Numbers: { type: "array", of: "u8", length: 2, stride: 3 },
+      Pairs: { type: "array", of: "Pair", length: 2, stride: 3 },
+      Magics: { type: "array", of: "Magic", length: 2, stride: 3 },
+      Chunks: { type: "array", of: { type: "bytes", size: 2 }, length: 2, stride: 3 },
+      Rows: { type: "array", of: "Numbers", length: 1, stride: 6 },
+      List: { type: "sequence", of: "Pair" },
+    },
+  } as const
+  const { Numbers, Pairs, Magics, Chunks, Rows, List } = bind(library, { types })
+  const bytes = () => new Uint8Array([1, 2, 3, 4, 5, 6])
+
+  test("that has a length, and finds an item without those before it", () => {
+    const sum = (items: SequenceView<number>) => [...items].reduce((a, b) => a + b, 0)
+    const numbers = Numbers.read(bytes())
+    expect(sum(numbers)).toBe(5)
+    expect([numbers.length, numbers.item(1)]).toEqual([2, 4])
+    expect(remainder(numbers).length).toBe(0)
+    const firsts = (items: SequenceView<{ readonly a: number }>) => [...items].map(({ a }) => a)
+    expect(firsts(Pairs.read(bytes()))).toEqual([1, 4])
+    expect(firsts(List.read(bytes()))).toEqual([1, 3, 5])
+    // but a sequence is not an array
+    expectTypeOf(List.read(bytes())).not.toExtend<ArrayView<unknown>>()
+    expect("item" in List.read(bytes())).toBe(false)
+  })
+
+  test("whether its items can be set is apart from that, and follows from their type", () => {
+    type Settable = SettableItems<never>
+    const numbers = Numbers.read(bytes())
+    expectTypeOf(numbers).toExtend<Settable>()
+    // One whose items can be set can be used as one whose cannot
+    expectTypeOf(numbers).toExtend<ArrayView<number>>()
+    expectTypeOf<ArrayView<number>>().not.toExtend<Settable>()
+    numbers.setItem(1, 9)
+    expect([...numbers]).toEqual([1, 9])
+
+    // Structs and arrays are changed through themselves, and a fixed value or a type without a
+    // `write` is not to be set
+    const others = [
+      Pairs.read(bytes()),
+      Magics.read(bytes()),
+      Chunks.read(bytes()),
+      Rows.read(bytes()),
+      List.read(bytes()),
+    ] as const
+    expectTypeOf<(typeof others)[number]>().not.toExtend<Settable>()
+    expectTypeOf<Extract<(typeof others)[number], Settable>>().toBeNever()
+    for (const items of others) expect(["setItem" in items, "set" in items]).toEqual([false, false])
+  })
+
+  test("encode changes what can be changed in place, and leaves the rest", () => {
+    const chunks = Chunks.read(bytes())
+    encode(chunks, [new Uint8Array([8, 8]), new Uint8Array([9, 9])])
+    expect([...structBytes(chunks)]).toEqual([8, 8, 3, 9, 9, 6])
+    expect(() => encode(chunks, [new Uint8Array(1), new Uint8Array(2)])).toThrow(
+      /0 has 2 bytes in this struct, but is given 1/,
+    )
+    // As a field with a fixed value is: `update` writes those
+    const magics = Magics.read(bytes())
+    encode(magics, [7, 7])
+    expect([...magics]).toEqual([1, 4])
+    expect(check(magics)).toEqual(["0", "1"])
+    expect([...update(magics)]).toEqual([7, 7])
+    expect(
+      encode(Rows.read(bytes()), [[5, 6]])
+        .item(0)
+        .item(1),
+    ).toBe(6)
   })
 })
 
