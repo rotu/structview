@@ -427,7 +427,6 @@ describe("the walk", () => {
     expect(Packet.read(longer.subarray(3))).toEqual({ ...packetValues, extra: 5 })
     const evenLonger = new Uint8Array([...packetBytes, 5, 6])
     expect(() => Packet.read(evenLonger)).toThrow(/is 33 bytes, but it is given 34/)
-    expect(Packet.readPrefix(evenLonger)).toEqual({ ...packetValues, extra: 5 })
     expect(Name.readPrefix(new Uint8Array([1, 65, 66]))).toEqual({ n: 1, text: "A" })
   })
 
@@ -836,6 +835,60 @@ describe("an onLayout hook", () => {
     expect(structBytes(encode(S.alloc({ width: 1 }), values))).toEqual(structBytes(s))
   })
 
+  test("reads its space only where something says what that is", () => {
+    const library = {
+      types: {
+        /** The third is there if there is space for it */
+        Report: {
+          type: "struct",
+          onLayout: "report",
+          fields: {
+            a: { at: 0, type: "u8" },
+            b: { at: 1, type: "u8" },
+            c: { type: "u8", optional: true },
+          },
+        },
+        Sequence: { type: "sequence", of: "Report" },
+        Array: { type: "array", of: "Report", stride: 2 },
+        Before: {
+          type: "struct",
+          onLayout: "before",
+          fields: {
+            size: { at: 0, type: "u8", readonly: true },
+            report: { type: "Report" },
+            sum: { type: "u8" },
+          },
+        },
+      },
+    } as const
+    const bound = (sized: boolean) =>
+      bind(
+        library,
+        {
+          types,
+          hooks: {
+            report: ({ fields: { b, c }, space }) => (space === b.end ? b : c.place({ at: b.end })),
+            before({ fields: { size, report, sum } }) {
+              const place = sized ? { at: 1, size: size.value } : { at: 1 }
+              return sum.place({ at: report.place(place).end })
+            },
+          },
+        },
+        object,
+      )
+    const { Report, Sequence, Array: Pairs, Before } = bound(true)
+    const two = { a: 1, b: 2 }
+    expect(Report.read(new Uint8Array([1, 2]))).toEqual(two)
+    expect(Report.read(new Uint8Array([1, 2, 3]))).toEqual({ ...two, c: 3 })
+    expect(Pairs.read(new Uint8Array([1, 2, 1, 2]))).toEqual([two, two])
+    expect(Before.read(new Uint8Array([2, 1, 2, 9]))).toEqual({ size: 2, report: two, sum: 9 })
+    // What follows it there is not its own, and it cannot tell
+    const error = /Report takes all the space it is given, so something must say how much that is/
+    expect(() => Report.readPrefix(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
+    expect(() => Sequence.read(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
+    expect(() => bound(false).Before.read(new Uint8Array([2, 1, 2, 9]))).toThrow(error)
+  })
+
   test("says how far apart the items of an array are, in place of their size", () => {
     const pairs = { type: "array", of: { type: "array", of: "u8", length: 1 }, length: 2 }
     const read = (options: object) =>
@@ -991,6 +1044,8 @@ describe("an array has a stride, and a sequence has none", () => {
     expect("setItem" in view).toBe(false)
     expect(bind(library, { types, hooks: { name_text } }, object).Names.read(bytes)).toEqual(names)
     expect(() => Names.read(bytes.subarray(0, 4))).toThrow(RangeError)
+    // It would take whatever follows it for its own
+    expect(() => Names.readPrefix(bytes)).toThrow(/Names takes all the space it is given, so/)
   })
 
   test("a sequence of arrays, and of sequences", () => {

@@ -410,10 +410,12 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
           : Unplaced<PlaceOptions<Resolved<L, E, F[K]>, L, E>, Placed<L, E, F[K]>>
       }
       /**
-       * The size of the space that it is given: the rest of what it is in, or as many bytes as its
-       * caller says
+       * The size of the space that it is given: that of its place, its array's stride, or that of
+       * the bytes it is read from
        *
-       * @throws {RangeError} If `alloc` makes the struct, and is not given its size
+       * @throws {RangeError} If nothing says what that is, so that what follows the struct could be
+       *   taken for its own: it is in a sequence, or in a place without a size; it is read from the
+       *   start of a longer source; or `alloc` makes it, and is not given its size
        */
       readonly space: number
     }

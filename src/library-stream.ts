@@ -56,7 +56,7 @@ export class StreamReader {
    * The next struct, in a buffer of its own; or `undefined`, if the stream ends before it starts
    *
    * @throws {RangeError} If the stream ends in the middle of it, it is larger than `maxSize`, or it
-   *   takes all the space it is given, so that nothing says where it ends
+   *   takes all the space it is given, so that nothing says where it ends: see `readRest`
    */
   read<T>(type: ReadableClass<T>): Promise<T | undefined>
   read<T>(type: Reader<T>): Promise<T | undefined>
@@ -102,6 +102,24 @@ export class StreamReader {
       if (item === undefined) return
       yield item
     }
+  }
+
+  /**
+   * The struct that the rest of the stream is, once that has ended: for one that takes all the
+   * space it is given, which `read` cannot find the end of
+   *
+   * @throws {RangeError} If the rest is not exactly one, or is larger than `maxSize`
+   */
+  readRest<T>(type: ReadableClass<T>): Promise<T>
+  readRest<T>(type: Reader<T>): Promise<T>
+  async readRest(type: ReadableClass<unknown> | Reader<unknown>): Promise<unknown> {
+    await this.#fill(this.#maxSize + 1)
+    if (this.#maxSize < this.#bytes.length) {
+      throw new RangeError(`The rest is more than the ${this.#maxSize} bytes that are read at most`)
+    }
+    const bytes = this.#bytes.slice()
+    this.#bytes = new Uint8Array(0)
+    return type.read(bytes)
   }
 
   /** Tell the source that no more is wanted */

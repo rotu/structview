@@ -29,7 +29,11 @@ export interface Reader<T> {
    *   is not a non-negative integer
    */
   read(source: StructSource): T
-  /** As `read`, for the start of a `source` that may hold more */
+  /**
+   * As `read`, for the start of a `source` that may hold more
+   *
+   * @throws {RangeError} Also if it takes all the space it is given
+   */
   readPrefix(source: StructSource): T
   /**
    * How many bytes the one at the start of `source` takes. They need not all be there: if there are
@@ -65,7 +69,11 @@ export interface StructClass<View, Params> {
   readonly prototype: View
   /** The same as `new` */
   read<T>(this: new (source: StructSource) => T, source: StructSource): T
-  /** As `new`, for the start of a `source` that may hold more */
+  /**
+   * As `new`, for the start of a `source` that may hold more
+   *
+   * @throws {RangeError} Also if the struct takes all the space it is given
+   */
   readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
    * How many bytes the struct at the start of `source` takes. They need not all be there: if there
@@ -198,7 +206,7 @@ export function bind(
       const region = regionOf(source)
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
       const space = structByteLength(region)
-      const frame = frameOf(plan, dataView, start, space)
+      const frame = frameOf(plan, dataView, start, { size: space, exact })
       if (exact && frame.byteLength !== space) {
         throw new RangeError(
           `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use readPrefix to read the start of the bytes.`,

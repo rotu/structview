@@ -88,6 +88,17 @@ export interface Filling {
 }
 
 /**
+ * How much space something is given: it ends there if that is `exact`, and may end before it if
+ * not, since what follows it can be there too
+ */
+export interface Space {
+  readonly size: number
+  readonly exact: boolean
+}
+export const exactly = (size: number): Space => ({ size, exact: true })
+const atMost = (size: number): Space => ({ size, exact: false })
+
+/**
  * Where everything in a struct, an array or a sequence is, which starts at `start` in the DataView
  * and is given `space` bytes
  *
@@ -98,7 +109,7 @@ export function frameOf(
   plan: Plan,
   dataView: DataView,
   start: number,
-  space: number,
+  space: Space,
   filling?: Filling,
 ): Frame {
   if (plan.kind === "struct") return structFrame(plan, dataView, start, space, filling)
@@ -110,22 +121,24 @@ function structFrame(
   plan: StructPlan,
   dataView: DataView,
   start: number,
-  space: number,
+  space: Space,
   outer: Filling | undefined,
 ): StructFrame {
   const { path, entries, onLayout, extents, fixedSize } = plan
-  if (fixedSize !== undefined && space < fixedSize) throwTooShort(path, fixedSize, space)
+  const { size: most } = space
+  if (fixedSize !== undefined && most < fixedSize) throwTooShort(path, fixedSize, most)
   if (extents !== undefined && outer === undefined) {
     return { plan, dataView, byteOffset: start, byteLength: fixedSize!, parts: extents }
   }
   const filling = outer && fillingOf(plan, outer)
   const parts: (Part | undefined)[] = []
-  const frame: StructFrame = { plan, dataView, byteOffset: start, byteLength: space, parts }
+  const frame: StructFrame = { plan, dataView, byteOffset: start, byteLength: most, parts }
   for (const e of entries) {
     parts.push(e.at === undefined ? undefined : partOf(frame, filling, e, e.plan, e.at))
   }
-  const size = onLayout === undefined ? fixedSize! : runLayout(frame, parts, filling, onLayout)
-  if (space < size) throwTooShort(path, size, space)
+  const size =
+    onLayout === undefined ? fixedSize! : runLayout(frame, space, parts, filling, onLayout)
+  if (most < size) throwTooShort(path, size, most)
   for (const { name, index, path: field } of entries) {
     const part = parts[index]
     if (part !== undefined && size < part.at + part.size) {
@@ -162,7 +175,13 @@ function partOf(
     return { at, size, frame: undefined, value }
   }
   const own = filling && fillingFor(filling, e.name)
-  const frame = frameOf(plan, dataView, byteOffset + at, given ?? left, own)
+  const frame = frameOf(
+    plan,
+    dataView,
+    byteOffset + at,
+    given === undefined ? atMost(left) : exactly(given),
+    own,
+  )
   // It must fill the place that it is given
   if (given !== undefined && frame.byteLength !== given) {
     throw new RangeError(`${e.path} is ${frame.byteLength} bytes, but its place is ${given}`)
@@ -174,12 +193,11 @@ function arrayFrame(
   plan: ArrayPlan,
   dataView: DataView,
   start: number,
-  space: number,
+  { size: space, exact }: Space,
   filling: Filling | undefined,
 ): ArrayFrame {
   const { item, path, length } = plan
-  // For a struct that is being made, which has no bytes to give it an end
-  if (length === undefined && space === Infinity) throwNoSpace(path)
+  if (length === undefined && !exact) throwNoSpace(path)
   const stride = strideOf(plan) ?? throwVaries(plan)
   const count = length ?? Math.floor(space / stride)
   const size = count * stride
@@ -189,7 +207,7 @@ function arrayFrame(
   }
   if (filling !== undefined && plan.needsParams) {
     for (let i = 0; i < count; i++) {
-      frameOf(item, dataView, start + i * stride, stride, fillingFor(filling, i))
+      frameOf(item, dataView, start + i * stride, exactly(stride), fillingFor(filling, i))
     }
     checkCount(plan, filling, count)
   }
@@ -200,17 +218,17 @@ function sequenceFrame(
   plan: SequencePlan,
   dataView: DataView,
   start: number,
-  space: number,
+  { size: space, exact }: Space,
   filling: Filling | undefined,
 ): SequenceFrame {
   const { item, path, length } = plan
-  if (length === undefined && space === Infinity) throwNoSpace(path)
+  if (length === undefined && !exact) throwNoSpace(path)
   const own = plan.needsParams ? filling : undefined
   const items: Frame[] = []
   let at = 0
   while (length === undefined ? at < space : items.length < length) {
     const params = own && fillingFor(own, items.length)
-    const frame = frameOf(item, dataView, start + at, space - at, params)
+    const frame = frameOf(item, dataView, start + at, atMost(space - at), params)
     if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
     items.push(frame)
     at += frame.byteLength
@@ -239,7 +257,7 @@ class NeedsBytes extends Error {
  */
 export function measure(plan: Plan, dataView: DataView): number {
   try {
-    return frameOf(plan, dataView, 0, Infinity).byteLength
+    return frameOf(plan, dataView, 0, atMost(Infinity)).byteLength
   } catch (error) {
     if (error instanceof NeedsBytes) return error.count
     throw error
@@ -248,7 +266,7 @@ export function measure(plan: Plan, dataView: DataView): number {
 
 /** The frame of a field that is not of a basic type */
 export function fieldFrame({ dataView, byteOffset }: StructFrame, e: Entry, part: Part): Frame {
-  return part.frame ?? frameOf(e.plan, dataView, byteOffset + part.at, part.size)
+  return part.frame ?? frameOf(e.plan, dataView, byteOffset + part.at, exactly(part.size))
 }
 
 /** Where an item of a basic type starts in the DataView: those all have one size */
@@ -260,7 +278,7 @@ export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): numb
 export function itemFrame(list: ListFrame, index: number): Frame {
   if (isSequence(list)) return list.items[index]!
   const { plan, dataView } = list
-  return frameOf(plan.item, dataView, itemStart(list, index), strideOf(plan)!)
+  return frameOf(plan.item, dataView, itemStart(list, index), exactly(strideOf(plan)!))
 }
 
 /** Number of items */
@@ -275,12 +293,13 @@ const isSequence = (list: ListFrame): list is SequenceFrame => list.plan.kind ==
 /** Have a struct's hook place the fields that the library does not, and say where it ends */
 function runLayout(
   struct: StructFrame,
+  space: Space,
   parts: (Part | undefined)[],
   filling: Filling | undefined,
   { name, run }: Hook,
 ): number {
   const { path, entries } = struct.plan
-  const context = new Context(struct, { parts, filling })
+  const context = new Context(struct, space, { parts, filling })
   const given = run(context) as { readonly end?: unknown } | undefined
   if (typeof given?.end !== "number") {
     throw new TypeError(
@@ -304,17 +323,19 @@ type Fields = { readonly [name: string]: FieldPlace | undefined }
 /** What a hook is given. A class, since V8 is slow to make an object literal with a getter. */
 class Context {
   readonly fields: Fields
-  readonly #struct: StructFrame
+  readonly #path: string
+  readonly #space: Space
 
-  constructor(struct: StructFrame, placing: Placing) {
+  constructor(struct: StructFrame, space: Space, placing: Placing) {
     this.fields = fieldsOf(struct, placing)
-    this.#struct = struct
+    this.#path = struct.plan.path
+    this.#space = space
   }
 
-  /** The size of the space that the struct is given */
+  /** The size of the space that the struct is given, if something says what that is */
   get space(): number {
-    const { byteLength, plan } = this.#struct
-    return byteLength === Infinity ? throwNoSpace(plan.path) : byteLength
+    const { size, exact } = this.#space
+    return exact ? size : throwNoSpace(this.#path)
   }
 }
 

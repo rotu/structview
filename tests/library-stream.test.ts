@@ -191,6 +191,29 @@ describe("a StreamReader", () => {
     await expect(new StreamReader(messageBytes).read(Message)).rejects.toThrow(/every piece is a/)
   })
 
+  test("reads what takes the rest of the stream, once that has ended", async () => {
+    const chunks = split(join([structBytes(Header.alloc()), messageBytes]), 4)
+    const rest = async (options?: { maxSize: number }) => {
+      const input = new StreamReader(chunks, options)
+      await input.read(Header)
+      const read = await input.readRest(Rest)
+      expectTypeOf(read).toEqualTypeOf<InstanceType<typeof Rest>>()
+      expect(await input.read(Message)).toBeUndefined()
+      return read.all
+    }
+    expect(await rest()).toEqual(messageBytes)
+    expect(await rest({ maxSize: messageBytes.length })).toEqual(messageBytes)
+    await expect(rest({ maxSize: messageBytes.length - 1 })).rejects.toThrow(
+      /The rest is more than the \d+ bytes that are read at most/,
+    )
+    const messages = await new StreamReader([messageBytes]).readRest(Messages)
+    expect([...messages].map((m) => m.text)).toEqual(texts)
+    // and it must be all of that
+    await expect(new StreamReader([messageBytes]).readRest(Message)).rejects.toThrow(
+      /Message is 5 bytes, but it is given/,
+    )
+  })
+
   test("keeps nothing of the source's, which can use its buffer again", async () => {
     function* reused() {
       const buffer = Buffer.alloc(4)

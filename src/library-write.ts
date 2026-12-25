@@ -7,6 +7,7 @@
 import type { Struct } from "./core.ts"
 import {
   countOf,
+  exactly,
   fieldFrame,
   frameOf,
   itemFrame,
@@ -31,13 +32,16 @@ export function allocate(
   size = Infinity,
 ): Uint8Array<ArrayBuffer> {
   const writes: Filling["writes"] = []
-  const { byteLength } = frameOf(plan, NO_BYTES, 0, size, { params, writes })
+  const space = { size, exact: size !== Infinity }
+  const { byteLength } = frameOf(plan, NO_BYTES, 0, space, { params, writes })
   if (size !== Infinity && byteLength !== size) {
     throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
   }
   const bytes = new Uint8Array(byteLength)
   for (const write of writes) bytes.set(write.bytes, write.start)
-  if (plan.expects) complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength), "", false)
+  if (plan.expects) {
+    complete(frameOf(plan, new DataView(bytes.buffer), 0, exactly(byteLength)), "", false)
+  }
   return bytes
 }
 
