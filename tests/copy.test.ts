@@ -42,7 +42,6 @@ const library = {
     },
     Shape: {
       type: "struct",
-      vars: ["$space"],
       onLayout: "after_points",
       fields: {
         count: { at: 0, type: "u8", readonly: true },
@@ -76,7 +75,7 @@ const { Point, Points, Wide, Shape, Packet } = bind(library, {
       const f3 = tags.place({ at: f2.end })
       const f4 = name.place({ at: f3.end })
       const { end } = raw.place({ at: f4.end })
-      return { end: end < c.vars.$space ? more.place({ at: end }).end : end }
+      return { end: end < c.space ? more.place({ at: end }).end : end }
     },
     sum: (_view, bytes) => ({ sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0) }),
   },
@@ -188,7 +187,7 @@ describe("decode", () => {
 
 describe("encode", () => {
   test("writes what decode gives, and gives back the struct", () => {
-    const shape = Shape.alloc({ count: 2, $space: bytes.length })
+    const shape = Shape.alloc({ count: 2 }, bytes.length)
     expect(encode(shape, values)).toBe(shape)
     expect(structBytes(shape)).toEqual(bytes)
     encode(shape, decode(shape))

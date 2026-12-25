@@ -6,14 +6,11 @@
 
 import type { Struct } from "./core.ts"
 import {
-  callerScope,
   frameOf,
   itemSpace,
   itemStart,
   memberFrame,
-  SPACE,
   sizeIn,
-  sizeOf,
   startIn,
   type BasicPlan,
   type Entry,
@@ -25,28 +22,29 @@ import type { Allocated } from "./library-interpret.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
 import { encodeValue, sameBytes } from "./library-values.ts"
 
-/** The bytes of a new struct, with what it is made from and fixed values written, and the rest 0 */
-export function allocate(plan: StructPlan, params: object = {}): Allocated {
+/**
+ * The bytes of a new struct, with what it is made from and fixed values written, and the rest 0
+ *
+ * @param size Its size, which one that takes the space it is given needs
+ */
+export function allocate(plan: StructPlan, params: object = {}, size = Infinity): Allocated {
   const own: Record<string, unknown> = { ...params }
   /** What a struct around it would give */
   const vars: Record<string, unknown> = {}
-  let space = Infinity
   for (const name of plan.vars) {
     if (own[name] === undefined) throw new TypeError(`${plan.path} needs ${name}`)
-    if (name === SPACE) space = sizeOf(own[name], `The ${name} of ${plan.path}`)
-    else vars[name] = own[name]
+    vars[name] = own[name]
     delete own[name]
   }
-  const outer = callerScope(plan, vars)
   const writes: Write[] = []
-  const { byteLength } = frameOf(plan, NO_BYTES, 0, space, outer, { params: own, writes })
-  if (space !== Infinity && byteLength !== space) {
-    throw new RangeError(`${plan.path} is ${byteLength} bytes, but its ${SPACE} is ${space}`)
+  const { byteLength } = frameOf(plan, NO_BYTES, 0, size, vars, { params: own, writes })
+  if (size !== Infinity && byteLength !== size) {
+    throw new RangeError(`${plan.path} is ${byteLength} bytes, not ${size}`)
   }
   const bytes = new Uint8Array(byteLength)
   for (const write of writes) bytes.set(write.bytes, write.start)
   if (plan.expects) {
-    complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, outer), "", false)
+    complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, vars), "", false)
   }
   return { bytes, vars }
 }

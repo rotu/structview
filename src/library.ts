@@ -6,6 +6,7 @@
 
 import type { Struct } from "./core.ts"
 import type { WRITES } from "./internals.ts"
+import type { MixinFromProps } from "./types.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The data
@@ -13,7 +14,7 @@ import type { WRITES } from "./internals.ts"
 /** The name of a var. It starts with `$`, so that it is never taken for that of a field. */
 export type VarName = `$${string}`
 
-/** A size, a count, or a position: a number, or one of the struct's `vars` */
+/** A size or a count: a number, or one of the struct's `vars` */
 export type Value = number | VarName
 
 /** A type: the name of one, which the library declares or the environment has, or one written out */
@@ -40,11 +41,10 @@ export interface StructOptions {
   /** Its size, if it is not where its last field ends. With an `onLayout` hook, that says. */
   readonly size?: Value
   /**
-   * What it takes from the struct it is in, as a template takes parameters: numbers, which sizes
-   * and positions in it can be, and its hook can read. Each is what the struct around it has under
-   * the same name, or what that one's hook gives. `$space` is the size of the space that the struct
-   * is given. A struct written in place has none of its own: it shares those of the struct it is
-   * in.
+   * What it takes from the struct it is in, as a template takes parameters: numbers, which sizes in
+   * it can be, and its hook can read. Each is what the struct around it has under the same name, or
+   * what that one's hook gives. A struct written in place has none of its own: it shares those of
+   * the struct it is in.
    */
   readonly vars?: readonly VarName[]
   /** The environment's hook that says what fields should hold once the rest are filled in */
@@ -79,9 +79,7 @@ export type TypeExpression = StructExpression | ArrayExpression | NamedExpressio
 /** What a field says besides its type */
 export interface Placement {
   /** Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says. */
-  readonly at?: Value
-  /** Where its place ends, from the start of the struct, in place of a `size` */
-  readonly to?: Value
+  readonly at?: number
   /**
    * Whether it is decided when the struct is made: `alloc` takes it, and the view can only read it.
    * So an `onLayout` hook can read it, as it can a field with a `value`.
@@ -92,7 +90,7 @@ export interface Placement {
 }
 export type FieldDeclaration = TypeExpression & Placement
 /** A field that says where it is */
-export type PlacedField = FieldDeclaration & { readonly at: Value }
+export type PlacedField = FieldDeclaration & { readonly at: number }
 
 /** A format, as plain data */
 export interface Library {
@@ -190,6 +188,39 @@ type NamesIn<T> = T extends string
         : never
 
 // ---------------------------------------------------------------------------------------------
+// What a type is
+
+/**
+ * What a type `T` of the library `L` is, once every name is followed: a struct or an array, as the
+ * library writes it; or `basic`, what the environment `E` has for it, with the `size` and `value`
+ * that the library gives it on the way. Everything below is worked out from this.
+ */
+type Resolved<L, E, T, Said = unknown> = T extends string
+  ? string extends T // a library whose names are not known
+    ? { readonly basic: unknown }
+    : L extends { readonly types: { readonly [K in T]: infer D } }
+      ? Resolved<L, E, D, Said>
+      : { readonly basic: E extends { types: { readonly [K in T]: infer B } } ? B : unknown } & Said
+  : T extends { readonly fields: unknown } | { readonly of: unknown }
+    ? T
+    : T extends { readonly type: infer Name }
+      ? Resolved<L, E, Name, Said & Pick<T, keyof T & ("size" | "value")>>
+      : never
+
+/** Whether a type of the library `L` is a struct, an array, or neither */
+export type KindOf<L, T> =
+  Resolved<L, unknown, T> extends infer R
+    ? R extends { readonly fields: unknown }
+      ? "struct"
+      : R extends { readonly of: unknown }
+        ? "array"
+        : "basic"
+    : never
+
+type Flat<T> = T extends unknown ? { [K in keyof T]: T[K] } : never
+type IfOptional<F, T> = F extends { readonly optional: true } ? T : never
+
+// ---------------------------------------------------------------------------------------------
 // What a type reads as
 
 /**
@@ -201,68 +232,19 @@ type NamesIn<T> = T extends string
  */
 export type Shape = "object" | "json" | "view"
 
-/** What the library `L` says of a name: nothing, for one that only the environment knows */
-type Named<L, Name> = L extends { readonly types: infer Types }
-  ? Name extends keyof Types
-    ? Types[Name]
-    : {}
-  : never
-
-/** What a type of the library `L` is made of: a struct, an array, or what the environment gives */
-type Structure<L, T> = T extends string
-  ? string extends T // a library whose names are not known
-    ? never
-    : Structure<L, Named<L, T>>
-  : T extends { readonly fields: unknown } | { readonly of: unknown }
-    ? T
-    : T extends { readonly type: infer Name }
-      ? Structure<L, Name>
-      : T
-
-type InEnvironment<E, T> = E extends { readonly types: infer Types }
-  ? T extends keyof Types
-    ? Types[T]
-    : never
-  : never
-
 /** What a type `T` of the library `L` reads as, in the environment `E`, in the shape `S` */
-export type Reads<L, E, T, S extends Shape> = T extends string
-  ? string extends T
-    ? unknown
-    : Named<L, T> extends infer D
-      ? D extends { readonly type: unknown }
-        ? Reads<L, E, D, S>
-        : InEnvironment<E, T> extends { read(...args: any[]): infer V }
+export type Reads<L, E, T, S extends Shape> =
+  Resolved<L, E, T> extends infer R
+    ? R extends { readonly fields: infer Fields }
+      ? StructOf<L, E, Fields, S>
+      : R extends { readonly of: infer Item }
+        ? S extends "view"
+          ? ArrayView<Reads<L, E, Item, S>, Writes<L, E, Item>>
+          : Reads<L, E, Item, S>[]
+        : R extends { readonly basic: { read(...args: any[]): infer V } }
           ? V
-          : never
-      : never
-  : T extends { readonly fields: infer F }
-    ? StructOf<L, E, F, S>
-    : T extends { readonly of: infer Item }
-      ? S extends "view"
-        ? ArrayView<Reads<L, E, Item, S>, Writes<L, E, Item>>
-        : Reads<L, E, Item, S>[]
-      : T extends { readonly type: infer Name }
-        ? Reads<L, E, Name, S>
-        : never
-
-type IsBasic<L, T> =
-  Structure<L, T> extends { readonly fields: unknown } | { readonly of: unknown } ? false : true
-
-/** What the environment `E` has for a type `T` of the library `L`, if that is a basic type */
-type BasicOf<L, E, T> = T extends string
-  ? string extends T
-    ? never
-    : Named<L, T> extends infer D
-      ? D extends { readonly type: unknown }
-        ? BasicOf<L, E, D>
-        : InEnvironment<E, T>
-      : never
-  : T extends { readonly fields: unknown } | { readonly of: unknown }
-    ? never
-    : T extends { readonly type: infer Name }
-      ? BasicOf<L, E, Name>
-      : never
+          : unknown
+    : never
 
 /** What the `write` of a basic type takes, which can be other than what its `read` gives */
 type WriteValue<B> = B extends {
@@ -272,72 +254,54 @@ type WriteValue<B> = B extends {
   : never
 
 /** What can be written to a field or an item of the type `T`: `never`, if nothing can */
-type Writes<L, E, T> = IsFixed<L, T> extends true ? never : WriteValue<BasicOf<L, E, T>>
-
-/** What gives a field of the type `T` its value where it is not set: bytes, without a `write` */
-type Fills<L, E, T> =
-  BasicOf<L, E, T> extends infer B
-    ? [B] extends [never]
-      ? unknown
-      : B extends { write: unknown }
+type Writes<L, E, T> = T extends { readonly readonly: true }
+  ? never
+  : Resolved<L, E, T> extends infer R
+    ? R extends { readonly value: unknown }
+      ? never
+      : R extends { readonly basic: infer B }
         ? WriteValue<B>
-        : B extends { write?: undefined }
-          ? Uint8Array
-          : unknown
+        : never
     : never
 
-/**
- * Whether a member of the type `T` can be set. A property that TypeScript works out has one type,
- * for reading and for setting, so what it reads as must be something that can be written.
- */
-type CanSet<L, E, T> = [Writes<L, E, T>] extends [never]
-  ? false
-  : [Reads<L, E, T, "object">] extends [Writes<L, E, T>]
-    ? true
-    : false
+/** What gives a field of the basic type `B` its value where it is not set: bytes, without a `write` */
+type Fills<B> = B extends { write: unknown }
+  ? WriteValue<B>
+  : B extends { write?: undefined }
+    ? Uint8Array
+    : unknown
 
-/** Whether a field `F` can be set, in the shape `S` */
-type IsSettable<L, E, F, S extends Shape> = S extends "object"
-  ? true
-  : F extends { readonly readonly: true }
-    ? false
-    : CanSet<L, E, F>
-
-/** The name `K` of a field `F`, if it can be written with other than what it reads as */
-type IfOther<L, E, F, K> = F extends { readonly readonly: true }
-  ? never
+/** The property that a field `F` is, in a struct */
+type Property<L, E, F, S extends Shape> = {
+  get: () => Reads<L, E, F, S> | IfOptional<F, undefined>
+} & (S extends "object"
+  ? { set: (value: unknown) => void }
   : [Writes<L, E, F>] extends [never]
-    ? never
-    : [Writes<L, E, F>, Reads<L, E, F, "object">] extends [
-          Reads<L, E, F, "object">,
-          Writes<L, E, F>,
-        ]
-      ? never
-      : K
-/** Tells `encode` what those of the fields `Fields` take, if there are any */
-type WithWrites<L, E, Fields> = {
-  readonly [K in keyof Fields as IfOther<L, E, Fields[K], K>]: Writes<L, E, Fields[K]>
-} extends infer O
-  ? [keyof O] extends [never]
     ? unknown
-    : { readonly [WRITES]?: O }
-  : never
-
-type MemberValue<L, E, F, S extends Shape> =
-  | Reads<L, E, F, S>
-  | (F extends { readonly optional: true } ? undefined : never)
+    : { set: (value: Writes<L, E, F> | IfOptional<F, undefined>) => void })
 
 /** What a struct of the fields `Fields` reads as */
-type StructOf<L, E, Fields, S extends Shape> = {
-  -readonly [
-    K in keyof Fields as IsSettable<L, E, Fields[K], S> extends true ? K : never
-  ]: MemberValue<L, E, Fields[K], S>
-} & {
+type StructOf<L, E, Fields, S extends Shape> = Flat<
+  MixinFromProps<{ [K in keyof Fields]: Property<L, E, Fields[K], S> }>
+> &
+  (S extends "view" ? Struct & WithWrites<L, E, Fields> : unknown)
+
+/** Tells `encode` which of the fields `Fields` can be written with other than what they read as */
+type WithWrites<L, E, Fields> = {
   readonly [
-    K in keyof Fields as IsSettable<L, E, Fields[K], S> extends true ? never : K
-  ]: MemberValue<L, E, Fields[K], S>
-} extends infer O
-  ? (S extends "view" ? Struct & WithWrites<L, E, Fields> : unknown) & { [K in keyof O]: O[K] }
+    K in keyof Fields as [Writes<L, E, Fields[K]>] extends [never]
+      ? never
+      : [Writes<L, E, Fields[K]>, Reads<L, E, Fields[K], "view">] extends [
+            Reads<L, E, Fields[K], "view">,
+            Writes<L, E, Fields[K]>,
+          ]
+        ? never
+        : K
+  ]: Writes<L, E, Fields[K]>
+} extends infer Other
+  ? [keyof Other] extends [never]
+    ? unknown
+    : { readonly [WRITES]?: Other }
   : never
 
 /**
@@ -360,6 +324,21 @@ export type ArrayView<Item, Written> = Struct & {
         set(values: Iterable<Written> & { readonly length: number }): void
       })
 
+/** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
+type FinishedFor<L, E, D> = D extends { readonly fields: infer Fields }
+  ? {
+      readonly [
+        K in keyof Fields as Fields[K] extends { readonly fields: unknown }
+          ? K
+          : KindOf<L, Fields[K]> extends "basic"
+            ? K
+            : never
+      ]?: Resolved<L, E, Fields[K]> extends { readonly basic: infer B }
+        ? Fills<B> | undefined
+        : FinishedFor<L, E, Fields[K]>
+    }
+  : never
+
 // ---------------------------------------------------------------------------------------------
 // What a struct is made from
 
@@ -379,115 +358,60 @@ export type ParamArguments<P> = [keyof P] extends [never]
     ? [params?: P]
     : [params: P]
 
-type Flat<T> = T extends unknown ? { [K in keyof T]: T[K] } : never
-
 /** The vars that a struct lists */
 type VarsIn<D> = D extends { readonly vars: readonly (infer V extends string)[] } ? V : never
-/** What the struct `D` takes from what it is in, besides its space */
-type OuterVars<D> = { readonly [K in Exclude<VarsIn<D>, "$space">]: number }
 
 /**
  * What the type `T` of the library `L` takes from the struct around it, which its caller gives if
  * it is read by itself
  */
-export type VarsFor<L, T> = L extends { readonly types: infer Types }
-  ? string extends keyof Types // a library whose names are not known
-    ? { readonly [name: string]: number }
-    : OuterVars<Structure<L, T>>
-  : never
-
-/** Whether the library says what a field or a type `T` always holds */
-type IsFixed<L, T> = T extends { readonly value: unknown }
-  ? true
-  : T extends string
-    ? string extends T
-      ? false
-      : IsFixed<L, Named<L, T>>
-    : T extends { readonly fields: unknown } | { readonly of: unknown }
-      ? false
-      : T extends { readonly type: infer Name }
-        ? IsFixed<L, Name>
-        : false
-/** Whether `alloc` takes the value of a field `F`, which is then read-only */
-type IsStatic<L, F> = F extends { readonly readonly: true }
-  ? IsFixed<L, F> extends true
-    ? false
-    : true
-  : false
-
-/** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
-type FinishedFor<L, E, D> = D extends { readonly fields: infer F }
-  ? {
-      readonly [
-        K in keyof F as F[K] extends { readonly fields: unknown }
-          ? K
-          : IsBasic<L, F[K]> extends true
-            ? K
-            : never
-      ]?: F[K] extends { readonly fields: unknown }
-        ? FinishedFor<L, E, F[K]>
-        : Fills<L, E, F[K]> | undefined
-    }
-  : never
-
-/** What `alloc` takes for a field `F`: nothing, `never`, for most */
-type FieldParam<L, E, F> =
-  IsStatic<L, F> extends true
-    ? Fills<L, E, F>
-    : [keyof MemberParams<L, E, F>] extends [never]
-      ? never
-      : MemberParams<L, E, F>
-
-/** What `alloc` takes for the fields `F` of a struct, by name */
-type StructParams<L, E, F> = {
-  readonly [
-    K in keyof F as [FieldParam<L, E, F[K]>] extends [never]
-      ? never
-      : F[K] extends { readonly optional: true }
-        ? never
-        : K
-  ]: FieldParam<L, E, F[K]>
-} & {
-  readonly [
-    K in keyof F as [FieldParam<L, E, F[K]>] extends [never]
-      ? never
-      : F[K] extends { readonly optional: true }
-        ? K
-        : never
-  ]?: FieldParam<L, E, F[K]>
+export type VarsFor<L, T> = {
+  readonly [K in VarsIn<Resolved<L, unknown, T>>]: number
 }
 
-/** What `alloc` takes for a member of the type `T`: for an array, that for each item, in order */
-type MemberParams<L, E, T> =
-  Structure<L, T> extends infer D
-    ? D extends { readonly fields: infer F }
-      ? Flat<StructParams<L, E, F>>
-      : D extends { readonly of: infer Item }
-        ? [keyof MemberParams<L, E, Item>] extends [never]
-          ? {}
-          : readonly MemberParams<L, E, Item>[]
-        : {}
-    : never
-
 /**
- * What `alloc` takes for the struct type `T` of the library `L`: its read-only fields, and what its
- * members take, by their names; and as it is by itself, its vars
+ * What `alloc` takes for a field or an item of the type `T`: the value of a read-only field; for a
+ * struct, what the fields in it take, by name; for an array, a list of what each item takes; and
+ * `never` for what takes nothing
  */
-export type ParamsFor<L, E, T> = L extends { readonly types: infer Types }
-  ? string extends keyof Types // a library whose names are not known
-    ? { readonly [name: string]: unknown }
-    : Flat<MemberParams<L, E, T> & { readonly [K in VarsIn<Structure<L, T>>]: number }>
-  : never
-
-/** Whether a type of the library `L` is a struct, an array, or neither */
-export type KindOf<L, T> =
-  Structure<L, T> extends infer D
-    ? D extends { readonly fields: unknown }
-      ? "struct"
-      : D extends { readonly of: unknown }
-        ? "array"
-        : "basic"
+type Param<L, E, T> =
+  Resolved<L, E, T> extends infer R
+    ? R extends { readonly fields: infer Fields }
+      ? Flat<StructParams<L, E, Fields>> extends infer P
+        ? [keyof P] extends [never]
+          ? never
+          : P
+        : never
+      : R extends { readonly of: infer Item }
+        ? [Param<L, E, Item>] extends [never]
+          ? never
+          : readonly Param<L, E, Item>[]
+        : R extends { readonly value: unknown }
+          ? never
+          : R extends { readonly basic: infer B }
+            ? T extends { readonly readonly: true }
+              ? Fills<B>
+              : never
+            : never
     : never
+type StructParams<L, E, Fields> = {
+  readonly [
+    K in keyof Fields as [Param<L, E, Fields[K]>] extends [never]
+      ? never
+      : Fields[K] extends { readonly optional: true }
+        ? never
+        : K
+  ]: Param<L, E, Fields[K]>
+} & {
+  readonly [
+    K in keyof Fields as [Param<L, E, Fields[K]>] extends [never] ? never : IfOptional<Fields[K], K>
+  ]?: Param<L, E, Fields[K]>
+}
+
+/** What `alloc` takes for the struct type `T` of the library `L`; and as it is by itself, its vars */
+export type ParamsFor<L, E, T> = Flat<
+  ([Param<L, E, T>] extends [never] ? unknown : Param<L, E, T>) & VarsFor<L, T>
+>
 
 // ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
@@ -505,10 +429,17 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
       readonly fields: {
         readonly [K in keyof F]: F[K] extends { readonly at: unknown }
           ? PlacedMember<L, E, F[K]>
-          : Unplaced<PlaceOptions<L, E, F[K], D>, Placed<L, E, F[K]>>
+          : Unplaced<PlaceOptions<L, E, F[K], VarsIn<D>>, Placed<L, E, F[K]>>
       }
       /** Its vars, by name */
       readonly vars: { readonly [K in VarsIn<D>]: number }
+      /**
+       * The size of the space that it is given: the rest of what it is in, or as many bytes as its
+       * caller says
+       *
+       * @throws {RangeError} If `alloc` makes the struct, and is not given its size
+       */
+      readonly space: number
     }
   : never
 
@@ -529,15 +460,15 @@ export type Placed<L, E, F> = {
   readonly at: number
   /** Where it ends */
   readonly end: number
-} & (Structure<L, F> extends infer S
-  ? S extends { readonly fields: infer Inner }
+} & (Resolved<L, E, F> extends infer R
+  ? R extends { readonly fields: infer Inner }
     ? {
         /** The fields in it, whose positions are from its own start */
         readonly fields: { readonly [K in keyof Inner]: PlacedMember<L, E, Inner[K]> }
       }
-    : S extends { readonly of: unknown }
+    : R extends { readonly of: unknown }
       ? unknown
-      : true extends IsStatic<L, F> | IsFixed<L, F>
+      : F & R extends { readonly readonly: true } | { readonly value: unknown }
         ? {
             /** What it holds. Only a field that is read-only has one: the layout is settled by it. */
             readonly value: Reads<L, E, F, "object">
@@ -546,77 +477,49 @@ export type Placed<L, E, F> = {
   : never)
 
 /** `undefined` is for an optional one that is not there */
-type PlacedMember<L, E, F> =
-  | Placed<L, E, F>
-  | (F extends { readonly optional: true } ? undefined : never)
+type PlacedMember<L, E, F> = Placed<L, E, F> | IfOptional<F, undefined>
 
-/** What a hook says of the place of the field `F`, in the struct `D`: what the library does not */
-type PlaceOptions<L, E, F, D> = {
+/** What a hook says of the place of the field `F`, in a struct of the vars `Vars` */
+type PlaceOptions<L, E, F, Vars> = {
   /** Where it starts, from the start of the struct */
   readonly at: number
-} & SizeOption<L, E, F, D> &
-  (Structure<L, F> extends { readonly of: unknown }
-    ? {
-        readonly [
-          K in "length" | "stride" as Structure<L, F> extends { readonly [P in K]: unknown }
-            ? never
-            : K
-        ]?: number
-      }
-    : unknown) &
-  VarsOption<L, F, D>
+} & (Resolved<L, E, F> extends infer R
+  ? (R extends { readonly basic: infer B }
+      ? R extends { readonly size: unknown }
+        ? NoSize
+        : B extends { readonly size: number }
+          ? NoSize
+          : SomeSize
+      : F extends { readonly size: unknown }
+        ? NoSize
+        : SomeSize | NoSize) &
+      (R extends { readonly of: unknown }
+        ? { readonly [K in Exclude<"length" | "stride", keyof R>]?: number }
+        : unknown)
+  : never) &
+  VarsOption<TakenVars<L, F>, Vars>
 
 /** Its size, or where it ends */
 type SomeSize =
   | { readonly size: number; readonly to?: never }
   | { readonly to: number; readonly size?: never }
 type NoSize = { readonly size?: never; readonly to?: never }
-type SizeOption<L, E, F, D> =
-  HasSize<L, E, F> extends true
-    ? NoSize
-    : Structure<L, F> extends { readonly fields: unknown } | { readonly of: unknown }
-      ? SomeSize | NoSize
-      : SomeSize | ("$space" extends VarsIn<D> ? NoSize : never) // or the rest of the space
 
-/** Whether a field or a type `T` says its size, for one of a basic type */
-type HasSize<L, E, T> = T extends string
-  ? Named<L, T> extends { readonly type: unknown }
-    ? HasSize<L, E, Named<L, T>>
-    : [InEnvironment<E, T>] extends [never] // for a hook written apart from the environment
-      ? false
-      : InEnvironment<E, T> extends { readonly size: number }
-        ? true
-        : false
-  : T extends { readonly fields: unknown }
-    ? false
-    : T extends { readonly size: unknown }
-      ? true
-      : T extends { readonly of: unknown }
-        ? false
-        : T extends { readonly type: infer Name }
-          ? Structure<L, Name> extends { readonly fields: unknown } | { readonly of: unknown }
-            ? false
-            : HasSize<L, E, Name>
-          : false
-
-/** What the struct `D` lists too, a struct in it has without being given it */
-type VarsOption<L, F, D> = [TakenVars<L, F>] extends [never]
+/** What the struct around it lists too, a struct in it has without being given it */
+type VarsOption<Taken extends string, Vars> = [Taken] extends [never]
   ? { readonly vars?: never }
-  : [Exclude<TakenVars<L, F>, VarsIn<D>>] extends [never]
-    ? { readonly vars?: { readonly [K in TakenVars<L, F>]?: number } }
+  : [Exclude<Taken, Vars>] extends [never]
+    ? { readonly vars?: { readonly [K in Taken]?: number } }
     : {
         /** What the struct takes, or each of an array's items */
-        readonly vars: { readonly [K in Exclude<TakenVars<L, F>, VarsIn<D>>]: number } & {
-          readonly [K in Extract<TakenVars<L, F>, VarsIn<D>>]?: number
+        readonly vars: { readonly [K in Exclude<Taken, Vars>]: number } & {
+          readonly [K in Extract<Taken, Vars>]?: number
         }
       }
 /** The vars that a hook can give a member of the type `T`: a struct with a name, or items */
-type TakenVars<L, T> = T extends { readonly fields: unknown }
-  ? Exclude<VarsIn<T>, "$space">
-  : T extends string
-    ? TakenVars<L, Named<L, T>>
-    : T extends { readonly of: infer Item }
+type TakenVars<L, T> =
+  Resolved<L, unknown, T> extends infer R
+    ? R extends { readonly of: infer Item }
       ? TakenVars<L, Item>
-      : T extends { readonly type: infer Name }
-        ? TakenVars<L, Name>
-        : never
+      : VarsIn<R>
+    : never

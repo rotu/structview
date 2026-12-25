@@ -188,8 +188,8 @@ function structClass() {
   }
   // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
   Object.defineProperty(View, "alloc", {
-    value(this: typeof View, params?: object) {
-      const { bytes, vars } = View[SOURCE]!.allocate(params)
+    value(this: typeof View, params?: object, size?: number) {
+      const { bytes, vars } = View[SOURCE]!.allocate(params, size)
       return new this(bytes, vars)
     },
     writable: true,

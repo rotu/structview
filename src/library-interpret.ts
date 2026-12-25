@@ -77,7 +77,7 @@ export interface Source {
    */
   readonly locate: (source: StructSource, exact: boolean, vars?: object) => Frame
   /** The bytes of a new one, and the vars to read it with, which are not in them */
-  readonly allocate: (params?: object) => Allocated
+  readonly allocate: (params?: object, size?: number) => Allocated
 }
 
 /** What makes a struct or an array of a plan, from its frame */
@@ -126,11 +126,11 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 /** A member that is there */
 function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, index, plan, isStatic, constOffset, constSize } = e
+  const { name, index, plan, isStatic, at, constSize } = e
   const startOf: (struct: Frame) => number =
-    constOffset === undefined
+    at === undefined
       ? (struct) => struct.byteOffset + struct.offsets![index]!
-      : (struct) => struct.byteOffset + constOffset
+      : (struct) => struct.byteOffset + at
   const sizeOf: (struct: Frame) => number =
     constSize === undefined ? (struct) => struct.sizes![index]! : () => constSize
   if (plan.kind !== "basic") {

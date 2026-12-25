@@ -17,7 +17,7 @@ import type {
   TypesFor,
   VarsFor,
 } from "./library.ts"
-import { callerScope, frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
+import { frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
 
 /**
@@ -79,12 +79,13 @@ export interface StructClass<View, Params, Vars = {}> {
    *
    * @param params Its read-only fields, by name; what the structs and arrays in it need, by the
    *   member's name: for an array, a list with that of each item; and its vars
+   * @param size Its size, for one that takes the space it is given
    * @throws {TypeError} If one is missing, or is not one that it takes
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
   alloc<T>(
     this: new (source: StructSource, ...vars: ParamArguments<Vars>) => T,
-    ...params: ParamArguments<Params>
+    ...params: [...ParamArguments<Params>, size?: number]
   ): T
 }
 
@@ -201,7 +202,7 @@ export function bind(
       const region = new Struct("buffer" in source ? source : { buffer: source })
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
       const space = structByteLength(region)
-      const frame = frameOf(plan, dataView, start, space, callerScope(plan, vars))
+      const frame = frameOf(plan, dataView, start, space, { ...vars })
       if (exact && frame.byteLength !== space) {
         throw new RangeError(
           `${name} is ${frame.byteLength} bytes, but it is given ${space}. Use readPrefix to read the start of the bytes.`,
@@ -213,7 +214,7 @@ export function bind(
       plan.kind === "struct" && interpretation.entry !== undefined
         ? interpretation.entry(name, make, {
             locate,
-            allocate: (params) => allocate(plan, params),
+            allocate: (params, size) => allocate(plan, params, size),
           })
         : Object.freeze({
             read: (source: StructSource, vars?: object) => make(locate(source, true, vars)),
