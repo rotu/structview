@@ -1,10 +1,9 @@
 /**
- * @file From a plan and some bytes to a frame, which says where everything is in those bytes.
- *   Nothing here says what a struct or an array becomes: that is an interpretation's
- *   (library-interpret.ts). The fields that the library places come first, and then a struct's
- *   `onLayout` hook places the others, through `FieldPlace`. Making a struct is the same walk: what
- *   `alloc` is given stands in for the bytes, so a field has a value once it has a place, whichever
- *   of the two it is.
+ * @file From a plan and some bytes to a frame, which says where everything is in those bytes. What
+ *   a struct or an array becomes is in library-shapes.ts. The fields that the library places come
+ *   first, and then a struct's `onLayout` hook places the others, through `FieldPlace`. Making a
+ *   struct is the same walk: what `alloc` is given stands in for the bytes, so a field has a value
+ *   once it has a place, whichever of the two it is.
  */
 
 import {
@@ -27,10 +26,7 @@ import {
 } from "./library-plan.ts"
 import { encodeValue } from "./library-values.ts"
 
-/**
- * A struct, an array or a sequence in some bytes. An interpretation can keep one, to give back to
- * the members and items it was given; where it is in the bytes is all it needs to know of one.
- */
+/** A struct, an array or a sequence in some bytes */
 export type Frame = StructFrame | ListFrame
 export type ListFrame = ArrayFrame | SequenceFrame
 

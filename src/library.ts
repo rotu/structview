@@ -144,7 +144,7 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
       } & {
         /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
         readonly [Name in HookName<T[keyof T], "onFinish">]: (
-          view: Reads<L, E, WithHook<T, "onFinish", Name>, "view">,
+          view: Reads<L, E, WithHook<T, "onFinish", Name>>,
           bytes: Uint8Array,
         ) => FinishedFor<L, E, WithHook<T, "onFinish", Name>>
       }
@@ -219,23 +219,13 @@ type IfOptional<F, T> = F extends { readonly optional: true } ? T : never
 // ---------------------------------------------------------------------------------------------
 // What a type reads as
 
-/**
- * The shapes the interpretations in library-shapes.ts give, for TypeScript to infer:
- *
- * - `"object"`: plain objects and arrays, copied out of the bytes
- * - `"view"`: a struct view, with arrays that have `item(i)`
- */
-export type Shape = "object" | "view"
-
-/** What a type `T` of the library `L` reads as, in the environment `E`, in the shape `S` */
-export type Reads<L, E, T, S extends Shape> =
+/** What a type `T` of the library `L` reads as, in the environment `E` */
+export type Reads<L, E, T> =
   Resolved<L, E, T> extends infer R
     ? R extends { readonly fields: infer Fields }
-      ? StructOf<L, E, Fields, S>
+      ? StructOf<L, E, Fields>
       : R extends { readonly of: infer Item }
-        ? S extends "view"
-          ? ArrayView<Reads<L, E, Item, S>, Writes<L, E, Item>>
-          : Reads<L, E, Item, S>[]
+        ? ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
         : R extends { readonly basic: { read(...args: any[]): infer V } }
           ? V
           : unknown
@@ -267,27 +257,26 @@ type Fills<B> = B extends { write: unknown }
     : unknown
 
 /** The property that a field `F` is, in a struct */
-type Property<L, E, F, S extends Shape> = {
-  get: () => Reads<L, E, F, S> | IfOptional<F, undefined>
-} & (S extends "object"
-  ? { set: (value: unknown) => void }
-  : [Writes<L, E, F>] extends [never]
-    ? unknown
-    : { set: (value: Writes<L, E, F> | IfOptional<F, undefined>) => void })
+type Property<L, E, F> = {
+  get: () => Reads<L, E, F> | IfOptional<F, undefined>
+} & ([Writes<L, E, F>] extends [never]
+  ? unknown
+  : { set: (value: Writes<L, E, F> | IfOptional<F, undefined>) => void })
 
 /** What a struct of the fields `Fields` reads as */
-type StructOf<L, E, Fields, S extends Shape> = Flat<
-  MixinFromProps<{ [K in keyof Fields]: Property<L, E, Fields[K], S> }>
+type StructOf<L, E, Fields> = Flat<
+  MixinFromProps<{ [K in keyof Fields]: Property<L, E, Fields[K]> }>
 > &
-  (S extends "view" ? Struct & WithWrites<L, E, Fields> : unknown)
+  Struct &
+  WithWrites<L, E, Fields>
 
 /** Tells `encode` which of the fields `Fields` can be written with other than what they read as */
 type WithWrites<L, E, Fields> = {
   readonly [
     K in keyof Fields as [Writes<L, E, Fields[K]>] extends [never]
       ? never
-      : [Writes<L, E, Fields[K]>, Reads<L, E, Fields[K], "view">] extends [
-            Reads<L, E, Fields[K], "view">,
+      : [Writes<L, E, Fields[K]>, Reads<L, E, Fields[K]>] extends [
+            Reads<L, E, Fields[K]>,
             Writes<L, E, Fields[K]>,
           ]
         ? never
@@ -449,7 +438,7 @@ export type Placed<L, E, F> = {
       : F & R extends { readonly readonly: true } | { readonly value: unknown }
         ? {
             /** What it holds. Only a field that is read-only has one: the layout is settled by it. */
-            readonly value: Reads<L, E, F, "object">
+            readonly value: Reads<L, E, F>
           }
         : unknown
   : never)

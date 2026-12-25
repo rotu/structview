@@ -18,7 +18,7 @@ import {
   type ListFrame,
 } from "./library-frame.ts"
 import type { BasicPlan, Entry, StructPlan } from "./library-plan.ts"
-import { frameOfView, viewOfFrame } from "./library-shapes.ts"
+import { frameOfView, viewsOf } from "./library-shapes.ts"
 import { encodeValue, sameBytes } from "./library-values.ts"
 
 /**
@@ -176,7 +176,7 @@ function finishedBy(frame: Frame): ReadonlyMap<Entry | undefined, unknown> {
   const { plan } = frame
   if (plan.kind !== "struct" || plan.onFinish === undefined) return finished
   const { name, run } = plan.onFinish
-  const values = run(viewOfFrame(frame), bytesAt(frame, frame.byteOffset, frame.byteLength))
+  const values = run(viewsOf(plan).make(frame), bytesAt(frame, frame.byteOffset, frame.byteLength))
   if (typeof values !== "object" || values === null) {
     throw new TypeError(
       `The hook ${name} must give an object for ${plan.path}, not ${String(values)}`,

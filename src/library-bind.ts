@@ -2,8 +2,7 @@
 
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
-import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
-import { rememberViews, structView, type ShapedInterpretation } from "./library-shapes.ts"
+import { SOURCE, viewsOf, type Source } from "./library-shapes.ts"
 import type {
   Environment,
   EnvironmentFor,
@@ -12,7 +11,6 @@ import type {
   ParamArguments,
   ParamsFor,
   Reads,
-  Shape,
   StructSource,
   TypesFor,
 } from "./library.ts"
@@ -23,7 +21,7 @@ import { allocate } from "./library-write.ts"
 /** What reads the structs, arrays or sequences of one type of a library */
 export interface Reader<T> {
   /**
-   * What the interpretation makes of `source`, which must hold exactly one
+   * A view of `source`, which must hold exactly one
    *
    * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
    *   is not a non-negative integer
@@ -100,24 +98,14 @@ export interface StructClass<View, Params> {
 }
 
 /** What `bind` gives for a library: a class or a reader for each type in it that is not basic */
-export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
+export type Bound<L, E> = L extends { readonly types: infer T }
   ? {
-      readonly [
-        K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
-      ]: S extends "view"
-        ? KindOf<L, T[K]> extends "struct"
-          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>>
-          : Reader<Reads<L, E, K, S>>
-        : Reader<Reads<L, E, K, S>>
-    }
-  : never
-
-/** What `bind` gives with an interpretation of your own, whose results TypeScript cannot infer */
-export type BoundUnknown<L> = L extends { readonly types: infer T }
-  ? {
-      readonly [
-        K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
-      ]: Reader<unknown>
+      readonly [K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never]: KindOf<
+        L,
+        T[K]
+      > extends "struct"
+        ? StructClass<Reads<L, E, K>, ParamsFor<L, E, K>>
+        : Reader<Reads<L, E, K>>
     }
   : never
 
@@ -165,43 +153,25 @@ export function extend(environment: Partial<Environment>, more: Partial<Environm
  *   const { Point } = bind(library, standard)
  *   const p = new Point(bytes)
  *   p.x += 1
- *   bind(library, standard, object).Point.read(bytes) // { x: 2, y: 3 }
  *
- * @param interpretation What structs and arrays become: `structView`, `object`, or one of your own
  * @throws {TypeError} If the library uses a type that neither it nor the environment has, the
  *   environment lacks something the library needs, or a field does not say where it starts
  */
 export function bind<const L extends Library, const T extends TypesFor<L>>(
   library: L,
   environment: EnvironmentFor<L, T>,
-): Bound<L, { readonly types: T }, "view">
-export function bind<const L extends Library, const T extends TypesFor<L>, const S extends Shape>(
-  library: L,
-  environment: EnvironmentFor<L, T>,
-  interpretation: ShapedInterpretation<S>,
-): Shape extends S ? BoundUnknown<L> : Bound<L, { readonly types: T }, S>
-export function bind<const L extends Library, const T extends TypesFor<L>>(
-  library: L,
-  environment: EnvironmentFor<L, T>,
-  interpretation: Interpretation,
-): BoundUnknown<L>
-export function bind(
-  library: Library,
-  environment: unknown,
-  interpretation: Interpretation = structView,
-): unknown {
-  const plans = planLibrary(library, environment as Environment)
-  const made = new Map<Plan, Make>()
+): Bound<L, { readonly types: T }>
+export function bind(library: Library, environment: unknown): unknown {
   const bound: Record<string, unknown> = {}
   /** What is bound to each plan already: a type can be another name for one */
   const known = new Map<Plan, unknown>()
-  for (const [name, plan] of plans) {
+  for (const [name, plan] of planLibrary(library, environment as Environment)) {
     if (plan.kind === "basic") continue
     if (known.has(plan)) {
       bound[name] = known.get(plan)
       continue
     }
-    const make = interpret(plan, interpretation, made)
+    const { View, make } = viewsOf(plan)
     const locate: Source["locate"] = (source, exact): Frame => {
       const region = regionOf(source)
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
@@ -219,22 +189,22 @@ export function bind(
       const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
       return measure(plan, new DataView(buffer, byteOffset, byteLength))
     }
-    bound[name] =
-      plan.kind === "struct" && interpretation.entry !== undefined
-        ? interpretation.entry(name, make, {
-            locate,
-            measure: measured,
-            allocate: (params, size) => allocate(plan, params, size),
-          })
-        : Object.freeze({
-            read: (source: StructSource) => make(locate(source, true)),
-            readPrefix: (source: StructSource) => make(locate(source, false)),
-            measure: measured,
-          })
+    if (plan.kind === "struct") {
+      View[SOURCE] = {
+        locate,
+        measure: measured,
+        allocate: (params, size) => allocate(plan, params, size),
+      }
+      bound[name] = View
+    } else {
+      bound[name] = Object.freeze({
+        read: (source: StructSource) => make(locate(source, true)),
+        readPrefix: (source: StructSource) => make(locate(source, false)),
+        measure: measured,
+      })
+    }
     known.set(plan, bound[name])
   }
-  // For the hooks that take one
-  if (interpretation === structView) rememberViews(made)
   return Object.freeze(bound)
 }
 

@@ -1,7 +1,6 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
 import { decode, structByteLength, structBytes } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
-import { object } from "#src/library-shapes.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
@@ -107,7 +106,6 @@ describe("measure", () => {
     expect(Message.measure(messageBytes.subarray(0, 2))).toBe(5)
     expect(Header.measure(new Uint8Array(0))).toBe(3)
     expect(Pair.measure(new Uint8Array(0))).toBe(2)
-    expect(bind(log, environment, object).Message.measure(messageBytes)).toBe(5)
   })
 
   test("what takes all the space it is given has no size of its own", () => {
@@ -236,11 +234,9 @@ describe("a StreamReader", () => {
     const shout = await new StreamReader([messageBytes]).read(Shout)
     expectTypeOf(shout).toEqualTypeOf<Shout | undefined>()
     expect(shout?.loud).toBe("ONE")
-    const plain = await new StreamReader([messageBytes]).read(
-      bind(log, environment, object).Message,
-    )
-    expectTypeOf(plain).toEqualTypeOf<{ length: number; text: string } | undefined>()
-    expect(plain).toEqual({ length: 3, text: "one" })
+    const pair = await new StreamReader([messageBytes]).read(Pair)
+    expectTypeOf(pair).toEqualTypeOf<ReturnType<(typeof Pair)["read"]> | undefined>()
+    expect([...pair!]).toEqual([0, 3])
   })
 
   test("a stream that ends early, or says too much, is an error", async () => {

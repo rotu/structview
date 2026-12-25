@@ -1,7 +1,6 @@
 /**
- * @file Two interpretations of a type (see library-interpret.ts), which differ only in what a
- *   struct and an array become: `object`, copied out of the bytes; and `structView`, whose members
- *   and items are read when asked for.
+ * @file What a struct and an array become: views, whose members and items are read from the bytes
+ *   when asked for
  */
 
 import { registerArrayView } from "./arrays.ts"
@@ -12,58 +11,23 @@ import {
   OFFSET as importedOFFSET,
   STATIC_FIELDS,
 } from "./internals.ts"
-import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
-import type { Shape, StructSource } from "./library.ts"
-import type { Frame, ListFrame, StructFrame } from "./library-frame.ts"
-import type { Plan } from "./library-plan.ts"
+import type { StructSource } from "./library.ts"
+import {
+  countOf,
+  fieldFrame,
+  itemFrame,
+  itemStart,
+  type ArrayFrame,
+  type Frame,
+  type ListFrame,
+  type StructFrame,
+} from "./library-frame.ts"
+import type { BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
 const DATAVIEW: typeof importedDATAVIEW = importedDATAVIEW
 const OFFSET: typeof importedOFFSET = importedOFFSET
 const LENGTH: typeof importedLENGTH = importedLENGTH
-
-/** Only for TypeScript: which shape an interpretation gives */
-declare const shape: unique symbol
-
-/** An interpretation whose results TypeScript can infer */
-export interface ShapedInterpretation<S extends Shape> extends Interpretation {
-  /** Only for TypeScript; never there */
-  readonly [shape]?: S
-}
-
-/**
- * Plain objects and arrays, read now and copied out of the bytes. (A type that reads as a view of
- * the bytes, such as `bytes` in the ready-made environment, is one here too.)
- */
-export const object: ShapedInterpretation<"object"> = {
-  struct: (members) => (frame) => {
-    const result: Record<string, unknown> = {}
-    for (const { name, get } of members) {
-      const value = get(frame)
-      if (name === "__proto__") defineValue(result, name, value)
-      else result[name] = value
-    }
-    return result
-  },
-  array: (items) => (frame) => {
-    const result: unknown[] = []
-    for (let i = 0; i < items.count(frame); i++) result.push(items.get(frame, i))
-    return result
-  },
-}
-
-function defineValue(target: object, name: string, value: unknown): void {
-  Object.defineProperty(target, name, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
-}
-
-// ---------------------------------------------------------------------------------------------
-// Struct views
-
 const FRAME: unique symbol = Symbol("structview.frame")
 
 /** A struct view, seen from inside: a `Struct`, so that what takes one takes this too */
@@ -85,92 +49,99 @@ function framedMaker(
   OFFSET: typeof importedOFFSET,
   LENGTH: typeof importedLENGTH,
   FRAME_KEY: typeof FRAME,
-): new (frame: Frame) => unknown {
+): new (frame: Frame) => Struct {
   const Maker = function (this: Framed, frame: Frame) {
     this[DATAVIEW] = frame.dataView
     this[OFFSET] = frame.byteOffset
     this[LENGTH] = frame.byteLength
     this[FRAME_KEY] = frame
-  } as unknown as new (frame: Frame) => unknown
+  } as unknown as new (frame: Frame) => Struct
   Maker.prototype = prototype
   return Maker
 }
 
-/**
- * Struct views: each member is a getter, and a setter if it can be set, which read and write the
- * bytes. They are instances of `Struct`, as other views are, so `structBytes`, `decode`, `encode`
- * and the like take them.
- */
-export const structView: ShapedInterpretation<"view"> = {
-  struct(members) {
-    const View = structClass()
-    for (const { name, get, set } of members) {
-      Object.defineProperty(View.prototype, name, {
-        get(this: Framed<StructFrame>) {
-          return get(this[FRAME])
-        },
-        ...(set && {
-          set(this: Framed<StructFrame>, value: unknown) {
-            set(this[FRAME], value)
-          },
-        }),
-        enumerable: true,
-        configurable: true,
-      })
-    }
-    const statics = new Set(members.filter((m) => m.isStatic).map((m) => m.name))
-    Object.defineProperty(View.prototype, STATIC_FIELDS, { value: statics })
-    const Maker = framedMaker(View.prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
-    const make: Make = (frame) => new Maker(frame)
-    viewClasses.set(make, View)
-    return make
-  },
-  entry(name, make, source) {
-    const View = viewClasses.get(make)!
-    View[SOURCE] = source
-    Object.defineProperty(View, "name", { value: name, configurable: true })
-    return View
-  },
-  array(items) {
-    const { prototype } = arrayViewClass(items)
-    registerArrayView(prototype)
-    const Maker = framedMaker(prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
-    return (frame) => new Maker(frame)
-  },
+/** Makes a view of what is at a frame, and is the class of those */
+interface ViewType {
+  readonly View: ReturnType<typeof structClass>
+  readonly make: (frame: Frame) => Struct
+}
+const viewTypes = new WeakMap<Plan, ViewType>()
+
+/** The views of a plan: made once for each */
+export function viewsOf(plan: StructPlan | ListPlan): ViewType {
+  let type = viewTypes.get(plan)
+  if (type === undefined) {
+    const View = plan.kind === "struct" ? structClass(plan) : listClass(plan)
+    if (plan.kind !== "struct") registerArrayView(View.prototype)
+    const Maker = framedMaker(View.prototype as object, DATAVIEW, OFFSET, LENGTH, FRAME)
+    type = { View: View as ReturnType<typeof structClass>, make: (frame) => new Maker(frame) }
+    viewTypes.set(plan, type)
+  }
+  return type
 }
 
-/** The class of the views that each function from `structView.struct` makes */
-const viewClasses = new WeakMap<Make, ReturnType<typeof structClass>>()
-
-/** Where a class gets the bytes of its views from: given once the library is bound */
-const SOURCE: unique symbol = Symbol("structview.source")
-
-/** @throws {TypeError} If it is not a view that `structView` makes */
+/** @throws {TypeError} If it is not a view that `bind` makes */
 export function frameOfView(view: Struct): Frame {
   const frame = (view as unknown as Partial<Framed>)[FRAME]
   if (frame === undefined) throw new TypeError("Expected a struct view that bind made")
   return frame
 }
 
-/** What makes the views of each plan that was bound to `structView` */
-const viewMakers = new WeakMap<Plan, Make>()
+/** Whether a field or an item of a basic type can be written by itself */
+const canWrite = ({ type, fixed }: BasicPlan): boolean =>
+  fixed === undefined && type.write !== undefined
 
-export function rememberViews(made: ReadonlyMap<Plan, Make>): void {
-  for (const [plan, make] of made) viewMakers.set(plan, make)
+/** A member: a getter, and a setter if it can be set, which read and write the bytes */
+function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
+  const { name, plan, isStatic, index } = e
+  if (plan.kind !== "basic") {
+    const { make } = viewsOf(plan)
+    return {
+      get() {
+        const part = this[FRAME].parts[index]
+        return part && make(fieldFrame(this[FRAME], e, part))
+      },
+    }
+  }
+  const { type } = plan
+  return {
+    get() {
+      const { parts, dataView, byteOffset } = this[FRAME]
+      const part = parts[index]
+      if (part === undefined) return undefined
+      // One that the layout read keeps the value it had then
+      const known = isStatic ? part.value : undefined
+      return known ?? type.read(dataView, byteOffset + part.at, part.size)
+    },
+    ...(!isStatic &&
+      canWrite(plan) && {
+        set(value: unknown) {
+          const { parts, dataView, byteOffset } = this[FRAME]
+          const part = parts[index]
+          if (part === undefined) throw new RangeError(`${name} is not in this struct`)
+          type.write!(dataView, byteOffset + part.at, value, part.size)
+        },
+      }),
+  }
 }
 
-/** A view of a frame whose plan is bound to `structView` */
-export function viewOfFrame(frame: Frame): Struct {
-  return viewMakers.get(frame.plan)!(frame) as Struct
+/** Where a class gets the bytes of its views from: given once the library is bound */
+export interface Source {
+  /** Where everything is in the bytes it is read from, which it must fill if `exact` */
+  readonly locate: (source: StructSource, exact: boolean) => Frame
+  /** How many bytes the struct at the start of it takes, as far as they tell */
+  readonly measure: (source: StructSource) => number
+  /** The bytes of a new one */
+  readonly allocate: (params?: object, size?: number) => Uint8Array<ArrayBuffer>
 }
+export const SOURCE: unique symbol = Symbol("structview.source")
 
 /**
  * The class of a struct type. `new` views a source that holds exactly one; views nested in others
  * are made without it, as those of other classes are (`viewMaker` in internals.ts).
  */
-function structClass() {
+function structClass({ path, entries }: StructPlan) {
   class View extends Struct {
-    /** Given once the library is bound */
     static [SOURCE]: Source | undefined
 
     constructor(source: StructSource) {
@@ -198,34 +169,51 @@ function structClass() {
     writable: true,
     configurable: true,
   })
+  Object.defineProperty(View, "name", { value: path, configurable: true })
+  for (const e of entries) {
+    Object.defineProperty(View.prototype, e.name, {
+      ...memberOf(e),
+      enumerable: true,
+      configurable: true,
+    })
+  }
+  const statics = new Set(entries.filter((e) => e.isStatic).map((e) => e.name))
+  Object.defineProperty(View.prototype, STATIC_FIELDS, { value: statics })
   return View
 }
 
-function arrayViewClass({ count, get, set }: Items): { readonly prototype: object } {
+function listClass({ item }: ListPlan): { readonly prototype: object } {
+  const frameOfList = (list: object) => (list as Framed<ListFrame>)[FRAME]
+  const get: (list: ListFrame, index: number) => unknown =
+    item.kind === "basic"
+      ? (list, i) =>
+          item.type.read(list.dataView, itemStart(list as ArrayFrame, i), item.fixedSize!)
+      : (list, i) => viewsOf(item).make(itemFrame(list, i))
   /** The frame of an array, if it has an item `index` */
-  const frameAt = (array: object, index: number): ListFrame => {
-    const frame = (array as Framed<ListFrame>)[FRAME]
-    if (!(Number.isInteger(index) && 0 <= index && index < count(frame))) {
+  const frameAt = (list: object, index: number): ListFrame => {
+    const frame = frameOfList(list)
+    if (!(Number.isInteger(index) && 0 <= index && index < countOf(frame))) {
       throw new RangeError(`Index ${index} is out of range`)
     }
     return frame
   }
   class ArrayView extends Struct {
     get length(): number {
-      return count((this as unknown as Framed<ListFrame>)[FRAME])
+      return countOf(frameOfList(this))
     }
     item(index: number): unknown {
       return get(frameAt(this, index), index)
     }
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
-      const frame = (this as unknown as Framed<ListFrame>)[FRAME]
-      for (let i = 0; i < count(frame); i++) yield get(frame, i)
+      const frame = frameOfList(this)
+      for (let i = 0; i < countOf(frame); i++) yield get(frame, i)
     }
   }
-  if (set === undefined) return ArrayView
+  if (item.kind !== "basic" || !canWrite(item)) return ArrayView
   return class extends ArrayView {
     setItem(index: number, value: unknown): void {
-      set(frameAt(this, index), index, value)
+      const list = frameAt(this, index) as ArrayFrame
+      item.type.write!(list.dataView, itemStart(list, index), value, item.fixedSize!)
     }
     set(values: Iterable<unknown> & { readonly length: number }): void {
       if (values.length !== this.length) {

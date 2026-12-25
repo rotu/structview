@@ -1,13 +1,9 @@
 /**
  * @file A draft of libraries (docs/design/combinators.md): a format as plain data, bound to an
- *   environment, and read through an interpretation, which says what a struct and an array become.
- *   The walk that finds where everything is is the same for every interpretation, so they must
- *   agree: the laws below say how.
+ *   environment, which gives a class of views for each struct in it.
  */
 import { decode, encode, Struct, structByteLength, structBytes, type Plain } from "#src/mod.ts"
 import { bind, extend } from "#src/library-bind.ts"
-import type { Interpretation } from "#src/library-interpret.ts"
-import { object, structView } from "#src/library-shapes.ts"
 import { standard, type LayoutContext } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
@@ -138,37 +134,10 @@ const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
   dv.setUint16(28, 24, true)
 }
 
-const formats = [
-  ["a packet", packets, environment, "Packet", packetBytes],
-  ["IPv4", ipv4, ipv4Environment, "Ipv4", ipv4Bytes],
-  ["BMP", bmp, bmpEnvironment, "Bitmap", bmpBytes],
-] as const
+// ---- laws ----
 
-/** A format read in one interpretation: `any`, since the tests go through formats of every type */
-function read(
-  [, library, env, name]: (typeof formats)[number],
-  interpretation: Interpretation,
-  bytes: Uint8Array,
-): any {
-  const readers = bind(library as Library, env as never, interpretation) as Record<
-    string,
-    { read(source: Uint8Array): unknown }
-  >
-  return readers[name]!.read(bytes)
-}
-
-// ---- laws ---------------------------------------------------------------------------------------
-
-describe("the interpretations agree", () => {
-  test.each(formats.map((f) => [f[0], f] as const))(
-    "%s: copying a view out is reading an object",
-    (_name, format) => {
-      const bytes = format[4]
-      expect(decode(read(format, structView, bytes) as Struct)).toEqual(read(format, object, bytes))
-    },
-  )
-
-  test("a write to a view is in what is read after it", () => {
+describe("copying a view out", () => {
+  test("has what was written to it", () => {
     const bytes = packetBytes.slice()
     const v = bind(packets, environment).Packet.read(bytes)
     v.points.item(0).x = 50
@@ -184,10 +153,10 @@ describe("the interpretations agree", () => {
       ],
       tags: [5, 600],
     })
-    expect(bind(packets, environment, object).Packet.read(bytes)).toEqual(copy)
+    expect(decode(bind(packets, environment).Packet.read(bytes))).toEqual(copy)
   })
 
-  test("mapping what a basic type reads as maps the result, and nothing else", () => {
+  test("maps with what a basic type reads as, and nothing else changes", () => {
     // Reading is a functor in the basic types: read with f after each is f applied to the result
     const double = (x: number) => x * 2
     const { u8, u16le } = standard.types
@@ -204,7 +173,7 @@ describe("the interpretations agree", () => {
         },
       },
     }
-    expect(bind(packets, doubled, object).Packet.read(packetBytes)).toEqual({
+    expect(decode(bind(packets, doubled).Packet.read(packetBytes))).toEqual({
       ...packetValues,
       start: double(packetValues.start),
       tags: packetValues.tags.map(double),
@@ -214,60 +183,13 @@ describe("the interpretations agree", () => {
       types: { u8: { ...u8, read: (dv: DataView, at: number) => `#${u8.read(dv, at)}` } },
     }
     const points = { types: { Point: packets.types.Point } } as const
-    const p = bind(points, named, object).Point.read(new Uint8Array([1, 2]))
+    const p = decode(bind(points, named).Point.read(new Uint8Array([1, 2])))
     expect(p).toEqual({ x: "#1", y: "#2" })
     expectTypeOf(p).toEqualTypeOf<{ x: string; y: string }>()
   })
-})
 
-describe("an interpretation says only what a struct and an array become", () => {
-  test("one of your own", () => {
-    // How deep the structs and arrays go: no offsets, no sizes, and no types
-    const depth: Interpretation = {
-      struct: (members) => (frame) => 1 + Math.max(0, ...members.map((m) => levels(m.get(frame)))),
-      array: (items) => (frame) =>
-        1 +
-        Math.max(
-          0,
-          ...Array.from({ length: items.count(frame) }, (_, i) => levels(items.get(frame, i))),
-        ),
-    }
-    // Its own results are what it is given for structs and arrays; other members are values
-    const levels = (value: unknown) => (typeof value === "number" && value < 10 ? value : 0)
-    const nested = {
-      types: {
-        Row: {
-          type: "struct",
-          fields: { cells: { at: 0, type: "array", of: "u16le", length: 2 } },
-        },
-        Table: { type: "struct", fields: { rows: { at: 0, type: "array", of: "Row", length: 2 } } },
-      },
-    } as const
-    const bytes = new Uint8Array(8).fill(0xff)
-    expect(bind(nested, standard, depth).Table.read(bytes)).toBe(4)
-  })
-
-  test("is asked about each type once, however often it is used", () => {
-    let structs = 0
-    const counting: Interpretation = {
-      struct(members) {
-        structs += 1
-        return object.struct(members)
-      },
-      array: (items) => object.array(items),
-    }
-    const { Packet } = bind(packets, environment, counting)
-    expect(structs).toBe(4) // Point, Name, Info and Packet
-    Packet.read(packetBytes)
-    expect(structs).toBe(4)
-  })
-})
-
-// ---- each interpretation ------------------------------------------------------------------------
-
-describe("object", () => {
   test("gives plain values, typed from the library and the environment", () => {
-    const packet = bind(packets, environment, object).Packet.read(packetBytes)
+    const packet = decode(bind(packets, environment).Packet.read(packetBytes))
     expect(packet).toEqual(packetValues)
     expectTypeOf(packet).toEqualTypeOf<{
       start: number
@@ -285,7 +207,7 @@ describe("object", () => {
   })
 })
 
-describe("structView", () => {
+describe("a view", () => {
   const { Packet } = bind(packets, environment)
 
   test("is a Struct: what takes one takes it", () => {
@@ -398,8 +320,8 @@ function readFields(
   const library = { types: { S } } as unknown as Library & {
     types: { S: { type: "struct"; fields: {} } }
   }
-  const bound = bind(library, { ...standard, hooks: { layout } } as never, object)
-  return (bound.S as { read(source: Uint8Array): unknown }).read(new Uint8Array(bytes))
+  const bound = bind(library, { ...standard, hooks: { layout } } as never)
+  return decode((bound.S as { read(source: Uint8Array): Struct }).read(new Uint8Array(bytes)))
 }
 
 describe("the walk", () => {
@@ -418,20 +340,20 @@ describe("the walk", () => {
 
   test("a library survives JSON", () => {
     const again = JSON.parse(JSON.stringify(packets)) as typeof packets
-    expect(bind(again, environment, object).Packet.read(packetBytes)).toEqual(packetValues)
+    expect(decode(bind(again, environment).Packet.read(packetBytes))).toEqual(packetValues)
   })
 
   test("a source is filled, unless it is read by prefix; and may start anywhere in a buffer", () => {
-    const { Packet, Name } = bind(packets, environment, object)
+    const { Packet, Name } = bind(packets, environment)
     const longer = new Uint8Array([0, 0, 0, ...packetBytes, 5])
-    expect(Packet.read(longer.subarray(3))).toEqual({ ...packetValues, extra: 5 })
+    expect(decode(Packet.read(longer.subarray(3)))).toEqual({ ...packetValues, extra: 5 })
     const evenLonger = new Uint8Array([...packetBytes, 5, 6])
     expect(() => Packet.read(evenLonger)).toThrow(/is 33 bytes, but it is given 34/)
-    expect(Name.readPrefix(new Uint8Array([1, 65, 66]))).toEqual({ n: 1, text: "A" })
+    expect(decode(Name.readPrefix(new Uint8Array([1, 65, 66])))).toEqual({ n: 1, text: "A" })
   })
 
   test("any cut-off packet is a RangeError", () => {
-    const { Packet } = bind(packets, environment, object)
+    const { Packet } = bind(packets, environment)
     for (let i = 0; i < packetBytes.length; i++) {
       expect(() => Packet.read(packetBytes.subarray(0, i))).toThrow(RangeError)
     }
@@ -503,22 +425,18 @@ describe("the walk", () => {
         },
       },
     } as const
-    const { S } = bind(
-      library,
-      {
-        types: standard.types,
-        hooks: {
-          b_if_there_is_space: ({ fields: { a, b }, space }) =>
-            a.end < space ? b.place({ at: a.end }) : a,
-          pair_then_z({ fields: { z_at, pair, z } }) {
-            pair.place({ at: 1, to: z_at.value })
-            return { end: z.place({ at: z_at.value }).end }
-          },
+    const { S } = bind(library, {
+      types: standard.types,
+      hooks: {
+        b_if_there_is_space: ({ fields: { a, b }, space }) =>
+          a.end < space ? b.place({ at: a.end }) : a,
+        pair_then_z({ fields: { z_at, pair, z } }) {
+          pair.place({ at: 1, to: z_at.value })
+          return { end: z.place({ at: z_at.value }).end }
         },
       },
-      object,
-    )
-    const read = (...bytes: number[]) => S.read(new Uint8Array(bytes))
+    })
+    const read = (...bytes: number[]) => decode(S.read(new Uint8Array(bytes)))
     expect(read(2, 5, 9)).toEqual({ z_at: 2, pair: { a: 5 }, z: 9 })
     expect(read(3, 5, 6, 9)).toEqual({ z_at: 3, pair: { a: 5, b: 6 }, z: 9 })
     expect(() => read(4, 5, 6, 7, 9)).toThrow(/pair is 2 bytes, but its place is 3/)
@@ -862,26 +780,26 @@ describe("an onLayout hook", () => {
       },
     } as const
     const bound = (sized: boolean) =>
-      bind(
-        library,
-        {
-          types,
-          hooks: {
-            report: ({ fields: { b, c }, space }) => (space === b.end ? b : c.place({ at: b.end })),
-            before({ fields: { size, report, sum } }) {
-              const place = sized ? { at: 1, size: size.value } : { at: 1 }
-              return sum.place({ at: report.place(place).end })
-            },
+      bind(library, {
+        types,
+        hooks: {
+          report: ({ fields: { b, c }, space }) => (space === b.end ? b : c.place({ at: b.end })),
+          before({ fields: { size, report, sum } }) {
+            const place = sized ? { at: 1, size: size.value } : { at: 1 }
+            return sum.place({ at: report.place(place).end })
           },
         },
-        object,
-      )
+      })
     const { Report, Sequence, Array: Pairs, Before } = bound(true)
     const two = { a: 1, b: 2 }
-    expect(Report.read(new Uint8Array([1, 2]))).toEqual(two)
-    expect(Report.read(new Uint8Array([1, 2, 3]))).toEqual({ ...two, c: 3 })
-    expect(Pairs.read(new Uint8Array([1, 2, 1, 2]))).toEqual([two, two])
-    expect(Before.read(new Uint8Array([2, 1, 2, 9]))).toEqual({ size: 2, report: two, sum: 9 })
+    expect(decode(Report.read(new Uint8Array([1, 2])))).toEqual(two)
+    expect(decode(Report.read(new Uint8Array([1, 2, 3])))).toEqual({ ...two, c: 3 })
+    expect(decode(Pairs.read(new Uint8Array([1, 2, 1, 2])))).toEqual([two, two])
+    expect(decode(Before.read(new Uint8Array([2, 1, 2, 9])))).toEqual({
+      size: 2,
+      report: two,
+      sum: 9,
+    })
     // What follows it there is not its own, and it cannot tell
     const error = /Report takes all the space it is given, so something must say how much that is/
     expect(() => Report.readPrefix(new Uint8Array([1, 2, 1, 2]))).toThrow(error)
@@ -1042,7 +960,6 @@ describe("an array has a stride, and a sequence has none", () => {
     expect(() => view.item(3)).toThrow(RangeError)
     // Its items are structs, which are changed through themselves
     expect("setItem" in view).toBe(false)
-    expect(bind(library, { types, hooks: { name_text } }, object).Names.read(bytes)).toEqual(names)
     expect(() => Names.read(bytes.subarray(0, 4))).toThrow(RangeError)
     // It would take whatever follows it for its own
     expect(() => Names.readPrefix(bytes)).toThrow(/Names takes all the space it is given, so/)
@@ -1568,7 +1485,7 @@ describe("the environment says which values are valid", () => {
 describe("binding checks a library", () => {
   const fails = (types: object, error: RegExp, more: object = {}) => {
     const library = { types: { ...types }, ...more } as unknown as Library
-    expect(() => bind(library, standard as never, object)).toThrow(error)
+    expect(() => bind(library, standard as never)).toThrow(error)
   }
 
   test("everything it uses is there", () => {
@@ -1593,7 +1510,7 @@ describe("binding checks a library", () => {
   test("a type of the library's hides one of the environment's", () => {
     const S = { type: "struct", fields: { a: { at: 0, type: "u16le" } } } as const
     const own = { types: { u16le: { type: "u8", value: 7 }, S } } as const
-    expect(bind(own, standard, object).S.read(new Uint8Array(1))).toEqual({ a: 0 })
+    expect(decode(bind(own, standard).S.read(new Uint8Array(1)))).toEqual({ a: 0 })
     // A basic type is the environment's to give
     const { u16le: _, ...others } = standard.types
     // @ts-expect-error u16le is missing
@@ -1637,7 +1554,7 @@ describe("binding checks a library", () => {
       },
     } as const
     // @ts-expect-error no type u9
-    expect(() => bind(item, standard, object)).toThrow(/environment has a type u9/)
+    expect(() => bind(item, standard)).toThrow(/environment has a type u9/)
     const inCall = () =>
       // @ts-expect-error a library written in the call
       bind({ types: { S: { type: "struct", fields: { a: { at: 0, type: "S2" } } } } }, standard)
@@ -1776,7 +1693,7 @@ describe("binding checks a library", () => {
     const { b, g, r } = bmp.types.Bgr.fields
     const Bgr = { type: "struct", fields: { r, g, b } } as const
     const library = { types: { Bgr } } as const
-    const pixel = bind(library, standard, object).Bgr.read(new Uint8Array([1, 2, 3]))
+    const pixel = decode(bind(library, standard).Bgr.read(new Uint8Array([1, 2, 3])))
     expect(pixel).toEqual({ b: 1, g: 2, r: 3 })
   })
 
