@@ -1,7 +1,8 @@
 /**
  * @file A 24-bit, uncompressed BMP image: the library, which is plain data, and its hook, which
- *   JSON cannot hold. It needs no imports. Bind it to an environment whose `hooks` are `bmpHooks`.
+ *   JSON cannot hold. Bind it to an environment whose `hooks` are `bmpHooks`.
  */
+import type { LayoutContext } from "#src/library-standard.ts"
 
 /** The format, as data */
 export const bmp = {
@@ -18,10 +19,17 @@ export const bmp = {
         r: { at: 2, type: "u8" },
       },
     },
+    /** The image says how many pixels are in a row */
+    Row: {
+      type: "struct",
+      vars: ["$width"],
+      fields: {
+        pixels: { at: 0, type: "array", of: "Bgr", length: "$width" },
+      },
+    },
     Bitmap: {
       type: "struct",
-      vars: ["$pixel_offset", "$width", "$height", "$row_size"],
-      onLayout: "bmp_row_size",
+      onLayout: "bmp_rows",
       fields: {
         file: {
           at: 0,
@@ -30,7 +38,7 @@ export const bmp = {
             magic: { at: 0, type: "u16le", value: 0x4d42 },
             file_size: { at: 2, type: "u32le" },
             reserved: { at: 6, type: "u32le" },
-            pixel_offset: { at: 10, type: "u32le", value: "$pixel_offset" },
+            pixel_offset: { at: 10, type: "u32le", readonly: true },
           },
         },
         info: {
@@ -38,8 +46,8 @@ export const bmp = {
           type: "struct",
           fields: {
             header_size: { at: 0, type: "u32le" },
-            width: { at: 4, type: "i32le", value: "$width" },
-            height: { at: 8, type: "i32le", value: "$height" },
+            width: { at: 4, type: "i32le", readonly: true },
+            height: { at: 8, type: "i32le", readonly: true },
             planes: { at: 12, type: "u16le", value: 1 },
             bits_per_pixel: { at: 14, type: "u16le", value: 24 },
             compression: { at: 16, type: "u32le" },
@@ -50,16 +58,7 @@ export const bmp = {
             colors_important: { at: 36, type: "u32le" },
           },
         },
-        rows: {
-          at: "$pixel_offset",
-          type: "array",
-          of: {
-            type: "struct",
-            fields: { pixels: { at: 0, type: "array", of: "Bgr", length: "$width" } },
-          },
-          length: "$height",
-          stride: "$row_size",
-        },
+        rows: { at: "onLayout", type: "array", of: "Row" },
       },
     },
   },
@@ -67,8 +66,16 @@ export const bmp = {
 
 /** The hook that `bmp` names */
 export const bmpHooks = {
-  /** The size of a row: 3 bytes for each pixel, padded to a multiple of 4 */
-  bmp_row_size: (vars: { readonly $width: number }): { $row_size: number } => ({
-    $row_size: Math.ceil((vars.$width * 3) / 4) * 4,
-  }),
+  /** The rows start where the file says. Each is 3 bytes a pixel, padded to a multiple of 4. */
+  bmp_rows(c: LayoutContext<typeof bmp, "Bitmap">): { end: number } {
+    const { file, info, rows } = c.fields
+    const { width, height } = info.fields
+    const { end } = rows.place({
+      at: file.fields.pixel_offset.value,
+      length: height.value,
+      stride: Math.ceil((width.value * 3) / 4) * 4,
+      vars: { $width: width.value },
+    })
+    return { end }
+  },
 }

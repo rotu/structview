@@ -8,7 +8,7 @@ import { decode, encode, Struct, structByteLength, structBytes, type Plain } fro
 import { bind } from "#src/library-bind.ts"
 import type { Interpretation } from "#src/library-interpret.ts"
 import { json, object, structView } from "#src/library-shapes.ts"
-import { standard, standardTypes } from "#src/library-standard.ts"
+import { standard, standardTypes, type LayoutContext } from "#src/library-standard.ts"
 import { check, update } from "#src/library-write.ts"
 import type { Library } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
@@ -34,26 +34,15 @@ const packets = {
     },
     Name: {
       type: "struct",
-      vars: ["$n"],
+      onLayout: "name_text",
       fields: {
-        n: { at: 0, type: "u8", value: "$n" },
-        text: { at: 1, type: "utf8", size: "$n" },
+        n: { at: 0, type: "u8", readonly: true },
+        text: { at: "onLayout", type: "utf8" },
       },
     },
     Packet: {
       type: "struct",
-      vars: [
-        "$count",
-        "$width",
-        "$names_size",
-        "$space",
-        "$tag_count",
-        "$tags_at",
-        "$names_at",
-        "$id_at",
-        "$sum_at",
-        "$extra_at",
-      ],
+      vars: ["$space"],
       onLayout: "packet_layout",
       onFinish: "packet_values",
       fields: {
@@ -63,24 +52,18 @@ const packets = {
           at: 3,
           type: "struct",
           fields: {
-            count: { at: 0, type: "u8", value: "$count" },
-            width: { at: 1, type: "u8", value: "$width" },
-            names_size: { at: 2, type: "u8", value: "$names_size" },
+            count: { at: 0, type: "u8", readonly: true },
+            width: { at: 1, type: "u8", readonly: true },
+            names_size: { at: 2, type: "u8", readonly: true },
           },
         },
         origin: { at: 6, type: "Point" },
-        points: { at: 8, type: "array", of: "Point", length: "$count" },
-        tags: { at: "$tags_at", type: "array", of: "u16le", length: "$tag_count" },
-        names: {
-          at: "$names_at",
-          size: "$names_size",
-          type: "array",
-          of: "Name",
-          length: "$count",
-        },
-        id: { at: "$id_at", type: "u64le" },
-        sum: { at: "$sum_at", type: "u8", readonly: true },
-        extra: { at: "$extra_at", type: "u8", optional: true },
+        points: { at: "onLayout", type: "array", of: "Point" },
+        tags: { at: "onLayout", type: "array", of: "u16le" },
+        names: { at: "onLayout", type: "array", of: "Name" },
+        id: { at: "onLayout", type: "u64le" },
+        sum: { at: "onLayout", type: "u8" },
+        extra: { at: "onLayout", type: "u8", optional: true },
       },
     },
   },
@@ -91,21 +74,22 @@ const environment = {
     ...standard.types,
   },
   hooks: {
-    /** Two tags for each unit of width, and each part after the one before */
-    packet_layout({
-      $count,
-      $width,
-      $names_size,
-    }: {
-      readonly $count: number
-      readonly $width: number
-      readonly $names_size: number
-    }) {
-      const $tag_count = $width * 2
-      const $tags_at = 8 + 2 * $count
-      const $names_at = $tags_at + 2 * $tag_count
-      const $id_at = $names_at + $names_size
-      return { $tag_count, $tags_at, $names_at, $id_at, $sum_at: $id_at + 8, $extra_at: $id_at + 9 }
+    name_text({ fields: { n, text } }: LayoutContext<typeof packets, "Name">) {
+      return { end: text.place({ at: n.end, size: n.value }).end }
+    },
+    /** Each part after the one before, with two tags for each unit of width */
+    packet_layout({ fields, vars }: LayoutContext<typeof packets, "Packet">) {
+      const { count, width, names_size } = fields.info.fields
+      const points = fields.points.place({ at: fields.origin.end, length: count.value })
+      const tags = fields.tags.place({ at: points.end, length: width.value * 2 })
+      const names = fields.names.place({
+        at: tags.end,
+        size: names_size.value,
+        length: count.value,
+      })
+      const id = fields.id.place({ at: names.end })
+      const { end } = fields.sum.place({ at: id.end })
+      return { end: end < vars.$space ? fields.extra.place({ at: end }).end : end }
     },
     /** How many bytes come before the sum, and a version from 1 to 3 */
     packet_values: (
@@ -333,15 +317,14 @@ describe("structView", () => {
     expect([point.x, point.y]).toEqual([3, 4])
   })
 
-  test("members that hold a var or have an expected value are read-only", () => {
+  test("members that are decided when a struct is made are read-only", () => {
     const p = Packet.read(packetBytes.slice())
-    // @ts-expect-error it holds a var
+    // @ts-expect-error the library says so
     expect(() => (p.info.count = 3)).toThrow(TypeError)
     // @ts-expect-error a fixed value
     expect(() => (p.start = 3)).toThrow(TypeError)
-    // @ts-expect-error read-only, since the environment works it out
-    expect(() => (p.sum = 3)).toThrow(TypeError)
-    // one that is only accepted or not can be set
+    // one that a hook has a value for, or only accepts or not, can be set
+    p.sum = 3
     p.version = 3
     expect(p.version).toBe(3)
   })
@@ -458,27 +441,19 @@ describe("json", () => {
 
 // ---- where things are ---------------------------------------------------------------------------
 
-/**
- * Read a struct of these fields, over the basic types. Its vars are those that its fields hold, its
- * space, and what `layout` gives.
- */
+const u8 = { size: 1 }
+const n = { at: 0, type: "u8", readonly: true } as const
+
+/** Read a struct of these fields, over the basic types, whose `layout` places those left to it */
 function readFields(
-  fields: {
-    readonly [name: string]: { readonly value?: unknown; readonly [more: string]: unknown }
-  },
+  fields: object,
   bytes: readonly number[],
-  { size, layout }: { size?: string; layout?: (vars: any) => { [name: string]: number } } = {},
+  layout?: (c: any) => { end: number },
 ): unknown {
-  const held = Object.values(fields).flatMap(({ value }) =>
-    typeof value === "string" && value.startsWith("$") ? [value] : [],
-  )
-  // Run it for the names alone
-  const given = layout === undefined ? [] : Object.keys(layout({}))
   const S = {
     type: "struct",
-    vars: ["$space", ...held, ...given],
+    vars: ["$space"],
     fields,
-    ...(size !== undefined && { size }),
     ...(layout !== undefined && { onLayout: "layout" }),
   }
   const library = { types: { ...standardTypes, S } } as unknown as Library & {
@@ -508,81 +483,86 @@ describe("the walk", () => {
   })
 
   test("a source is filled, unless it is read by prefix; and may start anywhere in a buffer", () => {
-    const { Packet } = bind(packets, environment, object)
+    const { Packet, Name } = bind(packets, environment, object)
     const longer = new Uint8Array([0, 0, 0, ...packetBytes, 5])
     expect(Packet.read(longer.subarray(3))).toEqual({ ...packetValues, extra: 5 })
     const evenLonger = new Uint8Array([...packetBytes, 5, 6])
     expect(() => Packet.read(evenLonger)).toThrow(/is 33 bytes, but it is given 34/)
     expect(Packet.readPrefix(evenLonger)).toEqual({ ...packetValues, extra: 5 })
+    expect(Name.readPrefix(new Uint8Array([1, 65, 66]))).toEqual({ n: 1, text: "A" })
   })
 
   test("any cut-off packet is a RangeError", () => {
     const { Packet } = bind(packets, environment, object)
-    for (let n = 0; n < packetBytes.length; n++) {
-      expect(() => Packet.read(packetBytes.subarray(0, n))).toThrow(RangeError)
+    for (let i = 0; i < packetBytes.length; i++) {
+      expect(() => Packet.read(packetBytes.subarray(0, i))).toThrow(RangeError)
     }
   })
 
-  test("a member can be placed by a var: one that a field holds, or that the hook gives", () => {
-    const n = { at: 0, type: "u8", value: "$n" }
-    expect(readFields({ n, a: { at: "$n", type: "u8" } }, [2, 9, 3])).toEqual({ n: 2, a: 3 })
-    // so a hook can align one
-    const text = { at: 1, type: "utf8", size: "$n" }
-    const word = { at: "$word_at", type: "u16le" }
-    const layout = ({ $n }: { $n: number }) => ({ $word_at: Math.ceil((1 + $n) / 4) * 4 })
-    expect(readFields({ n, text, word }, [2, 72, 105, 9, 1, 2], { layout })).toEqual({
-      n: 2,
-      text: "Hi",
-      word: 0x201,
-    })
-  })
-
-  test("members whose places depend on the bytes must not turn out to overlap", () => {
-    const n = { at: 0, type: "u8", value: "$n" }
-    const fields = { n, a: { at: "$n", type: "u16le" }, b: { at: 3, type: "u8" } }
-    expect(readFields(fields, [1, 5, 0, 7])).toEqual({ n: 1, a: 5, b: 7 })
-    expect(() => readFields(fields, [0, 5, 0, 7])).toThrow(
+  test("members that a hook places must not turn out to overlap", () => {
+    const fields = { n, a: { at: "onLayout", type: "u16le" }, b: { at: 3, type: "u8" } }
+    const layout = (c: any) => {
+      c.fields.a.place({ at: c.fields.n.value })
+      return { end: 4 }
+    }
+    expect(readFields(fields, [1, 5, 0, 7], layout)).toEqual({ n: 1, a: 5, b: 7 })
+    expect(() => readFields(fields, [0, 5, 0, 7], layout)).toThrow(
       /S\.a is at 0, which is in n, which ends/,
     )
-    expect(() => readFields(fields, [2, 5, 0, 7])).toThrow(
+    expect(() => readFields(fields, [2, 5, 0, 7], layout)).toThrow(
       /S\.b is at 3, which is in a, which ends/,
     )
     // one with no bytes is in nothing
-    const text = { at: 1, type: "utf8", size: "$n" }
-    const z = { at: "$z_at", type: "u8" }
-    const layout = () => ({ $z_at: 1 })
-    expect(readFields({ n, text, z }, [0, 7], { layout })).toEqual({ n: 0, text: "", z: 7 })
-    expect(() => readFields({ n, text, z }, [1, 7], { layout })).toThrow(RangeError)
+    const text = { at: "onLayout", type: "utf8" }
+    const z = { at: 1, type: "u8" }
+    const empty = ({ fields: f }: any) => {
+      f.text.place({ at: 1, size: f.n.value })
+      return { end: 2 }
+    }
+    expect(readFields({ n, text, z }, [0, 7], empty)).toEqual({ n: 0, text: "", z: 7 })
+    expect(() => readFields({ n, text, z }, [1, 7], empty)).toThrow(RangeError)
   })
 
   test("a struct can give its own size, which a member that takes the rest fills", () => {
-    const fields = {
-      n: { at: 0, type: "u8", value: "$n" },
-      rest: { at: 1, type: "array", of: "u8" },
-    }
-    const size = "$n"
-    expect(readFields(fields, [3, 7, 8], { size })).toEqual({ n: 3, rest: [7, 8] })
-    expect(() => readFields(fields, [4, 7, 8], { size })).toThrow(/needs 4 bytes/)
-    expect(() => readFields(fields, [0], { size })).toThrow(RangeError)
+    const library = {
+      types: {
+        u8,
+        bytes: {},
+        S: { type: "struct", size: 3, fields: { a: n, rest: { at: 1, type: "bytes" } } },
+        V: {
+          type: "struct",
+          vars: ["$size"],
+          size: "$size",
+          fields: { a: { at: 0, type: "u8" }, rest: { at: 1, type: "array", of: "u8" } },
+        },
+      },
+    } as const
+    const { S, V } = bind(library, standard)
+    expect(decode(S.readPrefix(new Uint8Array(5))).rest.length).toBe(2)
+    expect(structByteLength(S.alloc({ a: 1 }))).toBe(3)
+    const bytes = new Uint8Array([7, 8, 9])
+    expect(decode(V.readPrefix(bytes, { $size: 2 }))).toEqual({ a: 7, rest: [8] })
+    expect(() => new V(bytes, { $size: 4 })).toThrow(/needs 4 bytes/)
+    expect(() => V.readPrefix(bytes, { $size: 0 })).toThrow(RangeError)
   })
 
   test("a field can say where it ends, in place of its size", () => {
-    const head = {
-      from: { at: 0, type: "u8", value: "$from" },
-      to: { at: 1, type: "u8", value: "$to" },
+    const some = { at: "onLayout", type: "array", of: "u8" }
+    const fields = { from: n, to: { ...n, at: 1 }, some, rest: { at: "onLayout", type: "bytes" } }
+    const layout = ({ fields: { from, to, some, rest } }: any) => {
+      some.place({ at: from.value, to: to.value })
+      return { end: rest.place({ at: to.value }).end }
     }
-    const some = { at: "$from", to: "$to", type: "array", of: "u8" }
-    const fields = { ...head, some, rest: { at: "$to", type: "bytes" } }
-    expect(readFields(fields, [2, 4, 7, 8, 9])).toEqual({
+    expect(readFields(fields, [2, 4, 7, 8, 9], layout)).toEqual({
       from: 2,
       to: 4,
       some: [7, 8],
       rest: new Uint8Array([9]),
     })
-    expect(() => readFields(fields, [4, 2, 7, 8, 9])).toThrow(
+    expect(() => readFields(fields, [4, 2, 7, 8, 9], layout)).toThrow(
       /some ends at 2, before it starts, at 4/,
     )
-    expect(() => readFields(fields, [2, 6, 7, 8, 9])).toThrow(/needs 4 bytes, but only 3/)
+    expect(() => readFields(fields, [2, 6, 7, 8, 9], layout)).toThrow(/needs 4 bytes, but only 3/)
     // a fixed place gives a fixed size, so a fixed value's bytes are known
     const tag = { at: 0, to: 4, type: "utf8", value: "RIFF" }
     expect(readFields({ tag, z: { at: 4, type: "u8" } }, [82, 73, 70, 70, 5])).toEqual({
@@ -592,10 +572,7 @@ describe("the walk", () => {
     // and a struct written in place can fill one
     const inner = { a: { at: 0, type: "u8" }, more: { at: 1, type: "bytes" } }
     expect(
-      readFields(
-        { ...head, in: { at: 2, to: "$to", type: "struct", fields: inner } },
-        [0, 4, 7, 8],
-      ),
+      readFields({ in: { at: 0, to: 2, type: "struct", fields: inner } }, [7, 8]),
     ).toMatchObject({ in: { a: 7, more: new Uint8Array([8]) } })
     const fails = (field: object, error: RegExp) =>
       expect(() => readFields({ x: { at: 0, ...field } }, [])).toThrow(error)
@@ -607,7 +584,7 @@ describe("the walk", () => {
   test("a place of a given size holds a struct that fills it", () => {
     const library = {
       types: {
-        u8: { size: 1 },
+        u8,
         Pair: {
           type: "struct",
           vars: ["$space"],
@@ -618,16 +595,28 @@ describe("the walk", () => {
         },
         S: {
           type: "struct",
-          vars: ["$z_at"],
+          onLayout: "pair_then_z",
           fields: {
-            z_at: { at: 0, type: "u8", value: "$z_at" },
-            pair: { at: 1, to: "$z_at", type: "Pair" },
-            z: { at: "$z_at", type: "u8" },
+            z_at: { at: 0, type: "u8", readonly: true },
+            pair: { at: "onLayout", type: "Pair" },
+            z: { at: "onLayout", type: "u8" },
           },
         },
       },
     } as const
-    const { S } = bind(library, standard, object)
+    const { S } = bind(
+      library,
+      {
+        types: standard.types,
+        hooks: {
+          pair_then_z({ fields: { z_at, pair, z } }) {
+            pair.place({ at: 1, to: z_at.value })
+            return { end: z.place({ at: z_at.value }).end }
+          },
+        },
+      },
+      object,
+    )
     const read = (...bytes: number[]) => S.read(new Uint8Array(bytes))
     expect(read(2, 5, 9)).toEqual({ z_at: 2, pair: { a: 5 }, z: 9 })
     expect(read(3, 5, 6, 9)).toEqual({ z_at: 3, pair: { a: 5, b: 6 }, z: 9 })
@@ -635,295 +624,309 @@ describe("the walk", () => {
   })
 
   test("a struct written in place has the size it says, which can be more than its fields", () => {
-    const fields = {
-      pair: {
-        at: 0,
-        type: "struct",
-        size: "$n",
-        fields: { n: { at: 0, type: "u8", value: "$n" }, a: { at: 1, type: "u8" } },
-      },
-      z: { at: "$n", type: "u8" },
-    }
-    const library = {
-      types: {
-        ...standardTypes,
-        S: { type: "struct", vars: ["$n"], fields },
-      },
-    } as unknown as Library & { types: { S: { type: "struct"; fields: {} } } }
-    const { S } = bind(library, standard as never, object)
-    const read = (...bytes: number[]) => S.read(new Uint8Array(bytes))
-    expect(read(2, 5, 9)).toEqual({ pair: { n: 2, a: 5 }, z: 9 })
-    expect(read(4, 5, 0, 0, 9)).toEqual({ pair: { n: 4, a: 5 }, z: 9 })
-    expect(() => read(1, 5, 9)).toThrow(/pair.a needs 1 bytes, but only 0/)
+    const pair = { at: 0, type: "struct", size: 4, fields: { a: { at: 1, type: "u8" } } }
+    expect(readFields({ pair, z: { at: 4, type: "u8" } }, [1, 5, 0, 0, 9])).toEqual({
+      pair: { a: 5 },
+      z: 9,
+    })
   })
 
   test("an array of structs whose size a field outside them gives", () => {
-    const row = { type: "struct", fields: { cells: { at: 0, type: "bytes", size: "$w" } } }
-    const fields = {
-      w: { at: 0, type: "u8", value: "$w" },
-      rows: { at: 1, type: "array", of: row },
-    }
-    expect(readFields(fields, [2, 1, 2, 3, 4])).toEqual({
+    const library = {
+      types: {
+        u8,
+        bytes: {},
+        Row: {
+          type: "struct",
+          vars: ["$w"],
+          fields: { cells: { at: 0, type: "bytes", size: "$w" } },
+        },
+        S: {
+          type: "struct",
+          vars: ["$space"],
+          onLayout: "rows",
+          fields: {
+            w: { at: 0, type: "u8", readonly: true },
+            rows: { at: "onLayout", type: "array", of: "Row" },
+          },
+        },
+      },
+    } as const
+    const { S } = bind(
+      library,
+      {
+        types: standard.types,
+        hooks: {
+          rows: ({ fields: { w, rows } }) => ({
+            end: rows.place({ at: w.end, vars: { $w: w.value } }).end,
+          }),
+        },
+      },
+      object,
+    )
+    expect(S.read(new Uint8Array([2, 1, 2, 3, 4]))).toEqual({
       w: 2,
       rows: [{ cells: new Uint8Array([1, 2]) }, { cells: new Uint8Array([3, 4]) }],
     })
-    expect(() => readFields(fields, [2, 1, 2, 3])).toThrow(RangeError)
+    expect(() => S.read(new Uint8Array([2, 1, 2, 3]))).toThrow(RangeError)
     // items of no bytes would never fill the space
-    expect(() => readFields(fields, [0, 1])).toThrow(/takes no bytes/)
+    expect(() => S.read(new Uint8Array([0, 1]))).toThrow(/takes no bytes/)
   })
 
   test("a count too large for the bytes is an error before anything is read", () => {
     const fields = {
-      n: { at: 0, type: "u32le", value: "$n" },
-      xs: { at: 4, type: "array", of: "u16le", length: "$n" },
+      n: { at: 0, type: "u32le", readonly: true },
+      xs: { at: "onLayout", type: "array", of: "u16le" },
     }
-    expect(() => readFields(fields, [255, 255, 255, 255])).toThrow(/needs 8589934590 bytes/)
+    const layout = ({ fields: { n, xs } }: any) => ({
+      end: xs.place({ at: 4, length: n.value }).end,
+    })
+    expect(() => readFields(fields, [255, 255, 255, 255], layout)).toThrow(/needs 8589934590 bytes/)
   })
 })
 
 // ---- hooks ----
 
-describe("a hook", () => {
-  const library = {
+describe("an onLayout hook", () => {
+  const { types } = standard
+  const Text = {
+    type: "struct",
+    onLayout: "length_prefixed",
+    fields: {
+      length: { at: 0, type: "u8", readonly: true },
+      data: { at: "onLayout", type: "utf8" },
+    },
+  } as const
+  const people = {
     types: {
-      u8: { size: 1 },
-      bytes: {},
-      S: {
+      u8,
+      utf8: {},
+      Text,
+      Person: {
         type: "struct",
-        vars: ["$n", "$half", "$space"],
-        onLayout: "halve",
+        onLayout: "one_after_another",
         fields: {
-          head: { at: 0, type: "struct", fields: { n: { at: 0, type: "u8", value: "$n" } } },
-          low: { at: 1, to: "$half", type: "bytes" },
-          high: { at: "$half", to: "$n", type: "bytes" },
+          name: { at: 0, type: "Text" },
+          city: { at: "onLayout", type: "Text" },
+          email: { at: "onLayout", type: "Text" },
         },
       },
       Two: {
         type: "struct",
-        fields: { a: { at: 0, type: "S", size: 5 }, b: { at: 5, type: "u8" } },
+        fields: { people: { at: 0, type: "array", of: "Person", length: 2 } },
       },
     },
   } as const
-  const { types } = standard
+  const hooks = {
+    length_prefixed({ fields: { length, data } }: LayoutContext<typeof people, "Text">) {
+      return { end: data.place({ at: length.end, size: length.value }).end }
+    },
+    one_after_another({ fields: { name, city, email } }: LayoutContext<typeof people, "Person">) {
+      const f1 = city.place({ at: name.end })
+      const f2 = email.place({ at: f1.end })
+      return { end: f2.end }
+    },
+  }
+  const { Person, Two } = bind(people, { types, hooks })
+  const bytes = new Uint8Array([2, 72, 105, 3, 68, 97, 110, 1, 33])
+  const texts = ({ name, city, email }: InstanceType<typeof Person>) => [
+    name.data,
+    city.data,
+    email.data,
+  ]
 
-  test("gives the vars that no field holds, from those that have a value", () => {
-    const { S, Two } = bind(library, {
-      types,
-      hooks: {
-        halve(vars) {
-          expectTypeOf(vars).toEqualTypeOf<{
-            readonly $n: number
-            readonly $space: number
-            readonly $half?: number
-          }>()
-          expect(vars).toEqual({ $n: 5, $space: 5 })
-          return { $half: Math.ceil(vars.$n / 2) }
-        },
-      },
-    })
-    const s = new S(new Uint8Array([5, 1, 2, 3, 4]))
-    expect([s.low, s.high]).toEqual([new Uint8Array([1, 2]), new Uint8Array([3, 4])])
-    expect(Object.keys(decode(s))).toEqual(["head", "low", "high"])
-    const made = S.alloc({ $n: 5, $space: 5 })
-    expect([made.head.n, made.low.length, made.high.length]).toEqual([5, 2, 2])
-    // a member's space comes from its place
-    const two = Two.alloc({ a: { $n: 5 } })
-    expect([two.a.high.length, two.b]).toEqual([2, 0])
-    // @ts-expect-error so it is not given
-    expect(() => Two.alloc({ a: { $n: 5, $space: 5 } })).toThrow(/its place gives it/)
-    // @ts-expect-error nor may what it needs be left out
-    expect(() => S.alloc({ $space: 5 })).toThrow(/S needs \$n/)
-    // @ts-expect-error the space too
-    expect(() => S.alloc({ $n: 5 })).toThrow(/S needs \$space/)
-  })
-
-  test("must give what nothing else does, and only that", () => {
-    const read = (given: unknown) =>
-      bind(library, { types, hooks: { halve: () => given as { $half: number } } }).S.read(
-        new Uint8Array([5, 1, 2, 3, 4]),
-      )
-    expect(() => read(undefined)).toThrow(/hook halve must give an object for S, not undefined/)
-    expect(() => read({})).toThrow(/hook halve must give \$half of S, since nothing else does/)
-    expect(() => read({ $half: "2" })).toThrow(/must give a number for \$half of S, not 2/)
-    expect(() => read({ $half: -1 })).toThrow(/-1, which is not a non-negative integer/)
-    expect(() => read({ $half: 1.5 })).toThrow(/1.5, which is not a non-negative/)
-    expect(() => read({ $half: 1, $n: 4 })).toThrow(/gives \$n, which is not a var of S for it/)
-    expect(() => read({ $half: 1, $space: 4 })).toThrow(/gives \$space, which is not a var of S/)
-    // @ts-expect-error a misspelled one is a type error too
-    expect(() => bind(library, { types, hooks: { halve: () => ({ $haf: 1 }) } })).not.toThrow()
-  })
-
-  test("can read the bytes, so it can go through parts that each give their size", () => {
-    const Text = {
-      type: "struct",
-      vars: ["$n"],
-      fields: {
-        n: { at: 0, type: "u8", value: "$n" },
-        text: { at: 1, type: "utf8", size: "$n" },
-      },
-    } as const
-    const people = {
-      types: {
-        u8: { size: 1 },
-        utf8: {},
-        Text,
-        Person: {
-          type: "struct",
-          vars: ["$city_at", "$email_at"],
-          onLayout: "one_after_another",
-          fields: {
-            name: { at: 0, type: "Text" },
-            city: { at: "$city_at", type: "Text" },
-            email: { at: "$email_at", type: "Text" },
-          },
-        },
-        Two: {
-          type: "struct",
-          fields: { people: { at: 0, type: "array", of: "Person", length: 2 } },
-        },
-      },
-    } as const
-    const { Person, Two } = bind(people, {
-      types,
-      hooks: {
-        one_after_another(_vars, data) {
-          expectTypeOf(data).toEqualTypeOf<DataView>()
-          const $city_at = 1 + data.getUint8(0)
-          return { $city_at, $email_at: $city_at + 1 + data.getUint8($city_at) }
-        },
-      },
-    })
-    const texts = ({ name, city, email }: InstanceType<typeof Person>) => [
-      name.text,
-      city.text,
-      email.text,
-    ]
-    const bytes = new Uint8Array([2, 72, 105, 3, 68, 97, 110, 1, 33])
+  test("places the fields that the library leaves to it, each after the one before", () => {
     expect(texts(new Person(bytes))).toEqual(["Hi", "Dan", "!"])
-    for (let n = 0; n < bytes.length; n++) {
-      expect(() => new Person(bytes.subarray(0, n))).toThrow(RangeError)
+    for (let i = 0; i < bytes.length; i++) {
+      expect(() => new Person(bytes.subarray(0, i))).toThrow(RangeError)
     }
-    // Each is given bytes that start where it does
+    // Positions are from the start of the struct, wherever that is
     const two = new Two(new Uint8Array([0, 1, 65, 0, ...bytes]))
     expect([...two.people].map(texts)).toEqual([
       ["", "A", ""],
       ["Hi", "Dan", "!"],
     ])
+  })
 
-    // There are no bytes to read when one is made: what is placed first says where the next goes
-    const sizes = (name: number, city: number, email: number) => ({
-      name: { $n: name },
-      city: { $n: city },
-      email: { $n: email },
+  test("is the same when a struct is made: a field has a value once it has a place", () => {
+    const lengths = (name: number, city: number, email: number) => ({
+      name: { length: name },
+      city: { length: city },
+      email: { length: email },
     })
-    const person = Person.alloc(sizes(2, 3, 1))
+    const person = Person.alloc(lengths(2, 3, 1))
     encode(person, decode(new Person(bytes)))
     expect(structBytes(person)).toEqual(bytes)
-    const made = Two.alloc({ people: [sizes(200, 0, 255), sizes(0, 7, 1)] })
+    const made = Two.alloc({ people: [lengths(200, 0, 255), lengths(0, 7, 1)] })
     expect(structByteLength(made)).toBe(3 + 455 + 3 + 8)
-    expect(made.people.item(1).city.n).toBe(7)
-    expect(() => Person.alloc(sizes(2, 300, 1))).toThrow(/cannot hold 300/)
-    // @ts-expect-error each needs its size
-    expect(() => Person.alloc({ name: { $n: 1 }, city: { $n: 1 } })).toThrow(/Text needs \$n/)
+    expect(made.people.item(1).city.length).toBe(7)
+    expect(() => Person.alloc(lengths(2, 300, 1))).toThrow(/cannot hold 300/)
+    // @ts-expect-error each needs its length
+    expect(() => Person.alloc({ name: { length: 1 }, city: { length: 1 } })).toThrow(
+      /Text needs length/,
+    )
   })
 
-  test("that reads the place it gives, or never finds what it looks for, is an error", () => {
-    const seeking = {
+  test("can go through the fields without their names", () => {
+    const sequential = ({ fields }: { fields: object }) => {
+      let end = 0
+      for (const field of Object.values(fields)) ({ end } = field.place({ at: end }))
+      return { end }
+    }
+    const rest = { at: "onLayout", type: "bytes" }
+    const word = { at: "onLayout", type: "u16le" }
+    expect(readFields({ a: word, b: word, rest }, [1, 0, 2, 0, 3], sequential)).toEqual({
+      a: 1,
+      b: 2,
+      rest: new Uint8Array([3]),
+    })
+  })
+
+  test("reads what is in a struct, whether or not that has a name", () => {
+    const Header = { type: "struct", fields: { size: { at: 1, type: "u8", readonly: true } } }
+    const library = {
       types: {
-        u8: { size: 1 },
+        u8,
+        bytes: {},
+        Header,
+        Outer: { type: "struct", fields: { header: { at: 1, type: "Header" } } },
         S: {
           type: "struct",
-          vars: ["$n", "$at"],
-          onLayout: "seek",
+          onLayout: "after_headers",
           fields: {
-            n: { at: 0, type: "u8", value: "$n" },
-            in: { at: "$at", type: "Inner" },
+            in_place: { at: 0, ...Header },
+            outer: { at: 2, type: "Outer" },
+            data: { at: "onLayout", type: "bytes" },
           },
         },
-        Inner: {
-          type: "struct",
-          vars: ["$m"],
-          fields: { m: { at: 0, type: "u8", value: "$m" } },
-        },
       },
     } as const
-    const alloc = (seek: (data: DataView) => number) =>
-      bind(seeking, {
+    // `as const` does not reach what is spread
+    const after_headers = ({ fields: { in_place, outer, data } }: any) => {
+      const { size } = in_place.fields
+      const inner = outer.fields.header
+      expect([in_place.at, in_place.end, size.at, inner.at, outer.end]).toEqual([0, 2, 1, 1, 5])
+      return {
+        end: data.place({ at: outer.end, size: size.value + inner.fields.size.value }).end,
+      }
+    }
+    const { S } = bind(
+      library as unknown as Library,
+      {
         types,
-        hooks: { seek: (_vars, data) => ({ $at: seek(data) }) },
-      }).S.alloc({ $n: 1, in: { $m: 9 } })
-    expect(alloc((data) => data.getUint8(0) + 1).in.m).toBe(9)
-    expect(() => alloc((data) => (data.getUint8(1) === 0 ? 1 : 2))).toThrow(
-      /The layout of S depends on itself/,
-    )
-    const endless = (data: DataView) => {
-      let at = 1
-      while (data.getUint8(at) !== 77) at += 1
-      return at
-    }
-    expect(() => alloc(endless)).toThrow(RangeError)
+        hooks: { after_headers },
+      } as never,
+    ) as any
+    const source = new Uint8Array([0, 1, 0, 0, 2, 7, 8, 9])
+    const s = new S(source)
+    expect(s.data).toEqual(new Uint8Array([7, 8, 9]))
+    // Each keeps the value that the layout has read
+    source[1] = 5
+    source[4] = 5
+    expect([s.in_place.size, s.outer.header.size]).toEqual([1, 2])
+    const made = S.alloc({ in_place: { size: 1 }, outer: { header: { size: 2 } } })
+    expect([made.in_place.size, made.outer.header.size, made.data.length]).toEqual([1, 2, 3])
   })
 
-  test("cannot change what it is given", () => {
-    const halve = (vars: { $n: number }) => {
-      vars.$n = 2
-      return { $half: 3 }
-    }
-    const s = new (bind(library, { types, hooks: { halve } }).S)(new Uint8Array([5, 1, 2, 3, 4]))
-    expect([s.head.n, s.high.length]).toEqual([5, 2])
-  })
-
-  test("is named by the struct, and given by the environment", () => {
-    // @ts-expect-error it is missing
-    expect(() => bind(library, { types })).toThrow(/no hook halve, which S names/)
-    const wrong = {
-      halve: (vars: { readonly $nope: number }) => ({ $half: vars.$nope }),
-    }
-    // @ts-expect-error it reads a var there is not
-    expect(() => bind(library, { types, hooks: wrong })).not.toThrow()
-    const fails = (S: object, error: RegExp) => {
-      const other = { types: { ...standardTypes, S: { type: "struct", ...S } } }
-      const hooks = { halve: () => undefined }
-      expect(() => bind(other as unknown as Library, { types, hooks } as never)).toThrow(error)
-    }
-    fails({ onLayout: "halve", fields: {} }, /names an onLayout hook, halve, but has no vars/)
-    fails({ onFinish: "nope", fields: {} }, /no hook nope, which S names/)
-    const inner = { at: 0, type: "struct", onFinish: "halve", fields: {} }
-    fails({ fields: { in: inner } }, /S\.in names a hook, but it has no name/)
-  })
-
-  test("can be used by several structs", () => {
-    const shared = {
+  test("is typed: only a field that is read-only has a value, and one is placed once", () => {
+    const library = {
       types: {
-        u8: { size: 1 },
-        A: { type: "struct", onFinish: "zero", fields: { n: { at: 0, type: "u8" } } },
-        B: {
+        u8,
+        u64le: { size: 8 },
+        utf8: {},
+        Tag: { type: "utf8", size: 4, value: "TAG " },
+        S: {
           type: "struct",
-          onFinish: "zero",
-          fields: { n: { at: 0, type: "u8" }, m: { at: 1, type: "u8" } },
+          onLayout: "look",
+          fields: {
+            tag: { at: 0, type: "Tag" },
+            size: { at: 4, type: "u64le", readonly: true },
+            other: { at: 12, type: "u8" },
+            text: { at: "onLayout", type: "utf8" },
+            list: { at: "onLayout", type: "array", of: "u8", length: 2 },
+          },
         },
       },
     } as const
-    const zero = (view: { readonly n: number }) => {
-      expect(view.n).toBe(5)
-      return { n: undefined }
-    }
-    const { A, B } = bind(shared, { types, hooks: { zero } })
-    expect(check(new A(new Uint8Array([5])))).toEqual(["n"])
-    expect(check(new B(new Uint8Array([5, 6])))).toEqual(["n"])
-    const onlyB = (view: { readonly m: number }) => ({ n: view.m })
-    // @ts-expect-error A has no m
-    expect(() => bind(shared, { types, hooks: { zero: onlyB } })).not.toThrow()
+    const source = new Uint8Array(16)
+    source.set([84, 65, 71, 32, 1])
+    const { S } = bind(library, {
+      types,
+      hooks: {
+        look({ fields: { tag, size, other, text, list }, vars }) {
+          expectTypeOf(vars).toEqualTypeOf<{}>()
+          expectTypeOf(size.value).toEqualTypeOf<bigint>()
+          expect(tag.value).toBe("TAG ")
+          // @ts-expect-error it can be written later
+          expect(() => other.value).toThrow(
+            /The layout of S depends on S\.other, so that must say "readonly": true/,
+          )
+          // @ts-expect-error it has a place
+          expect(() => other.place({ at: 12 })).toThrow(/S\.other is placed already/)
+          // @ts-expect-error it has none yet
+          expect(() => text.end).toThrow(/S\.text has no place yet/)
+          // @ts-expect-error nothing says how long it is
+          expect(() => text.place({ at: 13 })).toThrow(/give it a size, or list "\$space"/)
+          // @ts-expect-error misspelled
+          expect(() => text.place({ at: 13, sise: 1 })).toThrow(/given sise, which no place takes/)
+          // @ts-expect-error one or the other
+          expect(() => text.place({ at: 13, size: 1, to: 14 })).toThrow(/both its size and where/)
+          // @ts-expect-error it is not an array
+          expect(() => text.place({ at: 13, size: 1, length: 1 })).toThrow(/it is not an array/)
+          // @ts-expect-error the library says it
+          expect(() => list.place({ at: 14, length: 1 })).toThrow(/length, but the library says it/)
+          // @ts-expect-error text takes none
+          expect(() => text.place({ at: 13, size: 1, vars: { $n: 1 } })).toThrow(
+            /S\.text does not take \$n/,
+          )
+          expect(() => text.place({ at: -1, size: 1 })).toThrow(/-1, which is not a non-negative/)
+          expect(() => text.place({ at: 13, size: 0.5 })).toThrow(/0.5, which is not a non-neg/)
+          const placed = text.place({ at: 13, size: Number(size.value) })
+          expect([placed.at, placed.end]).toEqual([13, 14])
+          expect(() => text.place({ at: 13, size: 1 })).toThrow(/S\.text is placed twice/)
+          // @ts-expect-error it is text that can be written later
+          expect(() => placed.value).toThrow(/must say "readonly": true/)
+          const { end } = list.place({ at: placed.end })
+          // @ts-expect-error an array has none
+          expect(() => list.value).toThrow(/S\.list is an array, which has no value/)
+          // @ts-expect-error nor fields
+          expect(() => list.fields).toThrow(/S\.list has no fields/)
+          return { end }
+        },
+      },
+    })
+    expect(new S(source).list.length).toBe(2)
   })
-})
 
-// ---- vars and the structs around them ----
+  test("must place every field, and say where the struct ends", () => {
+    const fields = { n, text: { at: "onLayout", type: "utf8" } }
+    const read = (given: unknown, place = true) =>
+      readFields(fields, [2, 65, 66], (c) => {
+        if (place) c.fields.text.place({ at: 1, size: c.fields.n.value })
+        return given as { end: number }
+      })
+    expect(read({ end: 3 })).toEqual({ n: 2, text: "AB" })
+    expect(() => read(undefined)).toThrow(/hook layout must give where S ends, as .*, not undef/)
+    expect(() => read({ end: "3" })).toThrow(/must give where S ends/)
+    expect(() => read({ end: -1 })).toThrow(/The end of S is -1, which is not a non-negative/)
+    expect(() => read({ end: 4 })).toThrow(/S needs 4 bytes, but only 3 are left/)
+    expect(() => read({ end: 2 })).toThrow(/members of S need 3 bytes, but it is 2/)
+    expect(() => read({ end: 3 }, false)).toThrow(/hook layout must place S\.text/)
+    // An optional one is there if it does
+    const optional = { n, more: { at: "onLayout", type: "u8", optional: true } }
+    const maybe = ({ fields: { n, more } }: any) => ({
+      end: n.value === 0 ? n.end : more.place({ at: n.end }).end,
+    })
+    expect(readFields(optional, [0], maybe)).toEqual({ n: 0, more: undefined })
+    expect(readFields(optional, [1, 7], maybe)).toEqual({ n: 1, more: 7 })
+    // and it is given one that the library places only if that is there
+    const fixed = { a: { at: 0, type: "u8" }, more: { at: 1, type: "u8", optional: true } }
+    const last = ({ fields: { a, more } }: any) => ({ end: (more ?? a).end })
+    expect(readFields(fixed, [1], last)).toEqual({ a: 1, more: undefined })
+    expect(readFields(fixed, [1, 2], last)).toEqual({ a: 1, more: 2 })
+  })
 
-describe("a var starts with its value in the struct around it", () => {
-  const { types } = standard
-  const u8 = { size: 1 }
-
-  test("if both list it, and by itself its caller gives it", () => {
+  test("gives what it places the vars that takes", () => {
     const library = {
       types: {
         u8,
@@ -932,119 +935,193 @@ describe("a var starts with its value in the struct around it", () => {
           vars: ["$width"],
           fields: { cells: { at: 0, type: "array", of: "u8", length: "$width" } },
         },
-        Table: {
+        S: {
           type: "struct",
-          vars: ["$width", "$height"],
+          onLayout: "rows",
           fields: {
-            width: { at: 0, type: "u8", value: "$width" },
-            height: { at: 1, type: "u8", value: "$height" },
-            rows: { at: 2, type: "array", of: "Row", length: "$height" },
+            width: { at: 0, type: "u8", readonly: true },
+            first: { at: "onLayout", type: "Row" },
+            rows: { at: "onLayout", type: "array", of: "Row", length: 2 },
           },
         },
       },
     } as const
-    const bytes = new Uint8Array([2, 2, 1, 2, 3, 4])
-    const { Table, Row } = bind(library, standard)
-    const table = { width: 2, height: 2, rows: [{ cells: [1, 2] }, { cells: [3, 4] }] }
-    expect(decode(new Table(bytes))).toEqual(table)
-    for (const shape of [object, json] as const) {
-      expect(bind(library, standard, shape).Table.read(bytes)).toEqual(table)
-    }
-    // What a row takes from its table is not given again
-    expect(structBytes(Table.alloc({ $width: 2, $height: 1 })).length).toBe(4)
-    // @ts-expect-error the table takes no rows
-    expect(() => Table.alloc({ $width: 2, $height: 1, rows: [{ $width: 1 }] })).toThrow(
-      /Table does not take rows/,
-    )
-
-    const three = bytes.subarray(0, 3)
-    expect([...new Row(three, { $width: 3 }).cells]).toEqual([2, 2, 1])
-    expect([...Row.read(three, { $width: 3 }).cells]).toEqual([2, 2, 1])
-    expect([...Row.readPrefix(bytes, { $width: 1 }).cells]).toEqual([2])
-    expect(bind(library, standard, object).Row.read(three, { $width: 3 })).toEqual({
-      cells: [2, 2, 1],
+    const { S } = bind(library, {
+      types,
+      hooks: {
+        rows({ fields: { width, first, rows } }) {
+          // @ts-expect-error a row needs its width
+          expect(() => first.place({ at: 1 })).toThrow(/Row needs \$width/)
+          // @ts-expect-error a number
+          expect(() => first.place({ at: 1, vars: { $width: "1" } })).toThrow(/not a number/)
+          const { end } = first.place({ at: 1, vars: { $width: 1 } })
+          return { end: rows.place({ at: end, vars: { $width: width.value } }).end }
+        },
+      },
     })
-    expect(Row.alloc({ $width: 3 }).cells.length).toBe(3)
-    class Sum extends Row {
-      get sum(): number {
-        return [...this.cells].reduce((a, b) => a + b, 0)
-      }
-    }
-    expect([new Sum(three, { $width: 3 }).sum, Sum.alloc({ $width: 3 }).sum]).toEqual([5, 0])
-    // @ts-expect-error it needs it
-    expect(() => new Row(three)).toThrow(/Row needs \$width/)
-    // @ts-expect-error and nothing else
-    expect(() => new Row(three, { $width: 3, $height: 1 })).toThrow(/Row does not take \$height/)
-    // @ts-expect-error a table has its own
-    expect(() => new Table(bytes, { $width: 2 })).toThrow(/Table does not take \$width/)
-    // @ts-expect-error a number
-    expect(() => new Row(three, { $width: "3" })).toThrow(/given 3 as \$width, not a number/)
+    const s = new S(new Uint8Array([2, 1, 2, 3, 4, 5]))
+    const values = { width: 2, first: { cells: [1] }, rows: [{ cells: [2, 3] }, { cells: [4, 5] }] }
+    expect(decode(s)).toEqual(values)
+    expect(structBytes(encode(S.alloc({ width: 2 }), values))).toEqual(structBytes(s))
   })
 
-  test("and its own field or hook replaces that, only for itself and what is in it", () => {
-    const Leaf = {
-      type: "struct",
-      vars: ["$n"],
-      fields: { data: { at: 0, type: "array", of: "u8", length: "$n" } },
-    } as const
+  test("is named by the struct, and given by the environment", () => {
+    // @ts-expect-error it is missing
+    expect(() => bind(people, { types })).toThrow(/no hook length_prefixed, which Text names/)
+    const wrong = {
+      ...hooks,
+      length_prefixed: (c: { readonly fields: { readonly nope: { readonly end: number } } }) => ({
+        end: c.fields.nope.end,
+      }),
+    }
+    // @ts-expect-error it reads a field there is not
+    expect(() => bind(people, { types, hooks: wrong })).not.toThrow()
+    const fails = (S: object, error: RegExp) => {
+      const other = { types: { ...standardTypes, S: { type: "struct", ...S } } }
+      const given = { hook: () => ({ end: 0 }) }
+      expect(() => bind(other as unknown as Library, { types, hooks: given } as never)).toThrow(
+        error,
+      )
+    }
+    const text = { at: "onLayout", type: "utf8" }
+    fails({ onFinish: "nope", fields: {} }, /no hook nope, which S names/)
+    fails({ fields: { text } }, /S\.text is for an onLayout hook to place, but its struct names/)
+    fails({ onLayout: "hook", size: 4, fields: {} }, /S says its size, but its onLayout hook/)
+    fails({ onLayout: "hook", fields: { text: { ...text, to: 4 } } }, /says where it ends, but its/)
+    // A struct without a name has none of its own, and its fields are not for that of another
+    const inner = { at: 0, type: "struct", fields: { text } }
+    fails({ fields: { in: { ...inner, onLayout: "hook" } } }, /S\.in names a hook, but it has no/)
+    fails({ onLayout: "hook", fields: { in: inner } }, /S\.in\.text is for .* give that one/)
+    const all = { at: 0, type: "array", of: { type: "struct", fields: { text } }, length: 1 }
+    fails({ onLayout: "hook", fields: { all } }, /S\.all\[\]\.text is for .* give that one/)
+  })
+})
+
+test("an onFinish hook can be used by several structs", () => {
+  const { types } = standard
+  const shared = {
+    types: {
+      u8,
+      A: { type: "struct", onFinish: "zero", fields: { n: { at: 0, type: "u8" } } },
+      B: {
+        type: "struct",
+        onFinish: "zero",
+        fields: { n: { at: 0, type: "u8" }, m: { at: 1, type: "u8" } },
+      },
+    },
+  } as const
+  const zero = (view: { readonly n: number }) => {
+    expect(view.n).toBe(5)
+    return { n: undefined }
+  }
+  const { A, B } = bind(shared, { types, hooks: { zero } })
+  expect(check(new A(new Uint8Array([5])))).toEqual(["n"])
+  expect(check(new B(new Uint8Array([5, 6])))).toEqual(["n"])
+  const onlyB = (view: { readonly m: number }) => ({ n: view.m })
+  // @ts-expect-error A has no m
+  expect(() => bind(shared, { types, hooks: { zero: onlyB } })).not.toThrow()
+})
+
+// ---- vars ----
+
+describe("vars", () => {
+  const { types } = standard
+  const Leaf = {
+    type: "struct",
+    vars: ["$n"],
+    fields: { data: { at: 0, type: "array", of: "u8", length: "$n" } },
+  } as const
+
+  test("a struct takes them from the one around it, and by itself from its caller", () => {
     const library = {
       types: {
         u8,
         Leaf,
-        Field: {
+        Pair: {
           type: "struct",
-          vars: ["$n"],
-          fields: { n: { at: 0, type: "u8", value: "$n" }, leaf: { at: 1, type: "Leaf" } },
-        },
-        Hook: {
-          type: "struct",
-          vars: ["$n"],
-          onLayout: "one_less",
-          fields: { leaf: { at: 0, type: "Leaf" } },
-        },
-        S: {
-          type: "struct",
-          vars: ["$n"],
+          vars: ["$n", "$second_at"],
           fields: {
-            n: { at: 0, type: "u8", value: "$n" },
-            field: { at: 1, type: "Field", size: 2 },
-            hook: { at: 3, type: "Hook", size: 2 },
-            leaf: { at: 5, type: "Leaf" },
+            first: { at: 0, type: "Leaf" },
+            second: { at: "$second_at", type: "Leaf" },
           },
         },
       },
     } as const
-    const hooks = {
-      one_less: ({ $n = 2 }: { readonly $n?: number }): { $n: number } => ({ $n: $n - 1 }),
+    const bytes = new Uint8Array([1, 2, 0, 3, 4])
+    const { Leaf: One, Pair } = bind(library, standard)
+    const vars = { $n: 2, $second_at: 3 }
+    const pair = { first: { data: [1, 2] }, second: { data: [3, 4] } }
+    expect(decode(new Pair(bytes, vars))).toEqual(pair)
+    for (const shape of [object, json] as const) {
+      expect(bind(library, standard, shape).Pair.read(bytes, vars)).toEqual(pair)
     }
-    const { S, Hook } = bind(library, { types, hooks })
-    const s = new S(new Uint8Array([3, 1, 10, 20, 21, 30, 31, 32]))
-    expect(decode(s)).toEqual({
-      n: 3,
-      field: { n: 1, leaf: { data: [10] } },
-      hook: { leaf: { data: [20, 21] } },
-      leaf: { data: [30, 31, 32] },
-    })
-    // With a hook, a struct may do without
-    expect(new Hook(new Uint8Array([7])).leaf.data.length).toBe(1)
-    expect(new Hook(new Uint8Array([7, 8]), { $n: 3 }).leaf.data.length).toBe(2)
-    // A field's is not what the struct around it has: leaving it out would hide a mistake
-    expect(decode(S.alloc({ $n: 3, field: { $n: 1 } })).field.n).toBe(1)
+    // What a leaf takes from its pair is not given again
+    expect(structBytes(Pair.alloc(vars)).length).toBe(5)
+    // @ts-expect-error the pair takes no leaves
+    expect(() => Pair.alloc({ ...vars, first: { $n: 1 } })).toThrow(/Pair does not take first/)
+
+    const three = bytes.subarray(0, 3)
+    expect([...new One(three, { $n: 3 }).data]).toEqual([1, 2, 0])
+    expect([...One.read(three, { $n: 3 }).data]).toEqual([1, 2, 0])
+    expect([...One.readPrefix(bytes, { $n: 1 }).data]).toEqual([1])
+    expect(One.alloc({ $n: 3 }).data.length).toBe(3)
+    class Sum extends One {
+      get sum(): number {
+        return [...this.data].reduce((a, b) => a + b, 0)
+      }
+    }
+    expect([new Sum(three, { $n: 3 }).sum, Sum.alloc({ $n: 3 }).sum]).toEqual([3, 0])
+    // @ts-expect-error it needs it
+    expect(() => new One(three)).toThrow(/Leaf needs \$n/)
     // @ts-expect-error a type error too
-    expect(() => S.alloc({ $n: 3 })).toThrow(/Field needs \$n/)
-    // @ts-expect-error a leaf takes it from the struct
-    expect(() => S.alloc({ $n: 3, field: { $n: 1, leaf: { $n: 1 } } })).toThrow(
-      /does not take leaf|takes from what it is in/,
-    )
+    expect(() => One.alloc({})).toThrow(/Leaf needs \$n/)
+    // @ts-expect-error and nothing else
+    expect(() => new One(three, { $n: 3, $m: 1 })).toThrow(/Leaf does not take \$m/)
+    // @ts-expect-error a number
+    expect(() => new One(three, { $n: "3" })).toThrow(/given 3 as \$n, not a number/)
   })
 
-  test("so each struct in between lists it", () => {
-    const Leaf = {
-      type: "struct",
-      vars: ["$n"],
-      fields: { data: { at: 0, type: "bytes", size: "$n" } },
-    }
-    const n = { at: 0, type: "u8", value: "$n" }
+  test("a hook reads them, and what it places has them, or what it gives instead", () => {
+    const library = {
+      types: {
+        u8,
+        Leaf,
+        S: {
+          type: "struct",
+          vars: ["$n", "$space"],
+          onLayout: "leaves",
+          fields: {
+            same: { at: "onLayout", type: "Leaf" },
+            less: { at: "onLayout", type: "Leaf" },
+            fixed: { at: 0, type: "Leaf" },
+          },
+        },
+      },
+    } as const
+    const { S } = bind(library, {
+      types,
+      hooks: {
+        leaves({ fields: { same, less, fixed }, vars }) {
+          expectTypeOf(vars).toEqualTypeOf<{ readonly $n: number; readonly $space: number }>()
+          expect(vars).toEqual({ $n: 2, $space: 6 })
+          const { end } = same.place({ at: fixed.end })
+          less.place({ at: end, vars: { $n: vars.$n - 1 } })
+          return { end: vars.$space }
+        },
+      },
+    })
+    const s = new S(new Uint8Array([1, 2, 3, 4, 5, 6]), { $n: 2 })
+    expect(decode(s)).toEqual({
+      same: { data: [3, 4] },
+      less: { data: [5] },
+      fixed: { data: [1, 2] },
+    })
+    expect(structByteLength(S.alloc({ $n: 2, $space: 6 }))).toBe(6)
+    // @ts-expect-error by itself, a struct's space is for its caller to say
+    expect(() => S.alloc({ $n: 2 })).toThrow(/S needs \$space/)
+  })
+
+  test("so each struct in between lists it, unless a hook gives it", () => {
     const fails = (more: object, error: RegExp) => {
       const library = { types: { ...standardTypes, Leaf, ...more } } as unknown as Library
       expect(() => bind(library, standard as never, object)).toThrow(error)
@@ -1054,7 +1131,7 @@ describe("a var starts with its value in the struct around it", () => {
       /S\.leaf is a Leaf, which needs \$n, so S must list that in its vars too/,
     )
     const Middle = { type: "struct", fields: { leaf: { at: 0, type: "Leaf" } } }
-    const S = { type: "struct", vars: ["$n"], fields: { n, middle: { at: 1, type: "Middle" } } }
+    const S = { type: "struct", vars: ["$n"], fields: { middle: { at: 1, type: "Middle" } } }
     fails({ Middle, S }, /Middle\.leaf is a Leaf, which needs \$n, so Middle must list/)
     fails({ All: { type: "array", of: "Leaf" } }, /an array with a name has no vars/)
     // another name for one is not a use of it
@@ -1068,14 +1145,12 @@ describe("a var starts with its value in the struct around it", () => {
 describe("alloc", () => {
   const { Packet } = bind(packets, environment)
   const params = {
-    $count: 2,
-    $width: 1,
-    $names_size: 7,
     $space: 32,
-    names: [{ $n: 2 }, { $n: 3 }],
+    info: { count: 2, width: 1, names_size: 7 },
+    names: [{ n: 2 }, { n: 3 }],
   }
 
-  test("makes a struct from the vars that its fields hold, and the caller fills in the rest", () => {
+  test("makes a struct from its read-only fields, and the caller fills in the rest", () => {
     const p = Packet.alloc(params)
     expect(p).toBeInstanceOf(Packet)
     expect(structByteLength(p)).toBe(32)
@@ -1103,23 +1178,24 @@ describe("alloc", () => {
 
   test("what it takes is typed from the library and the environment", () => {
     type Params = NonNullable<Parameters<typeof Packet.alloc>[0]>
-    // What the hook gives can come from a struct around it, so it may be given
-    expectTypeOf<Pick<Params, "$count" | "$width" | "$space" | "names">>().toEqualTypeOf<{
-      readonly $count: number
-      readonly $width: number
+    expectTypeOf<Params>().toEqualTypeOf<{
       readonly $space: number
-      readonly names: readonly { readonly $n: number }[]
+      readonly info: {
+        readonly count: number
+        readonly width: number
+        readonly names_size: number
+      }
+      readonly names: readonly { readonly n: number }[]
     }>()
-    expectTypeOf<Params["$tags_at"]>().toEqualTypeOf<number | undefined>()
     const { Point, Name } = bind(packets, environment)
     expect(structByteLength(Point.alloc())).toBe(2)
-    expectTypeOf(Name.alloc({ $n: 1 }).text).toBeString()
+    expectTypeOf(Name.alloc({ n: 1 }).text).toBeString()
     // @ts-expect-error a param is missing
-    expect(() => Name.alloc({})).toThrow(/Name needs \$n/)
+    expect(() => Name.alloc({})).toThrow(/Name needs n/)
     // @ts-expect-error it takes none
-    expect(() => Name.alloc()).toThrow(/Name needs \$n/)
+    expect(() => Name.alloc()).toThrow(/Name needs n/)
     // @ts-expect-error not a param: other fields are set on the view
-    expect(() => Name.alloc({ $n: 1, text: "a" })).toThrow(/Name does not take text/)
+    expect(() => Name.alloc({ n: 1, text: "a" })).toThrow(/Name does not take text/)
   })
 
   test("a class that extends one makes its own", () => {
@@ -1141,26 +1217,26 @@ describe("alloc", () => {
     )
     expect(() => Packet.alloc({ ...params, $space: 20 })).toThrow(RangeError)
     expect(() => Packet.alloc({ ...params, $space: -1 })).toThrow(/not a non-negative integer/)
-    expect(() => Packet.alloc({ ...params, names: [{ $n: 2 }] })).toThrow(
-      /names has 2 items|Name needs \$n/,
+    expect(() => Packet.alloc({ ...params, names: [{ n: 2 }] })).toThrow(
+      /names has 2 items|Name needs n/,
     )
     // more than its field can hold
     const { Name } = bind(packets, environment)
-    expect(() => Name.alloc({ $n: 300 })).toThrow(/n cannot hold 300/)
-    expect(() => Name.alloc({ $n: 1.5 })).toThrow(RangeError)
+    expect(() => Name.alloc({ n: 300 })).toThrow(/n cannot hold 300/)
+    expect(() => Name.alloc({ n: 1.5 })).toThrow(RangeError)
   })
 
   test("IPv4 and BMP", () => {
     const { Ipv4 } = bind(ipv4, ipv4Environment)
-    const packet = Ipv4.alloc({ $version_ihl: 0x46, $total_length: 28 })
+    const packet = Ipv4.alloc({ version_ihl: 0x46, total_length: 28 })
     expect([packet.options.length, packet.payload.length]).toEqual([4, 4])
     packet.options.set([9, 8, 7, 6])
     packet.payload.set([1, 2, 3, 4])
     expect(structBytes(packet)).toEqual(ipv4Bytes)
-    expect(() => Ipv4.alloc({ $version_ihl: 0x46, $total_length: 20 })).toThrow(RangeError)
+    expect(() => Ipv4.alloc({ version_ihl: 0x46, total_length: 20 })).toThrow(RangeError)
 
     const { Bitmap } = bind(bmp, bmpEnvironment)
-    const image = Bitmap.alloc({ $pixel_offset: 54, $width: 3, $height: 2 })
+    const image = Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 3, height: 2 } })
     expect([image.file.magic, image.info.planes]).toEqual([0x4d42, 1])
     encode(image, decode(new Bitmap(bmpBytes)) as never)
     // the padding of a row is not in any field
@@ -1171,7 +1247,6 @@ describe("alloc", () => {
 
 describe("check and update", () => {
   const { types } = standard
-  const u8 = { size: 1 }
   const sum = (covered: Uint8Array) => covered.reduce((a, b) => (a + b) & 0xff, 0)
 
   test("list what does not hold by path, in items and nested structs too", () => {
@@ -1277,20 +1352,18 @@ describe("check and update", () => {
     expect(() => update(view)).toThrow(/hook sum gives another value for sum each time/)
   })
 
-  test("a field that the layout reads is checked, but not written", () => {
+  test("a read-only field is checked, but not written", () => {
     const S = {
       type: "struct",
-      vars: ["$n"],
       onFinish: "four",
-      fields: {
-        n: { at: 0, type: "u8", value: "$n" },
-        data: { at: 1, type: "utf8", size: "$n" },
-      },
+      fields: { n: { at: 0, type: "u8", readonly: true } },
     } as const
-    const library = { types: { u8, utf8: {}, S } } as const
-    const s = bind(library, { types, hooks: { four: () => ({ n: 4 }) } }).S.alloc({ $n: 2 })
+    const { S: Bound } = bind({ types: { u8, S } }, { types, hooks: { four: () => ({ n: 4 }) } })
+    const s = Bound.alloc({ n: 2 })
     expect(check(update(s))).toEqual(["n"])
-    expect([s.n, s.data.length]).toEqual([2, 0])
+    expect(s.n).toBe(2)
+    // @ts-expect-error so making one takes it, though no layout reads it
+    expect(() => Bound.alloc()).toThrow(/S needs n/)
   })
 
   test("a hook gives values of the struct's own fields", () => {
@@ -1339,8 +1412,8 @@ describe("check and update", () => {
     }
     expect(bytesOf(fixed("bytes", "89504e47", { size: 4 }))).toEqual([0x89, 0x50, 0x4e, 0x47])
     expect(bytesOf(fixed("utf8", "RIFF", { size: 4 }))).toEqual([0x52, 0x49, 0x46, 0x46])
-    // One `$` is for a var
-    expect(bytesOf(fixed("utf8", "$$x", { size: 2 }))).toEqual([0x24, 0x78])
+    // It is never taken for a var
+    expect(bytesOf(fixed("utf8", "$x", { size: 2 }))).toEqual([0x24, 0x78])
     expect(bytesOf(fixed("u64le", "18446744073709551615"))).toEqual(Array(8).fill(255))
     expect(bytesOf(fixed("i64le", -2))).toEqual([254, ...Array<number>(7).fill(255)])
     expect(bytesOf(fixed("f32be", 0.1))).toEqual([0x3d, 0xcc, 0xcc, 0xcd])
@@ -1378,7 +1451,7 @@ describe("binding checks a library", () => {
     expect(() => bind(packets, { ...environment, types })).toThrow(/no basic type u8/)
     // @ts-expect-error a hook is missing
     expect(() => bind(packets, { types: environment.types, hooks: {} })).toThrow(
-      /no hook packet_layout, which Packet names/,
+      /no hook name_text, which Name names/,
     )
   })
 
@@ -1407,11 +1480,11 @@ describe("binding checks a library", () => {
   })
 
   test("sizes and positions are numbers or the vars that a struct lists", () => {
-    const n = { at: 0, type: "u8", value: "$n" }
     const S = (fields: object, vars?: unknown) => ({ S: { type: "struct", fields, vars } })
     const data = (size: unknown) => ({ at: 1, type: "bytes", size })
     fails(S({ data: data("$n") }), /data reads \$n, which is not one of the vars of S/)
     fails(S({ n, data: data("n") }, ["$n"]), /data reads n, which is not one of the vars of S/)
+    fails(S({ data: data("onLayout") }), /data reads onLayout, which is not one of the vars/)
     fails(
       S({ n, data: data({ end: "n" }) }, ["$n"]),
       /is {"end":"n"}, not a number or the name of a var/,
@@ -1421,39 +1494,17 @@ describe("binding checks a library", () => {
       fails(S({ n }, [name]), /which is not a name that starts with \$/)
     }
     const misspelled = {
-      types: { u8: { size: 1 }, S: { type: "struct", vars: ["n"], fields: {} } },
+      types: { u8, S: { type: "struct", vars: ["n"], fields: {} } },
     } as const
     // @ts-expect-error a type error too
     expect(() => bind(misspelled, standard)).toThrow(/starts with \$/)
-  })
-
-  test("a var is held by one field, in a fixed place", () => {
-    const n = { at: 0, type: "u8", value: "$n" }
-    const failsWith = (fields: object, error: RegExp) =>
-      fails({ S: { type: "struct", fields, vars: ["$n", "$space"] } }, error)
-    fails({ S: { type: "struct", fields: { n } } }, /S\.n holds \$n, which is not one of the vars/)
-    failsWith({ n, m: { ...n, at: 1 } }, /S\.m holds \$n, but n does already/)
-    failsWith({ n: { ...n, value: "$space" } }, /holds \$space, which a struct's place gives/)
-    failsWith({ n: { ...n, optional: true } }, /S\.n holds \$n, but where it is depends on/)
-    failsWith({ n: { ...n, type: "utf8" } }, /depends on the bytes/)
-    failsWith({ n: { ...n, at: "$space" } }, /depends on the bytes/)
-    // in a struct written in place too, but not in an item, which has one for each
-    const part = { at: 0, type: "struct", fields: { n } }
-    failsWith({ in: part, n: { ...n, at: 1 } }, /S\.n holds \$n, but in\.n does already/)
-    failsWith({ in: { ...part, at: "$space" } }, /S\.in\.n holds \$n, but where it is/)
-    const items = { type: "struct", fields: { n } }
-    failsWith({ all: { at: 0, type: "array", of: items } }, /each would have one/)
-    failsWith(
-      { all: { at: 0, type: "array", of: { type: "u8", value: "$n" } } },
-      /only a field can/,
-    )
-    fails({ N: { type: "u8", value: "$n" } }, /N holds \$n, which only a field can/)
-    const inner = { ...part, vars: ["$n"] }
-    fails({ S: { type: "struct", fields: { in: inner } } }, /S\.in lists vars, but it has no name/)
-    const all = { at: 0, type: "array", of: { ...items, vars: ["$n"] } }
-    fails({ S: { type: "struct", fields: { all } } }, /S\.all\[\] lists vars, .* give it one/)
+    // and nothing else starts like one
+    fails(S({ $n: n }), /S has a field named \$n: names that start with \$ are vars/)
+    const inner = { at: 0, type: "struct", vars: ["$n"], fields: { n } }
+    fails(S({ in: inner }), /S\.in lists vars, but it has no name: give it one/)
+    fails(S({ all: { at: 0, type: "array", of: { ...inner, at: undefined } } }), /S\.all\[\] lists/)
     const plain = { at: 0, type: "struct", readonly: true, fields: {} }
-    fails({ S: { type: "struct", fields: { plain } } }, /only a value can/)
+    fails(S({ plain }), /only a value can/)
   })
 
   test("a struct whose layout depends on its space lists it", () => {
@@ -1503,9 +1554,11 @@ describe("binding checks a library", () => {
     const S = (fields: object, vars?: string[]) => ({ S: { type: "struct", fields, vars } })
     fails(S({ a: { type: "u8" } }), /S\.a does not say where it starts.* "at": 0$/)
     fails(S({ a, b: { type: "u8" } }), /S\.b does not say .* Right after a is "at": 2$/)
-    const n = { at: 0, type: "u8", value: "$n" }
     const text = { at: 1, type: "utf8", size: "$n" }
-    fails(S({ n, text, b: { type: "u8" } }, ["$n"]), /S\.b .* a var, which the onLayout hook/)
+    fails(
+      S({ n, text, b: { type: "u8" } }, ["$n"]),
+      /S\.b .* "at": "onLayout" leaves it to the struct's hook/,
+    )
     const inner = { type: "struct", fields: { a, b: { type: "u8" } } }
     fails(S({ in: { at: 0, ...inner } }), /S\.in\.b does not say/)
     fails(S({ all: { at: 0, type: "array", of: inner } }), /S\.all\[\]\.b does not say/)
@@ -1528,7 +1581,7 @@ describe("binding checks a library", () => {
     // only a field has a place
     fails({ A: { type: "u8", at: 0 } }, /A has at, which/)
     fails({ A: { type: "array", of: "u8", size: 4 } }, /A has size, which/)
-    fails({ A: { type: "bytes", size: "$n" } }, /only a field's can depend on the bytes/)
+    fails({ A: { type: "bytes", size: "$n" } }, /only a field's can be a var/)
     fails({ A: { value: 1 } }, /A has value, which a declaration without a type/)
     fails({ A: { fields: {} } }, /A has fields, which a declaration without a type/)
     fails({ struct: { size: 1 } }, /it is a kind of type/)
@@ -1585,7 +1638,6 @@ describe("binding checks a library", () => {
     )
     // in whichever order they are listed
     fails({ S: { type: "struct", fields: { b: u8(1), a } } }, /S\.b is at 1, which is in a/)
-    const n = { ...u8(0), value: "$n" }
     const text = { at: 1, type: "utf8", size: "$n" }
     fails(
       { S: { type: "struct", vars: ["$n"], fields: { n, text, z: u8(4) } } },

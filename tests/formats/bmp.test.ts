@@ -116,7 +116,7 @@ describe("BMP", () => {
   })
 
   test("alloc makes an image of the size given, and writes the constants", () => {
-    const bmp = Bitmap.alloc({ $pixel_offset: 54, $width: 2, $height: 2 })
+    const bmp = Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, height: 2 } })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)

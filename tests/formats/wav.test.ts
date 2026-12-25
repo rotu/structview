@@ -73,7 +73,7 @@ describe("WAV", () => {
   })
 
   test("alloc makes a file from the channels, the bytes per frame, and the data's size", () => {
-    const wav = Wave.alloc({ $channels: 2, $block_align: 4, $data_size: 12 })
+    const wav = Wave.alloc({ format: { channels: 2, block_align: 4 }, data_size: 12 })
     expect(structByteLength(wav)).toBe(44 + 12)
     expect([wav.format.channels, wav.format.block_align, wav.data_size]).toEqual([2, 4, 12])
     expect(wav.frames.length).toBe(3)

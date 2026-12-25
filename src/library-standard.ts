@@ -27,6 +27,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
+import type { ContextOf } from "./library.ts"
 import type { ScalarType } from "./types.ts"
 
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
@@ -218,3 +219,32 @@ export const standardTypes = {
   utf8: {},
   cstring: {},
 } as const
+
+/**
+ * What the `onLayout` hook of a struct is given, with the types of the ready-made environment: for
+ * a hook that is written apart from the call to `bind`, in a schema file
+ *
+ * @example
+ *   export const hooks = {
+ *     length_prefixed(c: LayoutContext<typeof library, "Text">): LayoutEnd {
+ *       const { length, data } = c.fields
+ *       return { end: data.place({ at: length.end, size: length.value }).end }
+ *     },
+ *   }
+ *
+ * @template L The library
+ * @template Name The struct's name, or those of each that shares the hook
+ * @template Types Other basic types that the library uses, which are the format's own
+ */
+export type LayoutContext<L, Name extends TypeName<L>, Types = {}> = L extends {
+  readonly types: infer T
+}
+  ? Name extends keyof T
+    ? ContextOf<
+        L,
+        { readonly types: Types & Omit<(typeof standard)["types"], keyof Types> },
+        T[Name]
+      >
+    : never
+  : never
+type TypeName<L> = L extends { readonly types: infer T } ? keyof T : never

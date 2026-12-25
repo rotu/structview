@@ -22,7 +22,7 @@ import {
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
   readonly name: string
-  /** Whether the layout reads it, so that it is read-only and nothing writes it once it is made */
+  /** Whether it is decided when the struct is made: it is read-only, and nothing writes it later */
   readonly isStatic: boolean
   /** Its value in a struct: `undefined` for an optional member that is not there */
   readonly get: (struct: Frame) => unknown
@@ -126,8 +126,7 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 /** A member that is there */
 function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, index, plan, holds, constOffset, constSize } = e
-  const isStatic = holds !== undefined
+  const { name, index, plan, isStatic, constOffset, constSize } = e
   const startOf: (struct: Frame) => number =
     constOffset === undefined
       ? (struct) => struct.byteOffset + struct.offsets![index]!
@@ -147,9 +146,18 @@ function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan,
     }
   }
   const { type } = plan
-  // One that the layout read keeps the value it had then
-  if (holds !== undefined) return { name, isStatic, get: (struct) => struct.scope[holds] }
   const get = (struct: Frame) => type.read(struct.dataView, startOf(struct), sizeOf(struct))
+  // One that the layout read keeps the value it had then
+  if (isStatic) {
+    return {
+      name,
+      isStatic,
+      get(struct) {
+        const known = struct.values?.[index]
+        return known === undefined ? get(struct) : known
+      },
+    }
+  }
   if (e.readOnly) return { name, isStatic, get }
   return {
     name,

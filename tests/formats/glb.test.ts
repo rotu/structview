@@ -132,9 +132,9 @@ describe("GLB", () => {
     const text = JSON.stringify(asset)
     const jsonLength = Math.ceil(text.length / 4) * 4
     const glb = Glb.alloc({
-      $length: 12 + 8 + jsonLength + 8 + 48,
-      $json_length: jsonLength,
-      chunks: [{ $length: 48 }],
+      length: 12 + 8 + jsonLength + 8 + 48,
+      json: { length: jsonLength },
+      chunks: [{ length: 48 }],
     })
     glb.json.data = text // padded with spaces
     const buffer = glb.chunks.item(0)
@@ -142,13 +142,12 @@ describe("GLB", () => {
     buffer.data.set(vertexBytes())
     expect(structBytes(glb)).toEqual(triangle)
     // with no buffer, it says so
-    expect(Glb.alloc({ $length: 20, $json_length: 0, chunks: [] }).chunks.length).toBe(0)
+    expect(Glb.alloc({ length: 20, json: { length: 0 }, chunks: [] }).chunks.length).toBe(0)
     // @ts-expect-error the chunks need their sizes
-    expect(() => Glb.alloc({ $length: 20, $json_length: 0 })).toThrow(/chunks has 0 items/)
-    // A chunk has a `$length` of its own, so it does not get the file's when that is left out
+    expect(() => Glb.alloc({ length: 20, json: { length: 0 } })).toThrow(/chunks has 0 items/)
     // @ts-expect-error a type error too
-    expect(() => Glb.alloc({ $length: 28, $json_length: 0, chunks: [{}] })).toThrow(
-      /Chunk needs \$length/,
+    expect(() => Glb.alloc({ length: 28, json: { length: 0 }, chunks: [{}] })).toThrow(
+      /Chunk needs length/,
     )
     expect(() => (glb.json.data = `${text}      `)).toThrow(/too long/)
   })

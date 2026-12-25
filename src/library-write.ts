@@ -16,10 +16,8 @@ import {
   sizeOf,
   startIn,
   type BasicPlan,
-  type Draft,
   type Entry,
   type Frame,
-  type Scope,
   type StructPlan,
   type Write,
 } from "./library-plan.ts"
@@ -33,111 +31,28 @@ export function allocate(plan: StructPlan, params: object = {}): Allocated {
   /** What a struct around it would give */
   const vars: Record<string, unknown> = {}
   let space = Infinity
-  for (const { name, from } of plan.vars) {
-    if (from === "space") {
-      if (own[name] === undefined) throw new TypeError(`${plan.path} needs ${name}`)
-      space = sizeOf(own[name], `The ${name} of ${plan.path}`)
-      delete own[name]
-    } else if (from === "context" && own[name] !== undefined) {
-      vars[name] = own[name]
-      delete own[name]
-    }
+  for (const name of plan.vars) {
+    if (own[name] === undefined) throw new TypeError(`${plan.path} needs ${name}`)
+    if (name === SPACE) space = sizeOf(own[name], `The ${name} of ${plan.path}`)
+    else vars[name] = own[name]
+    delete own[name]
   }
   const outer = callerScope(plan, vars)
-  const { byteLength, writes } = layOut(plan, own, space, outer)
+  const writes: Write[] = []
+  const { byteLength } = frameOf(plan, NO_BYTES, 0, space, outer, { params: own, writes })
   if (space !== Infinity && byteLength !== space) {
     throw new RangeError(`${plan.path} is ${byteLength} bytes, but its ${SPACE} is ${space}`)
   }
   const bytes = new Uint8Array(byteLength)
-  for (const { entry, type, start, size, value } of writes) {
-    bytes.set(encodeExactly(type, value, size, entry.path), start)
-  }
+  for (const write of writes) bytes.set(write.bytes, write.start)
   if (plan.expects) {
     complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, outer), "", false)
   }
   return { bytes, vars }
 }
 
-/** What is placed the first time round, before anything is */
-const NOTHING: Pick<Draft, "writes" | "end"> = { writes: [], end: 0 }
-
-/** Zeros after what is placed, for a hook to read what it has found the place of, but not yet put */
-const SPARE = 1 << 16
-
-/**
- * Work out where everything in a new struct is: the same walk as for reading, but with what is
- * given in place of bytes that are not there yet.
- *
- * An `onLayout` hook can read those, so it may take a few rounds. In each, hooks read what the
- * round before placed, and 0 for the rest. A hook that knows where one part is finds its length
- * there in the next round, and so where the part after it is, until everything stays where it was.
- */
-function layOut(
-  plan: StructPlan,
-  params: object,
-  space: number,
-  outer: Scope,
-): { readonly byteLength: number; readonly writes: readonly Write[] } {
-  let before = NOTHING
-  for (let round = 1; ; round++) {
-    let known: DataView | undefined
-    const last = before
-    const draft: Draft = {
-      writes: [],
-      end: 0,
-      known: () => (known ??= bytesOf(last, space)),
-    }
-    let byteLength: number | undefined
-    let error: unknown
-    try {
-      ;({ byteLength } = frameOf(plan, EMPTY, 0, space, outer, { params, draft }))
-    } catch (e) {
-      // Perhaps only since a hook read what was not in its place yet: see if the next one differs
-      error = e
-    }
-    // No hook read anything, or they would read the same again
-    if (known === undefined || isSameDraft(before, draft)) {
-      if (byteLength === undefined) throw error
-      return { byteLength, writes: draft.writes }
-    }
-    // Each round finds the place of one more part, at least
-    if (draft.writes.length + 2 < round) {
-      throw new TypeError(
-        `The layout of ${plan.path} depends on itself: its hooks read what they give the place of`,
-        { cause: error },
-      )
-    }
-    before = draft
-  }
-}
-
-const EMPTY = new DataView(new ArrayBuffer(0))
-
-/** The bytes of a struct that is being made, as far as they are known */
-function bytesOf({ writes, end }: Pick<Draft, "writes" | "end">, space: number): DataView {
-  const bytes = new Uint8Array(space === Infinity ? end + SPARE : space)
-  for (const { entry, type, start, size, value } of writes) {
-    if (bytes.length < start + size) continue
-    try {
-      bytes.set(encodeExactly(type, value, size, entry.path), start)
-    } catch (e) {
-      // Its place may not have its size yet
-      if (entry.constSize !== undefined) throw e
-    }
-  }
-  return new DataView(bytes.buffer)
-}
-
-function isSameDraft(a: Pick<Draft, "writes" | "end">, b: Draft): boolean {
-  return (
-    a.end === b.end &&
-    a.writes.length === b.writes.length &&
-    a.writes.every(({ entry, start, size }, i) => {
-      const other = b.writes[i]!
-      return entry === other.entry && start === other.start && size === other.size
-    })
-  )
-}
+/** What a struct that is being made has: everything is read from what it is made from */
+const NO_BYTES = new DataView(new ArrayBuffer(0))
 
 /**
  * Which fields do not hold what they should, by path: `["points.0.kind", "sum"]`
@@ -154,7 +69,7 @@ export function check(view: Struct): string[] {
 /**
  * Write every field whose value is fixed, or given by the `onFinish` hook of the struct it is in:
  * that of a struct in another first. A hook runs until what it gives stays the same, so one of the
- * fields it gives can depend on another. One that the layout reads is left as it is, for `check` to
+ * fields it gives can depend on another. One that is read-only is left as it is, for `check` to
  * report.
  *
  * @returns `view`
@@ -263,9 +178,9 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
   if (!all) return
   for (let round = 0; ; round++) {
     const finished = finishedBy(frame)
-    // Not one that the layout reads: that is settled
+    // Not one that was decided when the struct was made
     const wrong = fields
-      .filter(({ entry }) => entry!.holds === undefined && finished.has(entry))
+      .filter(({ entry }) => !entry!.isStatic && finished.has(entry))
       .filter((p) => finished.get(p.entry) !== undefined && !holds(p, finished.get(p.entry)))
     if (wrong.length === 0) return
     // Each round settles one more of those that depend on one another, at least

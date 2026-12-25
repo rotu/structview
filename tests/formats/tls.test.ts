@@ -42,36 +42,36 @@ describe("TLS ClientHello", () => {
     expect([hello.type, hello.length, structByteLength(hello)]).toEqual([1, 192, 196])
     expect(hello.random).toEqual(example.subarray(6, 38))
     expect(hello.legacy_session_id.data.length).toBe(0)
-    expect([...hello.cipher_suites.items]).toEqual([0x1301, 0x1303, 0x1302])
+    expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])
     expect([...hello.legacy_compression_methods.data]).toEqual([0])
-    const extensions = [...hello.extensions.items]
+    const extensions = [...hello.extensions.data]
     expect(extensions.map((e) => e.type)).toEqual([0, 0xff01, 10, 35, 51, 43, 13, 45, 28])
     expect(new TextDecoder().decode(extensions[0]!.data.subarray(5))).toBe("server")
-    expectTypeOf(hello.cipher_suites.items.item(0)).toBeNumber()
+    expectTypeOf(hello.cipher_suites.data.item(0)).toBeNumber()
   })
 
   test("a longer part moves those after it", () => {
     const hello = new ClientHello(withSessionId())
     expect(hello.legacy_session_id.data.length).toBe(32)
-    expect([...hello.cipher_suites.items]).toEqual([0x1301, 0x1303, 0x1302])
-    expect(hello.extensions.items.length).toBe(9)
+    expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])
+    expect(hello.extensions.data.length).toBe(9)
   })
 
-  test("alloc takes the length of each part, and finds where that puts them", () => {
+  test("alloc takes the length of each part, and puts each after the one before", () => {
     for (const bytes of [example, withSessionId()]) {
       const hello = new ClientHello(bytes)
       const copy = ClientHello.alloc({
-        $length: hello.length,
-        legacy_session_id: { $length: hello.legacy_session_id.length },
-        cipher_suites: { $size: 6 },
-        legacy_compression_methods: { $length: 1 },
+        length: hello.length,
+        legacy_session_id: { length: hello.legacy_session_id.length },
+        cipher_suites: { length: 6 },
+        legacy_compression_methods: { length: 1 },
         extensions: {
-          $size: 145,
-          items: [...hello.extensions.items].map((e) => ({ $length: e.length })),
+          length: 145,
+          data: [...hello.extensions.data].map((e) => ({ length: e.length })),
         },
       })
-      expect([...copy.extensions.items].map((e) => e.length)).toEqual(
-        [...hello.extensions.items].map((e) => e.length),
+      expect([...copy.extensions.data].map((e) => e.length)).toEqual(
+        [...hello.extensions.data].map((e) => e.length),
       )
       encode(copy, decode(hello))
       expect(structBytes(copy)).toEqual(bytes)
@@ -80,17 +80,17 @@ describe("TLS ClientHello", () => {
 
   test("lengths that do not add up are an error", () => {
     const parts = {
-      legacy_session_id: { $length: 0 },
-      cipher_suites: { $size: 2 },
-      legacy_compression_methods: { $length: 1 },
-      extensions: { $size: 0, items: [] },
+      legacy_session_id: { length: 0 },
+      cipher_suites: { length: 2 },
+      legacy_compression_methods: { length: 1 },
+      extensions: { length: 0, data: [] },
     }
     // 2 + 32 + 1 + (2 + 2) + (1 + 1) + 2
-    expect(structByteLength(ClientHello.alloc({ $length: 43, ...parts }))).toBe(47)
-    expect(() => ClientHello.alloc({ $length: 44, ...parts })).toThrow(
+    expect(structByteLength(ClientHello.alloc({ length: 43, ...parts }))).toBe(47)
+    expect(() => ClientHello.alloc({ length: 44, ...parts })).toThrow(
       /extensions is 2 bytes, but its place is 3/,
     )
-    expect(() => ClientHello.alloc({ $length: 42, ...parts })).toThrow(RangeError)
+    expect(() => ClientHello.alloc({ length: 42, ...parts })).toThrow(RangeError)
     const bytes = example.slice()
     bytes[3]! -= 1
     expect(() => ClientHello.readPrefix(bytes)).toThrow(RangeError)

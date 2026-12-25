@@ -5,7 +5,6 @@ import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
 import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
 import { rememberViews, structView, type ShapedInterpretation } from "./library-shapes.ts"
 import type {
-  ContextFor,
   Environment,
   EnvironmentFor,
   KindOf,
@@ -17,6 +16,7 @@ import type {
   Shape,
   StructSource,
   TypesFor,
+  VarsFor,
 } from "./library.ts"
 import { callerScope, frameOf, planLibrary, type Frame, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
@@ -78,9 +78,8 @@ export interface StructClass<View, Params, Vars = {}> {
    * A view of a new struct, with the fields given here and those whose value is fixed written, and
    * the rest 0. Fill those in on the view, and then `update` it.
    *
-   * @param params The vars that its fields hold, its `$space` if it lists that, and those it takes
-   *   from a struct that it is in; and what its members need, by the member's name: for an array, a
-   *   list with that of each item
+   * @param params Its read-only fields, by name; what the structs and arrays in it need, by the
+   *   member's name: for an array, a list with that of each item; and its vars
    * @throws {TypeError} If one is missing, or is not one that it takes
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
@@ -97,9 +96,9 @@ export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
         K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never
       ]: S extends "view"
         ? KindOf<L, T[K]> extends "struct"
-          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>, ContextFor<L, K>>
+          ? StructClass<Reads<L, E, K, S>, ParamsFor<L, E, K>, VarsFor<L, K>>
           : Reader<Reads<L, E, K, S>>
-        : Reader<Reads<L, E, K, S>, ContextFor<L, K>>
+        : Reader<Reads<L, E, K, S>, VarsFor<L, K>>
     }
   : never
 
@@ -108,7 +107,7 @@ export type BoundUnknown<L> = L extends { readonly types: infer T }
   ? {
       readonly [K in keyof T as KindOf<L, T[K]> extends "struct" | "array" ? K : never]: Reader<
         unknown,
-        ContextFor<L, K>
+        VarsFor<L, K>
       >
     }
   : never
