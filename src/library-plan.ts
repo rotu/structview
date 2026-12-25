@@ -106,7 +106,7 @@ export interface StructPlan {
   /** Whether paths start from it: it has a name, or is an item of an array */
   readonly root: boolean
   readonly vars: readonly Var[]
-  /** Gives the vars that no field does, from those that have a value */
+  /** Gives the vars that no field does, from those that have a value and the bytes */
   readonly onLayout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
   readonly onFinish: Hook | undefined
@@ -754,8 +754,18 @@ export interface Filling {
    * array, that of each item
    */
   readonly params: unknown
-  /** What to write, once there are bytes: shared by everything in the struct */
+  /** Shared by everything in the struct */
+  readonly draft: Draft
+}
+
+/** What is placed so far of a struct that is being made */
+export interface Draft {
+  /** What to write, once there are bytes */
   readonly writes: Write[]
+  /** Where the last of what is placed ends */
+  end: number
+  /** The bytes that `onLayout` hooks read, as far as they are known */
+  readonly known: () => DataView
 }
 
 export interface Write {
@@ -857,6 +867,9 @@ function structFrame(
         }
       }
     }
+    if (filling !== undefined) {
+      filling.draft.end = Math.max(filling.draft.end, start + offset + Math.max(size, 0))
+    }
     offsets.push(offset)
     sizes.push(size)
     children.push(child)
@@ -902,7 +915,13 @@ function settle(
       scope[name] = value
     }
   }
-  if (plan.onLayout !== undefined) runLayout(plan, plan.onLayout, scope)
+  if (plan.onLayout !== undefined) {
+    const all = filling === undefined ? dataView : filling.draft.known()
+    const from = Math.min(start, all.byteLength)
+    const size = Math.min(space, all.byteLength - from)
+    const data = new DataView(all.buffer, all.byteOffset + from, size)
+    runLayout(plan, plan.onLayout, scope, data)
+  }
   for (const { name } of plan.vars) {
     if (name in scope) continue
     throw new TypeError(
@@ -914,9 +933,14 @@ function settle(
   return scope
 }
 
-/** Give a struct's hook the vars that have a value, and add those that it gives */
-function runLayout(plan: StructPlan, { name, run }: Hook, scope: Record<string, unknown>): void {
-  const given = run({ ...scope })
+/** Give a struct's hook the vars that have a value, and its bytes, and add the vars that it gives */
+function runLayout(
+  plan: StructPlan,
+  { name, run }: Hook,
+  scope: Record<string, unknown>,
+  data: DataView,
+): void {
+  const given = run({ ...scope }, data)
   if (typeof given !== "object" || given === null) {
     throw new TypeError(
       `The hook ${name} must give an object for ${plan.path}, not ${String(given)}`,
@@ -1041,12 +1065,12 @@ function fill(
   start: number,
   size: number,
   scope: Scope,
-  { writes }: Filling,
+  { draft }: Filling,
 ): void {
   const value =
     entry.holds === undefined ? (entry.plan as BasicPlan).fixed?.value : scope[entry.holds]
   if (value === undefined) return
-  writes.push({ entry, type, start, size, value })
+  draft.writes.push({ entry, type, start, size, value })
 }
 
 function checkCount(plan: ArrayPlan, { params }: Filling, count: number): void {

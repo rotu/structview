@@ -139,9 +139,13 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
   ? string extends keyof T // a library whose names are not known
     ? {}
     : {
-        /** Gives the vars that no field holds, by name, from those that have a value */
+        /**
+         * Gives the vars that no field holds, by name, from those that have a value, and the bytes
+         * from the start of the struct: for reading only, and there may be more than are its own
+         */
         readonly [Name in HookName<T[keyof T], "onLayout">]: (
           vars: VarsFor<L, E, WithHook<T, "onLayout", Name>>,
+          data: DataView,
         ) => GivenVars<WithHook<T, "onLayout", Name>>
       } & {
         /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
@@ -160,7 +164,7 @@ export type EnvironmentFor<L, T> = { readonly types: T } & ([
   : {
       /**
        * The functions that structs name as their `onLayout` and `onFinish`. An `onLayout` hook runs
-       * each time a struct is read or made, so it must give the same for the same vars.
+       * each time a struct is read or made, so it must give the same for the same vars and bytes.
        */
       readonly hooks: HooksFor<L, { readonly types: T }>
     })

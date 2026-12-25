@@ -16,16 +16,16 @@ import {
   sizeOf,
   startIn,
   type BasicPlan,
+  type Draft,
   type Entry,
   type Frame,
+  type Scope,
   type StructPlan,
   type Write,
 } from "./library-plan.ts"
 import type { Allocated } from "./library-interpret.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
 import { encodeExactly, encodeValue, sameBytes } from "./library-values.ts"
-
-const NOTHING = new DataView(new ArrayBuffer(0))
 
 /** The bytes of a new struct, with what it is made from and fixed values written, and the rest 0 */
 export function allocate(plan: StructPlan, params: object = {}): Allocated {
@@ -44,10 +44,7 @@ export function allocate(plan: StructPlan, params: object = {}): Allocated {
     }
   }
   const outer = callerScope(plan, vars)
-  // The same walk as for reading, but with what is given in place of bytes that are not there yet
-  const writes: Write[] = []
-  const filling = { params: own, writes }
-  const { byteLength } = frameOf(plan, NOTHING, 0, space, outer, filling)
+  const { byteLength, writes } = layOut(plan, own, space, outer)
   if (space !== Infinity && byteLength !== space) {
     throw new RangeError(`${plan.path} is ${byteLength} bytes, but its ${SPACE} is ${space}`)
   }
@@ -59,6 +56,87 @@ export function allocate(plan: StructPlan, params: object = {}): Allocated {
     complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, outer), "", false)
   }
   return { bytes, vars }
+}
+
+/** What is placed the first time round, before anything is */
+const NOTHING: Pick<Draft, "writes" | "end"> = { writes: [], end: 0 }
+
+/** Zeros after what is placed, for a hook to read what it has found the place of, but not yet put */
+const SPARE = 1 << 16
+
+/**
+ * Work out where everything in a new struct is: the same walk as for reading, but with what is
+ * given in place of bytes that are not there yet.
+ *
+ * An `onLayout` hook can read those, so it may take a few rounds. In each, hooks read what the
+ * round before placed, and 0 for the rest. A hook that knows where one part is finds its length
+ * there in the next round, and so where the part after it is, until everything stays where it was.
+ */
+function layOut(
+  plan: StructPlan,
+  params: object,
+  space: number,
+  outer: Scope,
+): { readonly byteLength: number; readonly writes: readonly Write[] } {
+  let before = NOTHING
+  for (let round = 1; ; round++) {
+    let known: DataView | undefined
+    const last = before
+    const draft: Draft = {
+      writes: [],
+      end: 0,
+      known: () => (known ??= bytesOf(last, space)),
+    }
+    let byteLength: number | undefined
+    let error: unknown
+    try {
+      ;({ byteLength } = frameOf(plan, EMPTY, 0, space, outer, { params, draft }))
+    } catch (e) {
+      // Perhaps only since a hook read what was not in its place yet: see if the next one differs
+      error = e
+    }
+    // No hook read anything, or they would read the same again
+    if (known === undefined || isSameDraft(before, draft)) {
+      if (byteLength === undefined) throw error
+      return { byteLength, writes: draft.writes }
+    }
+    // Each round finds the place of one more part, at least
+    if (draft.writes.length + 2 < round) {
+      throw new TypeError(
+        `The layout of ${plan.path} depends on itself: its hooks read what they give the place of`,
+        { cause: error },
+      )
+    }
+    before = draft
+  }
+}
+
+const EMPTY = new DataView(new ArrayBuffer(0))
+
+/** The bytes of a struct that is being made, as far as they are known */
+function bytesOf({ writes, end }: Pick<Draft, "writes" | "end">, space: number): DataView {
+  const bytes = new Uint8Array(space === Infinity ? end + SPARE : space)
+  for (const { entry, type, start, size, value } of writes) {
+    if (bytes.length < start + size) continue
+    try {
+      bytes.set(encodeExactly(type, value, size, entry.path), start)
+    } catch (e) {
+      // Its place may not have its size yet
+      if (entry.constSize !== undefined) throw e
+    }
+  }
+  return new DataView(bytes.buffer)
+}
+
+function isSameDraft(a: Pick<Draft, "writes" | "end">, b: Draft): boolean {
+  return (
+    a.end === b.end &&
+    a.writes.length === b.writes.length &&
+    a.writes.every(({ entry, start, size }, i) => {
+      const other = b.writes[i]!
+      return entry === other.entry && start === other.start && size === other.size
+    })
+  )
 }
 
 /**

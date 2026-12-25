@@ -753,6 +753,117 @@ describe("a hook", () => {
     expect(() => bind(library, { types, hooks: { halve: () => ({ $haf: 1 }) } })).not.toThrow()
   })
 
+  test("can read the bytes, so it can go through parts that each give their size", () => {
+    const Text = {
+      type: "struct",
+      vars: ["$n"],
+      fields: {
+        n: { at: 0, type: "u8", value: "$n" },
+        text: { at: 1, type: "utf8", size: "$n" },
+      },
+    } as const
+    const people = {
+      types: {
+        u8: { size: 1 },
+        utf8: {},
+        Text,
+        Person: {
+          type: "struct",
+          vars: ["$city_at", "$email_at"],
+          onLayout: "one_after_another",
+          fields: {
+            name: { at: 0, type: "Text" },
+            city: { at: "$city_at", type: "Text" },
+            email: { at: "$email_at", type: "Text" },
+          },
+        },
+        Two: {
+          type: "struct",
+          fields: { people: { at: 0, type: "array", of: "Person", length: 2 } },
+        },
+      },
+    } as const
+    const { Person, Two } = bind(people, {
+      types,
+      hooks: {
+        one_after_another(_vars, data) {
+          expectTypeOf(data).toEqualTypeOf<DataView>()
+          const $city_at = 1 + data.getUint8(0)
+          return { $city_at, $email_at: $city_at + 1 + data.getUint8($city_at) }
+        },
+      },
+    })
+    const texts = ({ name, city, email }: InstanceType<typeof Person>) => [
+      name.text,
+      city.text,
+      email.text,
+    ]
+    const bytes = new Uint8Array([2, 72, 105, 3, 68, 97, 110, 1, 33])
+    expect(texts(new Person(bytes))).toEqual(["Hi", "Dan", "!"])
+    for (let n = 0; n < bytes.length; n++) {
+      expect(() => new Person(bytes.subarray(0, n))).toThrow(RangeError)
+    }
+    // Each is given bytes that start where it does
+    const two = new Two(new Uint8Array([0, 1, 65, 0, ...bytes]))
+    expect([...two.people].map(texts)).toEqual([
+      ["", "A", ""],
+      ["Hi", "Dan", "!"],
+    ])
+
+    // There are no bytes to read when one is made: what is placed first says where the next goes
+    const sizes = (name: number, city: number, email: number) => ({
+      name: { $n: name },
+      city: { $n: city },
+      email: { $n: email },
+    })
+    const person = Person.alloc(sizes(2, 3, 1))
+    encode(person, decode(new Person(bytes)))
+    expect(structBytes(person)).toEqual(bytes)
+    const made = Two.alloc({ people: [sizes(200, 0, 255), sizes(0, 7, 1)] })
+    expect(structByteLength(made)).toBe(3 + 455 + 3 + 8)
+    expect(made.people.item(1).city.n).toBe(7)
+    expect(() => Person.alloc(sizes(2, 300, 1))).toThrow(/cannot hold 300/)
+    // @ts-expect-error each needs its size
+    expect(() => Person.alloc({ name: { $n: 1 }, city: { $n: 1 } })).toThrow(/Text needs \$n/)
+  })
+
+  test("that reads the place it gives, or never finds what it looks for, is an error", () => {
+    const seeking = {
+      types: {
+        u8: { size: 1 },
+        S: {
+          type: "struct",
+          vars: ["$n", "$at"],
+          onLayout: "seek",
+          fields: {
+            n: { at: 0, type: "u8", value: "$n" },
+            in: { at: "$at", type: "Inner" },
+          },
+        },
+        Inner: {
+          type: "struct",
+          vars: ["$m"],
+          fields: { m: { at: 0, type: "u8", value: "$m" } },
+        },
+      },
+    } as const
+    const alloc = (seek: (data: DataView) => number) =>
+      bind(seeking, {
+        types,
+        hooks: { seek: (_vars, data) => ({ $at: seek(data) }) },
+      }).S.alloc({ $n: 1, in: { $m: 9 } })
+    expect(alloc((data) => data.getUint8(0) + 1).in.m).toBe(9)
+    expect(() => alloc((data) => (data.getUint8(1) === 0 ? 1 : 2))).toThrow(
+      /The layout of S depends on itself/,
+    )
+    const endless = (data: DataView) => {
+      let at = 1
+      while (data.getUint8(at) !== 77) at += 1
+      return at
+    }
+    expect(() => alloc(endless)).toThrow(RangeError)
+  })
+
   test("cannot change what it is given", () => {
     const halve = (vars: { $n: number }) => {
       vars.$n = 2
