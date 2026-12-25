@@ -33,7 +33,7 @@ const library = {
         y: { at: 1, type: "u8" },
       },
     },
-    Points: { type: "array", of: "Point", length: 2 },
+    Points: { type: "array", of: "Point", stride: 2, length: 2 },
     Wide: {
       type: "struct",
       size: 16,
@@ -48,9 +48,9 @@ const library = {
       fields: {
         count: { at: 0, type: "u8", readonly: true },
         origin: { at: 1, type: "Point" },
-        points: { type: "array", of: "Point" },
+        points: { type: "array", of: "Point", stride: 2 },
         big: { type: "u64le" },
-        tags: { type: "array", of: "u16le", length: 2 },
+        tags: { type: "array", of: "u16le", stride: 2, length: 2 },
         name: { type: "cstring", size: 4 },
         raw: { type: "bytes", size: 2 },
         more: { type: "u8", optional: true },

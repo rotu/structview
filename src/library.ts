@@ -35,8 +35,8 @@ export type StructExpression = {
     }
 )
 /**
- * Items of one type at equal distances, so that where each one is follows from its index. They have
- * one size, or something says the distance.
+ * Items of one type at equal distances, so that where each one is follows from its index. A list of
+ * bytes is usually better as `bytes`, which reads as a `Uint8Array`.
  */
 export interface ArrayExpression {
   readonly type: "array"
@@ -44,7 +44,7 @@ export interface ArrayExpression {
   readonly of: string | TypeExpression
   /** Number of items. Without one, an `onLayout` hook says. */
   readonly length?: number
-  /** Bytes from the start of one item to the start of the next. Defaults to the item's size. */
+  /** Bytes from the start of one item to the start of the next. Without one, the hook says. */
   readonly stride?: number
 }
 /**
@@ -455,9 +455,7 @@ type NoSize = { readonly size?: never; readonly to?: never }
 /** What a hook says of the items of the array or sequence `R` */
 type ItemOptions<R, L, E> = (R extends { readonly type: "sequence" }
   ? { readonly [K in Exclude<"length", keyof R>]?: number }
-  : { readonly [K in Exclude<"length", keyof R>]: number } & {
-      readonly [K in Exclude<"stride", keyof R>]?: number
-    }) &
+  : { readonly [K in Exclude<"length" | "stride", keyof R>]: number }) &
   (R extends { readonly of: infer Item }
     ? Resolved<L, E, Item> extends infer Inner
       ? Inner extends { readonly of: unknown }
@@ -467,13 +465,6 @@ type ItemOptions<R, L, E> = (R extends { readonly type: "sequence" }
               readonly of?: ItemOptions<Inner, L, E>
             }
           : { readonly of: ItemOptions<Inner, L, E> }
-        : R extends { readonly type: "sequence" } | { readonly stride: unknown }
-          ? unknown
-          : Inner extends { readonly onLayout: string }
-            ? {
-                /** The distance from one item to the next, which can vary in size */
-                readonly stride: number
-              }
-            : unknown
+        : unknown
       : never
     : never)

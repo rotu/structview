@@ -15,9 +15,9 @@ const { Glb } = bind(library, extend(standard, glbEnvironment))
 
 /** A triangle, whose vertices have a position and a color, interleaved */
 const vertices = [
-  { position: { x: 0, y: 0, z: 0 }, color: [255, 0, 0, 255] },
-  { position: { x: 1, y: 0, z: 0 }, color: [0, 255, 0, 255] },
-  { position: { x: 0, y: 1, z: 0.5 }, color: [0, 0, 255, 255] },
+  { position: { x: 0, y: 0, z: 0 }, color: new Uint8Array([255, 0, 0, 255]) },
+  { position: { x: 1, y: 0, z: 0 }, color: new Uint8Array([0, 255, 0, 255]) },
+  { position: { x: 0, y: 1, z: 0.5 }, color: new Uint8Array([0, 0, 255, 255]) },
 ]
 const asset = {
   asset: { version: "2.0" },
@@ -116,10 +116,10 @@ describe("GLB", () => {
           size: byteStride,
           fields: {
             position: { type: "Vec3", at: position!.byteOffset },
-            color: { type: "array", of: "u8", length: 4, at: color!.byteOffset },
+            color: { type: "bytes", size: 4, at: color!.byteOffset },
           },
         },
-        Vertices: { type: "array", of: "Vertex", length: position!.count },
+        Vertices: { type: "array", of: "Vertex", length: position!.count, stride: byteStride },
       },
     } as const
     const read = bind(mesh, standard).Vertices.read(glb.chunks.item(0).data)

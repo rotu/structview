@@ -50,7 +50,7 @@ export const bmp = {
         file: { at: 0, type: "FileHeader" },
         info: { at: 14, type: "InfoHeader" },
         /** Each is an array of pixels */
-        rows: { type: "array", of: { type: "array", of: "Bgr" } },
+        rows: { type: "array", of: { type: "array", of: "Bgr", stride: 3 } },
       },
     },
   },

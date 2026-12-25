@@ -50,8 +50,8 @@ const packets = {
         version: { at: 2, type: "u8" },
         info: { at: 3, type: "Info" },
         origin: { at: 6, type: "Point" },
-        points: { type: "array", of: "Point" },
-        tags: { type: "array", of: "u16le" },
+        points: { type: "array", of: "Point", stride: 2 },
+        tags: { type: "array", of: "u16le", stride: 2 },
         names: { type: "sequence", of: "Name" },
         id: { type: "u64le" },
         sum: { type: "u8" },
@@ -370,7 +370,7 @@ describe("the walk", () => {
           type: "struct",
           size: 12,
           fields: {
-            all: { at: 0, type: "array", of: "Padded", length: 2 },
+            all: { at: 0, type: "array", of: "Padded", stride: 4, length: 2 },
             last: { at: 8, type: "Padded" },
           },
         },
@@ -449,11 +449,12 @@ describe("the walk", () => {
   })
 
   test("an array of arrays whose length a field outside them gives", () => {
-    const rows = { type: "array", of: { type: "array", of: "u8" } }
+    const rows = { type: "array", of: { type: "array", of: "u8", stride: 1 } }
     const layout = ({ fields: { n, rows }, space }: any) => ({
       end: rows.place({
         at: n.end,
         length: (space - n.end) / n.value,
+        stride: n.value,
         of: { length: n.value },
       }).end,
     })
@@ -472,7 +473,7 @@ describe("the walk", () => {
   test("a count too large for the bytes is an error before anything is read", () => {
     const fields = {
       n: { at: 0, type: "u32le", readonly: true },
-      xs: { type: "array", of: "u16le" },
+      xs: { type: "array", of: "u16le", stride: 2 },
     }
     const layout = ({ fields: { n, xs } }: any) => ({
       end: xs.place({ at: 4, length: n.value }).end,
@@ -631,7 +632,7 @@ describe("an onLayout hook", () => {
             size: { at: 4, type: "u64le", readonly: true },
             other: { at: 12, type: "u8" },
             text: { type: "utf8" },
-            list: { type: "array", of: "u8", length: 2 },
+            list: { type: "array", of: "u8", stride: 1, length: 2 },
           },
         },
       },
@@ -736,19 +737,21 @@ describe("an onLayout hook", () => {
         planes({ fields: { width, planes } }) {
           const wrong = () => [
             // @ts-expect-error the library says how many rows a plane has
-            planes.place({ at: 1, length: 2, of: { length: 3 } }),
+            planes.place({ at: 1, length: 2, stride: 2, of: { length: 3 } }),
             // @ts-expect-error the items of a row are not arrays
-            planes.place({ at: 1, length: 2, of: { of: { of: { length: 1 } } } }),
+            planes.place({ at: 1, length: 2, stride: 2, of: { of: { of: { length: 1 } } } }),
           ]
           expect(wrong).toBeTypeOf("function")
-          expect(() => planes.place({ at: 1, length: 2, of: { of: { length: -1 } } })).toThrow(
-            /The length of S\.planes\[\]\[\] is -1, which is not a non-negative integer/,
-          )
+          const row = { length: -1, stride: 1 }
+          expect(() =>
+            planes.place({ at: 1, length: 2, stride: 2, of: { stride: 1, of: row } }),
+          ).toThrow(/The length of S\.planes\[\]\[\] is -1, which is not a non-negative integer/)
           // Each row is padded to an even number of bytes
           const stride = width.value + (width.value % 2)
           return planes.place({
             at: 1,
             length: 2,
+            stride: 2 * stride,
             of: { of: { length: width.value, stride: 1 }, stride },
           })
         },
@@ -820,8 +823,13 @@ describe("an onLayout hook", () => {
     expect(() => bound(false).Before.read(new Uint8Array([2, 1, 2, 9]))).toThrow(error)
   })
 
-  test("says how far apart the items of an array are, in place of their size", () => {
-    const pairs = { type: "array", of: { type: "array", of: "u8", length: 1 }, length: 2 }
+  test("says how far apart the items of an array are, in place of the data", () => {
+    const pairs = {
+      type: "array",
+      of: { type: "array", of: "u8", stride: 1, length: 1 },
+      length: 2,
+      stride: 1,
+    }
     const read = (options: object) =>
       readFields({ pairs }, [1, 2, 3, 4], ({ fields: { pairs }, space }: any) => {
         pairs.place({ at: 0, ...options })
@@ -830,7 +838,7 @@ describe("an onLayout hook", () => {
     expect(read({})).toEqual({ pairs: [[1], [2]] })
     expect(read({ stride: 2 })).toEqual({ pairs: [[1], [3]] })
     // An item with a stride of its own is as long as that makes it
-    expect(read({ of: { stride: 2 } })).toEqual({ pairs: [[1], [3]] })
+    expect(read({ stride: 2, of: { stride: 2 } })).toEqual({ pairs: [[1], [3]] })
     expect(() => read({ stride: 1, of: { stride: 2 } })).toThrow(
       /The stride of S\.pairs must be at least 2, not 1/,
     )
@@ -1016,7 +1024,7 @@ describe("an array has a stride, and a sequence has none", () => {
         ],
       ],
     })
-    const pairs = { type: "sequence", of: { type: "array", of: "u8", length: 2 } }
+    const pairs = { type: "sequence", of: { type: "array", of: "u8", stride: 1, length: 2 } }
     const all = ({ fields: { pairs }, space }: any) => pairs.place({ at: 0, to: space })
     expect(readFields({ pairs }, [1, 2, 3, 4], all)).toEqual({
       pairs: [
@@ -1026,40 +1034,43 @@ describe("an array has a stride, and a sequence has none", () => {
     })
   })
 
-  test("an array of items that vary in size needs a stride", () => {
+  test("nothing works out the stride of an array, even if its items have one size", () => {
     const S = {
       type: "struct",
       onLayout: "names",
       fields: { names: { type: "array", of: "Name", length: 2 } },
     } as const
-    const of = (options: { stride: number }) =>
-      bind({ types: { Name, S } } as const, {
-        types,
-        hooks: { name_text, names: ({ fields }) => fields.names.place({ at: 0, ...options }) },
-      }).S
-    // What is left of a stride is padding
-    const s = new (of({ stride: 3 }))(new Uint8Array([1, 65, 9, 2, 66, 67]))
+    // The items can vary in size: what is left of a stride is padding
+    const { S: Bound } = bind({ types: { Name, S } } as const, {
+      types,
+      hooks: { name_text, names: ({ fields }) => fields.names.place({ at: 0, stride: 3 }) },
+    })
+    const s = new Bound(new Uint8Array([1, 65, 9, 2, 66, 67]))
     expect(decode(s)).toEqual({ names: names.slice(0, 2) })
-    const error = /The items of S\.names vary in size: give it a stride, or make it a sequence/
-    expect(() => new (of({} as { stride: number }))(bytes)).toThrow(error)
-    const without = () =>
-      bind({ types: { Name, S } } as const, {
-        types,
-        hooks: {
-          name_text,
-          // @ts-expect-error a type error too
-          names: ({ fields }) => fields.names.place({ at: 0 }),
-        },
-      })
-    expect(without).not.toThrow()
-    const placed = { type: "array", at: 0, of: "Name", length: 2 }
-    const library = { types: { Name, S: { type: "struct", size: 8, fields: { names: placed } } } }
-    expect(() => bind(library as unknown as Library, environment as never)).toThrow(error)
+    const error = /S\.names is an array, so something must say its stride/
+    const without = bind({ types: { Name, S } } as const, {
+      types,
+      hooks: {
+        name_text,
+        // @ts-expect-error a type error too
+        names: ({ fields }) => fields.names.place({ at: 0 }),
+      },
+    })
+    expect(() => new without.S(bytes)).toThrow(error)
+    for (const of of ["Name", "u8"]) {
+      const placed = { type: "array", at: 0, of, length: 2 }
+      const library = { types: { Name, S: { type: "struct", size: 8, fields: { names: placed } } } }
+      expect(() => bind(library as unknown as Library, environment as never)).toThrow(error)
+    }
   })
 
-  test("only a sequence fills its space: something says the length of an array", () => {
+  test("only a sequence fills its space: something must say the length of an array", () => {
     const types = { u8: standard.types.u8 }
-    const Pairs = { type: "array", of: { type: "array", of: "u8" } } as const
+    const Pairs = {
+      type: "array",
+      stride: 2,
+      of: { type: "array", of: "u8", stride: 1 },
+    } as const
     const S = { type: "struct", onLayout: "all", fields: { xs: { type: "Pairs" } } } as const
     const read = (all: (c: LayoutContext<typeof library, "S">) => { end: number }) =>
       decode(bind(library, { types, hooks: { all } }).S.read(new Uint8Array([1, 2, 3, 4])))
@@ -1077,10 +1088,8 @@ describe("an array has a stride, and a sequence has none", () => {
     expect(() => read(({ fields: { xs } }) => xs.place({ at: 0 }))).toThrow(outer)
     // @ts-expect-error a size does not say it
     expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, size: 4 }))).toThrow(outer)
-    // @ts-expect-error nor does the stride say that of its items
-    expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, length: 2, stride: 2 }))).toThrow(
-      inner,
-    )
+    // @ts-expect-error nor does its own length say that of its items
+    expect(() => read(({ fields: { xs } }) => xs.place({ at: 0, length: 2 }))).toThrow(inner)
     // By itself, it has no hook to say it
     const { Pairs: Bound } = bind(library, { types, hooks: { all: () => ({ end: 0 }) } })
     expect(() => Bound.read(new Uint8Array(4))).toThrow(outer)
@@ -1209,8 +1218,8 @@ describe("check and update", () => {
           size: 8,
           onFinish: "sum",
           fields: {
-            items: { at: 0, type: "array", of: "Item", length: 2 },
-            zeros: { at: 4, type: "array", of: { type: "u8", value: 0 }, length: 2 },
+            items: { at: 0, type: "array", of: "Item", stride: 2, length: 2 },
+            zeros: { at: 4, type: "array", of: { type: "u8", value: 0 }, length: 2, stride: 1 },
             in: { at: 6, type: "Tagged" },
             sum: { at: 7, type: "u8" },
           },
@@ -1319,7 +1328,7 @@ describe("check and update", () => {
       fields: {
         a: { at: 0, type: "u8" },
         inner: { at: 1, type: "Inner" },
-        list: { at: 2, type: "array", of: "u8", length: 1 },
+        list: { at: 2, type: "array", of: "u8", stride: 1, length: 1 },
       },
     } as const
     const checked = (given: unknown) => {
@@ -1417,7 +1426,7 @@ describe("what a basic type's write takes", () => {
       size: 4,
       fields: {
         a: { at: 0, type: "tag", readonly: true },
-        list: { at: 2, type: "array", of: "tag", length: 1 },
+        list: { at: 2, type: "array", of: "tag", stride: 2, length: 1 },
       },
     } as const
     const { S: Bound } = bind({ types: { S } }, { types: { tag } })
@@ -1590,7 +1599,10 @@ describe("binding checks a library", () => {
     fails(S({ x: { ...n, at: "n" } }), /The offset of S\.x is "n", which is not a non-negative/)
     fails(S({ x: { ...n, at: -1 } }), /The offset of S\.x is -1, which is not a non-negative/)
     fails(S({ n, x: { at: 1, type: "bytes", size: "n" } }), /The size of S\.x is "n", which is/)
-    fails(S({ x: { at: 0, type: "array", of: "u8", length: 0.5 } }), /The length of S\.x is 0\.5/)
+    fails(
+      S({ x: { at: 0, type: "array", of: "u8", stride: 1, length: 0.5 } }),
+      /The length of S\.x is 0\.5/,
+    )
     fails(
       S({ x: { at: 0, type: "array", of: "u16le", length: 2, stride: 1 } }),
       /The stride of S\.x must be at least 2, not 1/,
@@ -1616,7 +1628,12 @@ describe("binding checks a library", () => {
     // @ts-expect-error a type error too
     expect(() => bind(written, standard)).toThrow(/S\.in is a struct without a name/)
     // An array needs none
-    const pairs = { type: "array", of: { type: "array", of: "u8", length: 2 }, length: 2 }
+    const pairs = {
+      type: "array",
+      of: { type: "array", of: "u8", stride: 1, length: 2 },
+      length: 2,
+      stride: 2,
+    }
     expect(readFields({ pairs: { at: 0, ...pairs } }, [1, 2, 3, 4])).toEqual({
       pairs: [
         [1, 2],
@@ -1646,7 +1663,6 @@ describe("binding checks a library", () => {
     const size = /S\.b has no fixed size, so its struct needs an onLayout hook/
     fails(S({ n, b: { type: "u8" } }), place)
     fails(S({ n, b: { at: 1, type: "bytes" } }), size)
-    fails(S({ n, b: { at: 1, type: "array", of: "u8" } }), size)
     fails(S({ n, b: { at: 1, type: "Rest" } }), /a type Rest/)
     const Varies = { type: "struct", onLayout: "end", fields: {} }
     const library = { types: { Varies, ...S({ b: { at: 0, type: "Varies" } }) } }
@@ -1672,7 +1688,7 @@ describe("binding checks a library", () => {
     fails(S({ type: { base: "u8", value: 1 } }), /S\.a has no type/)
     // only a field has a place
     fails({ A: { type: "u8", at: 0 } }, /A has at, which/)
-    fails({ A: { type: "array", of: "u8", size: 4 } }, /A has size, which/)
+    fails({ A: { type: "array", of: "u8", stride: 1, size: 4 } }, /A has size, which/)
     fails(S({ type: "bytes", value: "00" }), /S\.a has a value, so it needs a size/)
     fails({ A: { value: 1 } }, /A has no type/)
     fails({ A: { fields: {} } }, /A has no type/)
@@ -1687,7 +1703,7 @@ describe("binding checks a library", () => {
         Riff: { type: "Tag", value: "RIFF" },
         Point: { type: "struct", size: 1, fields: { x: { at: 0, type: "u8" } } },
         Place: { type: "Point" },
-        Tags: { type: "array", of: "Tag", length: 2 },
+        Tags: { type: "array", of: "Tag", stride: 4, length: 2 },
         S: {
           type: "struct",
           size: 13,

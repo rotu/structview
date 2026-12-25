@@ -8,12 +8,10 @@
 
 import {
   arranged,
-  checkCounted,
+  checkArrays,
   sizeOf,
-  strideOf,
   takesParams,
   takesRest,
-  throwIncomplete,
   type ArrayPlan,
   type BasicPlan,
   type Entry,
@@ -193,9 +191,10 @@ function arrayFrame(
   { size: space }: Space,
   filling: Filling | undefined,
 ): ArrayFrame {
-  const { item, path, length: count } = plan
-  const stride = strideOf(plan)
-  if (count === undefined || stride === undefined) return throwIncomplete(plan)
+  checkArrays(plan)
+  const { item, path } = plan
+  const count = plan.length!
+  const stride = plan.stride!
   const size = count * stride
   if (space < size) throwTooShort(path, size, space)
   if (filling !== undefined && plan.needsParams) {
@@ -264,14 +263,14 @@ export function fieldFrame({ dataView, byteOffset }: StructFrame, e: Entry, part
 
 /** Where an item of a basic type starts in the DataView: those all have one size */
 export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): number {
-  return byteOffset + index * strideOf(plan)!
+  return byteOffset + index * plan.stride!
 }
 
 /** The frame of an item that is not of a basic type */
 export function itemFrame(list: ListFrame, index: number): Frame {
   if (isSequence(list)) return list.items[index]!
   const { plan, dataView } = list
-  return frameOf(plan.item, dataView, itemStart(list, index), exactly(strideOf(plan)!))
+  return frameOf(plan.item, dataView, itemStart(list, index), exactly(plan.stride!))
 }
 
 /** Number of items */
@@ -417,7 +416,7 @@ class FieldPlace {
     const { to, size = to === undefined ? to : to - at } = options
     if (size !== undefined) this.#number(size, "size")
     const plan = arranged(e.plan, options)
-    checkCounted(plan)
+    checkArrays(plan)
     if (size === undefined && takesRest(plan)) {
       throw new TypeError(
         `${this.#entry.path} would take the rest of the space: give it a size, or "to", which can be the space of its struct`,

@@ -36,7 +36,7 @@ export const tls = {
       onLayout: "tls_cipher_suites",
       fields: {
         length: { at: 0, type: "u16be", readonly: true },
-        data: { type: "array", of: "u16be" },
+        data: { type: "array", of: "u16be", stride: 2 },
       },
     },
     Extensions: {

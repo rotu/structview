@@ -113,17 +113,19 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. Several fields can be at the same bytes, so this needs nothing more of positions, but writing one must keep the bits of the others. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers. A field that must equal a size it does not give waits for a more general constraint engine.
 
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
-7. **How a program gives the layout rules of a language,** such as C, WGSL, or fields that simply follow one another. The type is one the environment gives, such as `c.struct`, whose fields are a list without an `at`. A rule cannot place one field at a time: Rust reorders the fields of a struct that is not `repr(C)`, and promises nothing about where it puts them. Proposed: a layout is a function that is given the whole declaration and gives back where each field is, and the struct's size and alignment.
+7. **How a program gives the layout rules of a language,** such as C or WGSL. Proposed: a third hook, `onBind`, which a type names as it does the others, and which `bind` runs once for it, before there are any bytes. It is given what the type is made of, with sizes and alignments, and gives what the data leaves out: for an array, its `stride`; for a struct, where each field is, and its size.
 
    ```json
-   "Point": { "type": "c.struct", "fields": [{ "name": "tag", "type": "u8" }, { "name": "x", "type": "f64le" }] }
+   "Normals": { "type": "array", "of": "vec3f", "length": 4, "onBind": "wgsl_array" }
    ```
 
    ```ts
-   layouts["c.struct"](fields) // { size: 16, align: 8, at: { tag: 0, x: 8 } }
+   wgsl_array: ({ item }) => ({ stride: Math.ceil(item.size / item.align) * item.align }) // 16
    ```
 
-   `bind` runs it once, and the result is an ordinary `struct`, checked and read as one written by hand. So the core has one kind of struct, a tool can print the offsets a rule gave, and for Rust the function can look up offsets that the compiler printed (`offset_of!`), since it cannot work them out. An offset can be any that `at` can. Fields that follow one another and vary in size are for an `onLayout` hook instead. That could be a rule for fixed sizes too, once a field says its alignment, but `bind` would not know the offsets, so a tool could not print them. A layout places the fields and adds none, so TypeScript can still infer them from the data. Not settled: how a type says its alignment, how `packed` and `alignas` are said, and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
+   The result is an ordinary type, checked and read as one written by hand. So the core knows no language's rules, a tool that runs the hooks can print the offsets and strides they gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, the hook can look up offsets that the compiler printed (`offset_of!`). A stride that depends on the bytes, as for the padded rows of a BMP image, is still for an `onLayout` hook. For an array alone this is more to write than its stride is, so it waits for structs that need it.
+
+   Not settled: how a type says its alignment, which the hook must give too, for what the type is in; how it learns the order of a struct's fields, which matters to C, and which the keys of a JSON object do not promise (so the fields may have to be a list); how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
 
 8. **Whether a fixed value is the best way to write a constant.** It is the choice for now. The alternative is the bytes themselves, which need no type to compare or write, but are harder to read and to write by hand.
 9. **Whether standard type names are enough.** They are the choice for now. The alternative is a declaration that says more than a type's size: its byte order, and whether it is signed.

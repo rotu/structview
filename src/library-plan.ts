@@ -81,7 +81,7 @@ export interface ArrayPlan {
   readonly path: string
   readonly item: Plan
   readonly length: number | undefined
-  /** If it says one: see `strideOf` */
+  /** Bytes from the start of one item to the start of the next */
   readonly stride: number | undefined
   readonly fixedSize: number | undefined
   readonly needsParams: boolean
@@ -111,31 +111,20 @@ export interface ListOptions {
   readonly of?: ListOptions | undefined
 }
 
-/** Bytes from the start of one item to the start of the next, if that is the same for each */
-export const strideOf = ({ stride, item }: ArrayPlan): number | undefined =>
-  stride ?? item.fixedSize
-
 /** Whether a type takes all the space it is given, so that something must say how much that is */
 export function takesRest(plan: Plan): boolean {
   if (plan.kind === "basic") return plan.fixedSize === undefined
   return plan.kind === "sequence" && (plan.length === undefined || takesRest(plan.item))
 }
 
-/** @throws {TypeError} If nothing gives an array its length: it, or one that is its items */
-export function checkCounted(plan: Plan): void {
+/** @throws {TypeError} If nothing gives an array its length or its stride: it, or one in it */
+export function checkArrays(plan: Plan): void {
   if (plan.kind === "basic" || plan.kind === "struct") return
-  if (plan.kind === "array" && plan.length === undefined) {
-    throw new TypeError(`${plan.path} is an array, so something must say its length`)
+  if (plan.kind === "array" && (plan.length === undefined || plan.stride === undefined)) {
+    const missing = plan.length === undefined ? "length" : "stride"
+    throw new TypeError(`${plan.path} is an array, so something must say its ${missing}`)
   }
-  checkCounted(plan.item)
-}
-
-/** For an array that nothing gives a length or a stride */
-export function throwIncomplete(plan: ArrayPlan): never {
-  checkCounted(plan)
-  throw new TypeError(
-    `The items of ${plan.path} vary in size: give it a stride, or make it a sequence`,
-  )
+  checkArrays(plan.item)
 }
 
 function arrayOf(
@@ -145,10 +134,9 @@ function arrayOf(
   stride: number | undefined,
 ): ArrayPlan {
   if (length !== undefined) sizeOf(length, `The length of ${path}`)
-  const each = stride ?? item.fixedSize
   const least = item.fixedSize || 1
-  if (each !== undefined && sizeOf(each, `The stride of ${path}`) < least) {
-    throw new RangeError(`The stride of ${path} must be at least ${least}, not ${each}`)
+  if (stride !== undefined && sizeOf(stride, `The stride of ${path}`) < least) {
+    throw new RangeError(`The stride of ${path} must be at least ${least}, not ${stride}`)
   }
   return {
     kind: "array",
@@ -156,7 +144,7 @@ function arrayOf(
     item,
     length,
     stride,
-    fixedSize: length === undefined || each === undefined ? undefined : length * each,
+    fixedSize: length === undefined || stride === undefined ? undefined : length * stride,
     needsParams: item.kind !== "basic" && item.needsParams,
     expects: expectsSomething(item),
   }
@@ -338,16 +326,13 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
     const plan = expression(field, what, ["at", "readonly", "optional"])
     const at = field.at === undefined ? undefined : sizeOf(field.at, `The offset of ${what}`)
-    // The hook of its struct could only give it one with its place, and the same goes for a length
-    if (at !== undefined && plan.kind === "array" && strideOf(plan) === undefined) {
-      throwIncomplete(plan)
-    }
+    // The hook of its struct could only say more of it with its place
+    if (at !== undefined) checkArrays(plan)
     if (!hasHook && (at === undefined || plan.fixedSize === undefined)) {
       throw new TypeError(
         `${what} has no fixed ${at === undefined ? "place" : "size"}, so its struct needs an onLayout hook`,
       )
     }
-    if (at !== undefined) checkCounted(plan)
     if (at !== undefined && takesRest(plan)) {
       throw new TypeError(`${what} does not say its size: leave its "at" to the onLayout hook too`)
     }

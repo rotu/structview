@@ -28,7 +28,7 @@ const log = {
       },
     },
     Messages: { type: "sequence", of: "Message" },
-    Pair: { type: "array", of: "u8", length: 2 },
+    Pair: { type: "array", of: "u8", stride: 1, length: 2 },
     Rest: { type: "struct", onLayout: "rest", fields: { all: { type: "bytes" } } },
   },
 } as const

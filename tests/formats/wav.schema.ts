@@ -21,7 +21,7 @@ export const wav = {
         data_id: { at: 36, type: "utf8", size: 4, value: "data" },
         data_size: { at: 40, type: "u32le", readonly: true },
         /** Each is an array with a sample for each channel */
-        frames: { type: "array", of: { type: "array", of: "i16le" } },
+        frames: { type: "array", of: { type: "array", of: "i16le", stride: 2 } },
       },
     },
     Format: {
