@@ -8,14 +8,16 @@
  */
 
 import {
-  fixedSizeOf,
+  arranged,
   sizeOf,
+  strideOf,
   takesParams,
   takesRest,
   type ArrayOptions,
   type ArrayPlan,
   type BasicPlan,
   type Entry,
+  type Extent,
   type Hook,
   type Plan,
   type StructPlan,
@@ -26,52 +28,39 @@ import { encodeValue } from "./library-values.ts"
  * A struct or an array in some bytes. An interpretation can keep one, to give back to the members
  * and items it was given; where it is in the bytes is all it needs to know of one.
  */
-export class Frame {
+export type Frame = StructFrame | ArrayFrame
+
+export interface StructFrame {
   /** @internal */
-  readonly plan: StructPlan | ArrayPlan
+  readonly plan: StructPlan
   readonly dataView: DataView
   /** Where it starts in the DataView */
   readonly byteOffset: number
-  /** Until everything in a struct has its place, the most that it can be */
+  /** Until its hook says where it ends, the most that it can be */
   byteLength: number
+  /** @internal Its fields: `undefined` for one that is not there, or has no place yet */
+  parts: readonly (Part | undefined)[]
+}
+
+/** A field in a struct: where it is, and what is known of it, if its struct's layout is its own */
+export interface Part extends Extent {
+  /** For a struct or an array */
+  frame?: Frame | undefined
+  /** What a hook has read of it: the view keeps to that, as the layout does */
+  value?: unknown
+}
+
+export interface ArrayFrame {
+  /** @internal With what a hook says of it */
+  readonly plan: ArrayPlan
+  readonly dataView: DataView
+  /** Where it starts in the DataView */
+  readonly byteOffset: number
+  readonly byteLength: number
   /** @internal Number of items */
   readonly count: number
-  /** @internal Bytes from one item to the next, if it is the same for each; else 0 */
-  readonly stride: number
-  /** @internal Where each field or item starts in it, if that depends on the bytes */
-  readonly offsets: number[] | undefined
-  /** @internal Each field's size, or -1 for one that is not there, or has no place yet */
-  readonly sizes: number[] | undefined
-  /** @internal What a hook says of the arrays that are an array's items */
-  readonly items: ArrayOptions | undefined
-  /** @internal The frames of the structs and arrays in a struct */
-  children: (Frame | undefined)[] | undefined
-  /** @internal What a hook has read of each field: the view keeps to it, as the layout does */
-  values: unknown[] | undefined
-
-  constructor(
-    plan: StructPlan | ArrayPlan,
-    dataView: DataView,
-    byteOffset: number,
-    byteLength: number,
-    count = 0,
-    stride = 0,
-    offsets?: number[],
-    sizes?: number[],
-    items?: ArrayOptions,
-  ) {
-    this.plan = plan
-    this.dataView = dataView
-    this.byteOffset = byteOffset
-    this.byteLength = byteLength
-    this.count = count
-    this.stride = stride
-    this.offsets = offsets
-    this.sizes = sizes
-    this.items = items
-    this.children = undefined
-    this.values = undefined
-  }
+  /** @internal The items, if their sizes vary: each starts where the one before it ends */
+  readonly items: readonly Frame[] | undefined
 }
 
 /** What a struct is being made from, in place of the bytes that are not there yet */
@@ -95,10 +84,9 @@ export function frameOf(
   start: number,
   space: number,
   filling?: Filling,
-  options?: ArrayOptions,
 ): Frame {
   if (plan.kind === "struct") return structFrame(plan, dataView, start, space, filling)
-  return arrayFrame(plan as ArrayPlan, dataView, start, space, filling, options)
+  return arrayFrame(plan as ArrayPlan, dataView, start, space, filling)
 }
 
 function structFrame(
@@ -107,66 +95,62 @@ function structFrame(
   start: number,
   space: number,
   outer: Filling | undefined,
-): Frame {
-  const { entries, onLayout, fixedSize } = plan
-  if (fixedSize !== undefined && space < fixedSize) throwTooShort(plan.path, fixedSize, space)
-  if (onLayout === undefined && outer === undefined) {
-    return new Frame(plan, dataView, start, fixedSize!)
+): StructFrame {
+  const { path, entries, onLayout, extents, fixedSize } = plan
+  if (fixedSize !== undefined && space < fixedSize) throwTooShort(path, fixedSize, space)
+  if (extents !== undefined && outer === undefined) {
+    return { plan, dataView, byteOffset: start, byteLength: fixedSize!, parts: extents }
   }
   const filling = outer && fillingOf(plan, outer)
-  const offsets: number[] = []
-  const sizes: number[] = []
-  const frame = new Frame(plan, dataView, start, space, 0, 0, offsets, sizes)
-  frame.children = []
-  frame.values = []
+  const parts: (Part | undefined)[] = []
+  const frame: StructFrame = { plan, dataView, byteOffset: start, byteLength: space, parts }
   for (const e of entries) {
-    offsets.push(-1)
-    sizes.push(-1)
-    if (e.at !== undefined) placeField(frame, filling, e, e.at)
+    parts.push(e.at === undefined ? undefined : partOf(frame, filling, e, e.plan, e.at))
   }
-  const size = onLayout === undefined ? fixedSize! : runLayout(frame, filling, onLayout)
-  if (space < size) throwTooShort(plan.path, size, space)
-  for (const [i, e] of entries.entries()) {
-    if (size < offsets[i]! + sizes[i]!) {
-      throw new RangeError(
-        `${plan.path}.${e.name} ends at ${offsets[i]! + sizes[i]!}, but ${plan.path} at ${size}`,
-      )
+  const size = onLayout === undefined ? fixedSize! : runLayout(frame, parts, filling, onLayout)
+  if (space < size) throwTooShort(path, size, space)
+  for (const { name, index, path: field } of entries) {
+    const part = parts[index]
+    if (part !== undefined && size < part.at + part.size) {
+      throw new RangeError(`${field} ends at ${part.at + part.size}, but ${path} at ${size}`)
     }
-    if (sizes[i]! < 0 && (filling?.params as Params | undefined)?.[e.name] !== undefined) {
-      throw new RangeError(`${plan.path}.${e.name} is given, but it is not in the struct`)
+    if (part === undefined && (filling?.params as Params | undefined)?.[name] !== undefined) {
+      throw new RangeError(`${field} is given, but it is not in the struct`)
     }
   }
   frame.byteLength = size
   return frame
 }
 
-/** @param given The size of its place, if that does not follow from its type */
-function placeField(
-  struct: Frame,
+/**
+ * A field at a place in its struct
+ *
+ * @param plan Its own, with what a hook says of it
+ * @param given The size of its place, if that does not follow from its type
+ */
+function partOf(
+  struct: StructFrame,
   filling: Filling | undefined,
   e: Entry,
+  plan: Plan,
   at: number,
   given?: number,
-  options?: ArrayOptions,
-): void {
-  const { dataView, byteOffset, byteLength, plan } = struct
+): Part {
+  const { dataView, byteOffset, byteLength } = struct
   const left = byteLength - at
-  let size = given ?? fixedSizeOf(e.plan, options) ?? 0
-  if (left < size) throwTooShort(`${plan.path}.${e.name}`, size, Math.max(left, 0))
-  if (e.plan.kind === "basic") {
-    if (filling !== undefined) fill(struct, e, e.plan, byteOffset + at, size, filling)
-  } else {
-    const own = filling && fillingFor(filling, e.name)
-    const child = frameOf(e.plan, dataView, byteOffset + at, given ?? left, own, options)
-    size = child.byteLength
-    // It must fill the place that it is given
-    if (given !== undefined && size !== given) {
-      throw new RangeError(`${plan.path}.${e.name} is ${size} bytes, but its place is ${given}`)
-    }
-    struct.children![e.index] = child
+  const size = given ?? plan.fixedSize ?? 0
+  if (left < size) throwTooShort(e.path, size, Math.max(left, 0))
+  if (plan.kind === "basic") {
+    const value = filling && fill(struct, e, plan, byteOffset + at, size, filling)
+    return { at, size, frame: undefined, value }
   }
-  struct.offsets![e.index] = at
-  struct.sizes![e.index] = size
+  const own = filling && fillingFor(filling, e.name)
+  const frame = frameOf(plan, dataView, byteOffset + at, given ?? left, own)
+  // It must fill the place that it is given
+  if (given !== undefined && frame.byteLength !== given) {
+    throw new RangeError(`${e.path} is ${frame.byteLength} bytes, but its place is ${given}`)
+  }
+  return { at, size: frame.byteLength, frame, value: undefined }
 }
 
 function arrayFrame(
@@ -175,19 +159,13 @@ function arrayFrame(
   start: number,
   space: number,
   filling: Filling | undefined,
-  options: ArrayOptions = {},
-): Frame {
-  const { item, path } = plan
-  const { length = plan.length, of } = options
+): ArrayFrame {
+  const { item, path, length } = plan
   // For a struct that is being made, which has no bytes to give it an end
   if (length === undefined && space === Infinity) throwNoSpace(path)
-  const least = fixedSizeOf(item, of)
-  const stride = options.stride ?? plan.stride ?? least
+  const stride = strideOf(plan)
   const own = plan.needsParams ? filling : undefined
   if (stride !== undefined) {
-    if (stride < Math.max(least ?? 1, 1)) {
-      throw new RangeError(`The stride of ${path} must be at least ${least || 1}, not ${stride}`)
-    }
     const count = length ?? Math.floor(space / stride)
     const size = count * stride
     if (space < size) throwTooShort(path, size, space)
@@ -195,75 +173,69 @@ function arrayFrame(
       throw new RangeError(`${path} is ${space} bytes, not a whole number of items of ${stride}`)
     }
     for (let i = 0; own !== undefined && i < count; i++) {
-      frameOf(item, dataView, start + i * stride, stride, fillingFor(own, i), of)
+      frameOf(item, dataView, start + i * stride, stride, fillingFor(own, i))
     }
     if (own !== undefined) checkCount(plan, own, count)
-    return new Frame(plan, dataView, start, size, count, stride, undefined, undefined, of)
+    return { plan, dataView, byteOffset: start, byteLength: size, count, items: undefined }
   }
   // The items' sizes vary: go through them all
-  const offsets: number[] = []
+  const items: Frame[] = []
   let at = 0
-  while (length === undefined ? at < space : offsets.length < length) {
-    const params = own && fillingFor(own, offsets.length)
-    const { byteLength } = frameOf(item, dataView, start + at, space - at, params, of)
-    if (byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
-    offsets.push(at)
-    at += byteLength
+  while (length === undefined ? at < space : items.length < length) {
+    const params = own && fillingFor(own, items.length)
+    const frame = frameOf(item, dataView, start + at, space - at, params)
+    if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
+    items.push(frame)
+    at += frame.byteLength
   }
-  if (own !== undefined) checkCount(plan, own, offsets.length)
-  return new Frame(plan, dataView, start, at, offsets.length, 0, offsets, undefined, of)
+  if (own !== undefined) checkCount(plan, own, items.length)
+  return { plan, dataView, byteOffset: start, byteLength: at, count: items.length, items }
 }
 
-/** Where a field starts in the DataView */
-export function startIn({ byteOffset, offsets }: Frame, e: Entry): number {
-  return byteOffset + (offsets === undefined ? e.at! : offsets[e.index]!)
+/** The frame of a field that is a struct or an array */
+export function fieldFrame({ dataView, byteOffset }: StructFrame, e: Entry, part: Part): Frame {
+  return part.frame ?? frameOf(e.plan, dataView, byteOffset + part.at, part.size)
 }
 
-/** A field's size, or -1 for one that is not there */
-export function sizeIn({ sizes }: Frame, e: Entry): number {
-  return sizes === undefined ? e.plan.fixedSize! : sizes[e.index]!
-}
-
-/** The frame of a field that is a struct or an array, and is there */
-export function fieldFrame(struct: Frame, e: Entry): Frame {
-  return (
-    struct.children?.[e.index] ??
-    frameOf(e.plan, struct.dataView, startIn(struct, e), sizeIn(struct, e))
-  )
-}
-
-/** Where item `index` of an array starts in the DataView */
-export function itemStart({ byteOffset, offsets, stride }: Frame, index: number): number {
-  return byteOffset + (offsets === undefined ? index * stride : offsets[index]!)
+/** Where an item of a basic type starts in the DataView: those all have one size */
+export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): number {
+  return byteOffset + index * strideOf(plan)!
 }
 
 /** The frame of an item that is a struct or an array */
-export function itemFrame(array: Frame, index: number): Frame {
-  const { plan, dataView, byteLength, stride, offsets, items } = array
-  const space = stride === 0 ? byteLength - offsets![index]! : stride
-  const { item } = plan as ArrayPlan
-  return frameOf(item, dataView, itemStart(array, index), space, undefined, items)
+export function itemFrame(array: ArrayFrame, index: number): Frame {
+  const { plan, dataView, items } = array
+  return items?.[index] ?? frameOf(plan.item, dataView, itemStart(array, index), strideOf(plan)!)
 }
 
 // ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
 
 /** Have a struct's hook place the fields that the library does not, and say where it ends */
-function runLayout(struct: Frame, filling: Filling | undefined, { name, run }: Hook): number {
-  const { path, entries } = struct.plan as StructPlan
-  const given = run(new Context(struct, { filling })) as { readonly end?: unknown } | undefined
+function runLayout(
+  struct: StructFrame,
+  parts: (Part | undefined)[],
+  filling: Filling | undefined,
+  { name, run }: Hook,
+): number {
+  const { path, entries } = struct.plan
+  const context = new Context(struct, { parts, filling })
+  const given = run(context) as { readonly end?: unknown } | undefined
   if (typeof given?.end !== "number") {
     throw new TypeError(
       `The hook ${name} must give where ${path} ends, as { end: 8 }, not ${JSON.stringify(given)}`,
     )
   }
-  const missing = entries.find((e) => !e.optional && sizeIn(struct, e) < 0)
-  if (missing) throw new TypeError(`The hook ${name} must place ${path}.${missing.name}`)
+  const missing = entries.find((e) => !e.optional && parts[e.index] === undefined)
+  if (missing) throw new TypeError(`The hook ${name} must place ${missing.path}`)
   return sizeOf(given.end, `The end of ${path}`)
 }
 
-/** For a struct whose hook is placing its fields: what it is made from, if it is being made */
+/** For a struct whose hook is placing its fields */
 interface Placing {
+  /** Where to put them: the parts of the struct */
+  readonly parts: (Part | undefined)[]
+  /** What it is made from, if it is being made */
   readonly filling: Filling | undefined
 }
 type Fields = { readonly [name: string]: FieldPlace | undefined }
@@ -271,9 +243,9 @@ type Fields = { readonly [name: string]: FieldPlace | undefined }
 /** What a hook is given. A class, since V8 is slow to make an object literal with a getter. */
 class Context {
   readonly fields: Fields
-  readonly #struct: Frame
+  readonly #struct: StructFrame
 
-  constructor(struct: Frame, placing: Placing) {
+  constructor(struct: StructFrame, placing: Placing) {
     this.fields = fieldsOf(struct, placing)
     this.#struct = struct
   }
@@ -286,11 +258,14 @@ class Context {
 }
 
 /** The fields of a struct, as a hook is given them */
-function fieldsOf(struct: Frame, placing?: Placing): Fields {
+function fieldsOf(struct: StructFrame, placing?: Placing): Fields {
+  const { extents, entries } = struct.plan
+  // What a hook reads is kept in the struct, and not in its type
+  if (struct.parts === extents) struct.parts = extents.map(({ at, size }) => ({ at, size }))
   const fields = Object.create(null) as Record<string, FieldPlace | undefined>
-  for (const e of (struct.plan as StructPlan).entries) {
-    // One that is for the hook to place is there for that, though it has no size yet
-    const isThere = placing !== undefined || 0 <= sizeIn(struct, e)
+  for (const e of entries) {
+    // One that is for the hook to place is there for that, though it has no place yet
+    const isThere = placing !== undefined || struct.parts[e.index] !== undefined
     fields[e.name] = isThere ? new FieldPlace(struct, e, placing) : undefined
   }
   return fields
@@ -301,11 +276,11 @@ function fieldsOf(struct: Frame, placing?: Placing): Fields {
  * library leaves to the hook, `place`
  */
 class FieldPlace {
-  readonly #struct: Frame
+  readonly #struct: StructFrame
   readonly #entry: Entry
   readonly #placing: Placing | undefined
 
-  constructor(struct: Frame, entry: Entry, placing: Placing | undefined) {
+  constructor(struct: StructFrame, entry: Entry, placing: Placing | undefined) {
     this.#struct = struct
     this.#entry = entry
     this.#placing = placing
@@ -313,42 +288,37 @@ class FieldPlace {
 
   /** Where it starts, from the start of its struct */
   get at(): number {
-    const struct = this.#placed()
-    return startIn(struct, this.#entry) - struct.byteOffset
+    return this.#part.at
   }
 
   /** Where it ends */
   get end(): number {
-    return this.at + sizeIn(this.#struct, this.#entry)
+    const { at, size } = this.#part
+    return at + size
   }
 
   /** What it holds. Only one that nothing can change later has one: the layout is settled by it. */
   get value(): unknown {
-    const struct = this.#placed()
-    const { plan, index, isStatic } = this.#entry
+    const part = this.#part
+    const { dataView, byteOffset, plan: of } = this.#struct
+    const { plan, isStatic } = this.#entry
     if (plan.kind !== "basic") {
       const what = plan.kind === "array" ? "an array" : "a struct"
-      throw new TypeError(`${this.#path} is ${what}, not a value`)
+      throw new TypeError(`${this.#entry.path} is ${what}, not a value`)
     }
     if (!isStatic && plan.fixed === undefined) {
       throw new TypeError(
-        `The layout of ${struct.plan.path} depends on ${this.#path}, so that must say "readonly": true`,
+        `The layout of ${of.path} depends on ${this.#entry.path}, so that must say "readonly": true`,
       )
     }
-    struct.values ??= []
-    return (struct.values[index] ??= plan.type.read(
-      struct.dataView,
-      startIn(struct, this.#entry),
-      sizeIn(struct, this.#entry),
-    ))
+    return (part.value ??= plan.type.read(dataView, byteOffset + part.at, part.size))
   }
 
   /** The fields of a struct, by name: `undefined` for an optional one that is not there */
   get fields(): Fields {
-    const struct = this.#placed()
-    if (this.#entry.plan.kind !== "struct") throw new TypeError(`${this.#path} has no fields`)
-    struct.children ??= []
-    return fieldsOf((struct.children[this.#entry.index] ??= fieldFrame(struct, this.#entry)))
+    const part = this.#part
+    if (this.#entry.plan.kind !== "struct") throw new TypeError(`${this.#entry.path} has no fields`)
+    return fieldsOf((part.frame ??= fieldFrame(this.#struct, this.#entry, part)) as StructFrame)
   }
 
   /** Say where it is */
@@ -359,40 +329,34 @@ class FieldPlace {
       readonly to?: number
     },
   ): this {
-    const struct = this.#struct
+    const placing = this.#placing
     const e = this.#entry
-    if (this.#placing === undefined || 0 <= sizeIn(struct, e)) {
-      throw new TypeError(`${this.#path} has a place already`)
+    if (placing === undefined || this.#struct.parts[e.index] !== undefined) {
+      throw new TypeError(`${this.#entry.path} has a place already`)
     }
     const at = this.#number(options.at, "offset")
-    const { to, size = to === undefined ? to : this.#number(to - at, "size") } = options
+    const { to, size = to === undefined ? to : to - at } = options
     if (size !== undefined) this.#number(size, "size")
-    for (let o: ArrayOptions | undefined = options; o !== undefined; o = o.of) {
-      if (o.length !== undefined) this.#number(o.length, "length")
-      if (o.stride !== undefined) this.#number(o.stride, "stride")
-    }
-    if (size === undefined && takesRest(e.plan, options)) {
+    const plan = arranged(e.plan, options)
+    if (size === undefined && takesRest(plan)) {
       throw new TypeError(
-        `${this.#path} would take the rest of the space: give it a size, or "to", which can be the space of its struct`,
+        `${this.#entry.path} would take the rest of the space: give it a size, or "to", which can be the space of its struct`,
       )
     }
-    placeField(struct, this.#placing.filling, e, at, size, options)
+    placing.parts[e.index] = partOf(this.#struct, placing.filling, e, plan, at, size)
     return this
   }
 
-  get #path(): string {
-    return `${this.#struct.plan.path}.${this.#entry.name}`
-  }
-
-  #placed(): Frame {
-    if (0 <= sizeIn(this.#struct, this.#entry)) return this.#struct
-    throw new TypeError(`${this.#path} has no place yet`)
+  get #part(): Part {
+    const part = this.#struct.parts[this.#entry.index]
+    if (part === undefined) throw new TypeError(`${this.#entry.path} has no place yet`)
+    return part
   }
 
   /** A size or a position. The text of an error takes longer to make than all the rest. */
   #number(value: number, name: string): number {
     if (Number.isSafeInteger(value) && 0 <= value) return value
-    return sizeOf(value, `The ${name} of ${this.#path}`)
+    return sizeOf(value, `The ${name} of ${this.#entry.path}`)
   }
 }
 
@@ -401,22 +365,25 @@ class FieldPlace {
 
 type Params = { readonly [key: PropertyKey]: unknown }
 
-/** Note what a field is to hold, if `alloc` is given that or the library says */
+/**
+ * Note what a field is to hold, if `alloc` is given that or the library says
+ *
+ * @returns What reading it will give
+ */
 function fill(
-  struct: Frame,
-  { name, index, isStatic }: Entry,
+  struct: StructFrame,
+  { name, path, isStatic }: Entry,
   { type, fixed }: BasicPlan,
   start: number,
   size: number,
   { params, writes }: Filling,
-): void {
+): unknown {
   const value = isStatic ? (params as Params)[name] : undefined
   if (isStatic && value === undefined) throw new TypeError(`${struct.plan.path} needs ${name}`)
-  const bytes = isStatic ? encodeValue(type, value, size, `${struct.plan.path}.${name}`) : fixed
-  if (bytes === undefined) return
+  const bytes = isStatic ? encodeValue(type, value, size, path) : fixed
+  if (bytes === undefined) return undefined
   writes.push({ start, bytes })
-  // What reading it will give
-  struct.values![index] = type.read(new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)
+  return type.read(new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)
 }
 
 /** What a field or an item is made from. That it is there is checked by what takes it. */

@@ -8,7 +8,14 @@
  */
 
 import type { StructSource } from "./library.ts"
-import { fieldFrame, itemFrame, itemStart, sizeIn, startIn, type Frame } from "./library-frame.ts"
+import {
+  fieldFrame,
+  itemFrame,
+  itemStart,
+  type ArrayFrame,
+  type Frame,
+  type StructFrame,
+} from "./library-frame.ts"
 import type { ArrayPlan, BasicPlan, Entry, Plan, StructPlan } from "./library-plan.ts"
 
 /** A member of a struct, as an interpretation is given it */
@@ -17,17 +24,17 @@ export interface Member {
   /** Whether it is decided when the struct is made: it is read-only, and nothing writes it later */
   readonly isStatic: boolean
   /** Its value in a struct: `undefined` for an optional member that is not there */
-  readonly get: (struct: Frame) => unknown
+  readonly get: (struct: StructFrame) => unknown
   /** Without one, it is read-only */
-  readonly set?: (struct: Frame, value: unknown) => void
+  readonly set?: (struct: StructFrame, value: unknown) => void
 }
 
 /** The items of an array, as an interpretation is given them. Indices are not checked. */
 export interface Items {
-  readonly count: (array: Frame) => number
-  readonly get: (array: Frame, index: number) => unknown
+  readonly count: (array: ArrayFrame) => number
+  readonly get: (array: ArrayFrame, index: number) => unknown
   /** Without one, they are read-only: structs, for example, which are changed through themselves */
-  readonly set?: (array: Frame, index: number, value: unknown) => void
+  readonly set?: (array: ArrayFrame, index: number, value: unknown) => void
 }
 
 /**
@@ -44,15 +51,15 @@ export interface Items {
  *   }
  */
 export interface Interpretation {
-  struct(members: readonly Member[]): (struct: Frame) => unknown
-  array(items: Items): (array: Frame) => unknown
+  struct(members: readonly Member[]): (struct: StructFrame) => unknown
+  array(items: Items): (array: ArrayFrame) => unknown
   /**
    * What `bind` gives for a struct type, if not an object with `read` and `readPrefix`
    *
    * @param name The type's name
    * @param make What `struct` gave for it
    */
-  entry?(name: string, make: (struct: Frame) => unknown, source: Source): unknown
+  entry?(name: string, make: Make, source: Source): unknown
 }
 
 /** Where the bytes of a struct come from */
@@ -78,10 +85,11 @@ export function interpret(
 ): Make {
   let make = made.get(plan)
   if (make === undefined) {
-    make =
+    make = (
       plan.kind === "struct"
         ? interpretation.struct(plan.entries.map((e) => memberOf(e, interpretation, made)))
         : interpretation.array(itemsOf(plan, interpretation, made))
+    ) as Make
     made.set(plan, make)
   }
   return make
@@ -93,13 +101,15 @@ const canWrite = ({ type, fixed }: BasicPlan): boolean =>
 
 function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
   const { name, plan, isStatic, index } = e
-  const isThere = (struct: Frame) => !e.optional || 0 <= sizeIn(struct, e)
   if (plan.kind !== "basic") {
     const make = interpret(plan, interpretation, made)
     return {
       name,
       isStatic,
-      get: (struct) => (isThere(struct) ? make(fieldFrame(struct, e)) : undefined),
+      get(struct) {
+        const part = struct.parts[index]
+        return part && make(fieldFrame(struct, e, part))
+      },
     }
   }
   const { type } = plan
@@ -107,16 +117,18 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
     name,
     isStatic,
     get(struct) {
-      if (!isThere(struct)) return undefined
+      const part = struct.parts[index]
+      if (part === undefined) return undefined
       // One that the layout read keeps the value it had then
-      const known = isStatic ? struct.values?.[index] : undefined
-      return known ?? type.read(struct.dataView, startIn(struct, e), sizeIn(struct, e))
+      const known = isStatic ? part.value : undefined
+      return known ?? type.read(struct.dataView, struct.byteOffset + part.at, part.size)
     },
     ...(!isStatic &&
       canWrite(plan) && {
         set(struct, value) {
-          if (!isThere(struct)) throw new RangeError(`${name} is not in this struct`)
-          type.write!(struct.dataView, startIn(struct, e), value, sizeIn(struct, e))
+          const part = struct.parts[index]
+          if (part === undefined) throw new RangeError(`${name} is not in this struct`)
+          type.write!(struct.dataView, struct.byteOffset + part.at, value, part.size)
         },
       }),
   }
@@ -124,7 +136,7 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 function itemsOf(plan: ArrayPlan, interpretation: Interpretation, made: Map<Plan, Make>): Items {
   const { item } = plan
-  const count = (array: Frame) => array.count
+  const count = (array: ArrayFrame) => array.count
   if (item.kind !== "basic") {
     const make = interpret(item, interpretation, made)
     return { count, get: (array, i) => make(itemFrame(array, i)) }

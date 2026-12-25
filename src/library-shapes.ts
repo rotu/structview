@@ -14,7 +14,7 @@ import {
 } from "./internals.ts"
 import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
 import type { Shape, StructSource } from "./library.ts"
-import type { Frame } from "./library-frame.ts"
+import type { ArrayFrame, Frame, StructFrame } from "./library-frame.ts"
 import type { Plan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
@@ -67,11 +67,11 @@ function defineValue(target: object, name: string, value: unknown): void {
 const FRAME: unique symbol = Symbol("structview.frame")
 
 /** A struct view, seen from inside: a `Struct`, so that what takes one takes this too */
-interface Framed {
+interface Framed<F extends Frame = Frame> {
   [DATAVIEW]: DataView
   [OFFSET]: number
   [LENGTH]: number
-  [FRAME]: Frame
+  [FRAME]: F
 }
 
 /**
@@ -106,11 +106,11 @@ export const structView: ShapedInterpretation<"view"> = {
     const View = structClass()
     for (const { name, get, set } of members) {
       Object.defineProperty(View.prototype, name, {
-        get(this: Framed) {
+        get(this: Framed<StructFrame>) {
           return get(this[FRAME])
         },
         ...(set && {
-          set(this: Framed, value: unknown) {
+          set(this: Framed<StructFrame>, value: unknown) {
             set(this[FRAME], value)
           },
         }),
@@ -200,8 +200,8 @@ function structClass() {
 
 function arrayViewClass({ count, get, set }: Items): { readonly prototype: object } {
   /** The frame of an array, if it has an item `index` */
-  const frameAt = (array: object, index: number): Frame => {
-    const frame = (array as Framed)[FRAME]
+  const frameAt = (array: object, index: number): ArrayFrame => {
+    const frame = (array as Framed<ArrayFrame>)[FRAME]
     if (!(Number.isInteger(index) && 0 <= index && index < count(frame))) {
       throw new RangeError(`Index ${index} is out of range`)
     }
@@ -209,13 +209,13 @@ function arrayViewClass({ count, get, set }: Items): { readonly prototype: objec
   }
   class ArrayView extends Struct {
     get length(): number {
-      return count((this as unknown as Framed)[FRAME])
+      return count((this as unknown as Framed<ArrayFrame>)[FRAME])
     }
     item(index: number): unknown {
       return get(frameAt(this, index), index)
     }
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
-      const frame = (this as unknown as Framed)[FRAME]
+      const frame = (this as unknown as Framed<ArrayFrame>)[FRAME]
       for (let i = 0; i < count(frame); i++) yield get(frame, i)
     }
   }

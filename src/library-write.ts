@@ -10,9 +10,8 @@ import {
   frameOf,
   itemFrame,
   itemStart,
-  sizeIn,
-  startIn,
   type Filling,
+  type ArrayFrame,
   type Frame,
 } from "./library-frame.ts"
 import type { BasicPlan, Entry, StructPlan } from "./library-plan.ts"
@@ -93,9 +92,8 @@ function eachPlace(
   place: (place: Place) => void,
   inner: (frame: Frame, prefix: string) => void,
 ): void {
-  const { plan } = frame
-  if (plan.kind === "array") {
-    const { item, expects } = plan
+  if (isArray(frame)) {
+    const { item, expects } = frame.plan
     for (let i = 0; expects && i < frame.count; i++) {
       const path = `${prefix}${i}`
       if (item.kind !== "basic") inner(itemFrame(frame, i), `${path}.`)
@@ -106,15 +104,18 @@ function eachPlace(
     }
     return
   }
-  for (const entry of plan.entries) {
-    const size = sizeIn(frame, entry)
+  for (const entry of frame.plan.entries) {
+    const part = frame.parts[entry.index]
     const path = prefix + entry.name
-    if (size < 0) continue
+    if (part === undefined) continue
     if (entry.plan.kind === "basic") {
-      place({ plan: entry.plan, entry, path, bytes: bytesAt(frame, startIn(frame, entry), size) })
-    } else if (entry.plan.expects) inner(fieldFrame(frame, entry), `${path}.`)
+      const bytes = bytesAt(frame, frame.byteOffset + part.at, part.size)
+      place({ plan: entry.plan, entry, path, bytes })
+    } else if (entry.plan.expects) inner(fieldFrame(frame, entry, part), `${path}.`)
   }
 }
+
+const isArray = (frame: Frame): frame is ArrayFrame => frame.plan.kind === "array"
 
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   const finished = finishedBy(frame)

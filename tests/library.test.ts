@@ -812,7 +812,7 @@ describe("an onLayout hook", () => {
           ]
           expect(wrong).toBeTypeOf("function")
           expect(() => planes.place({ at: 1, length: 2, of: { of: { length: -1 } } })).toThrow(
-            /The length of S\.planes is -1, which is not a non-negative integer/,
+            /The length of S\.planes\[\]\[\] is -1, which is not a non-negative integer/,
           )
           // Each row is padded to an even number of bytes
           const stride = width.value + (width.value % 2)
@@ -834,6 +834,40 @@ describe("an onLayout hook", () => {
     }
     expect(decode(s)).toEqual(values)
     expect(structBytes(encode(S.alloc({ width: 1 }), values))).toEqual(structBytes(s))
+  })
+
+  test("says how far apart the items of an array are, in place of their size", () => {
+    const pairs = { type: "array", of: { type: "array", of: "u8", length: 1 }, length: 2 }
+    const read = (options: object) =>
+      readFields({ pairs }, [1, 2, 3, 4], ({ fields: { pairs }, space }: any) => {
+        pairs.place({ at: 0, ...options })
+        return { end: space }
+      })
+    expect(read({})).toEqual({ pairs: [[1], [2]] })
+    expect(read({ stride: 2 })).toEqual({ pairs: [[1], [3]] })
+    // An item with a stride of its own is as long as that makes it
+    expect(read({ of: { stride: 2 } })).toEqual({ pairs: [[1], [3]] })
+    expect(() => read({ stride: 1, of: { stride: 2 } })).toThrow(
+      /The stride of S\.pairs must be at least 2, not 1/,
+    )
+  })
+
+  test("runs once for each item whose size varies, when the array is found", () => {
+    let runs = 0
+    const counted = {
+      ...hooks,
+      length_prefixed(c: LayoutContext<typeof people, "Text">) {
+        runs += 1
+        return hooks.length_prefixed(c)
+      },
+    }
+    const all = new (bind(people, { types, hooks: counted }).Two)(new Uint8Array(6))
+    expect(runs).toBe(6)
+    expect([...all.people].map(texts)).toEqual([
+      ["", "", ""],
+      ["", "", ""],
+    ])
+    expect(runs).toBe(6)
   })
 
   test("reads the space it is given: its caller's, its place's, or its item's", () => {
@@ -1445,6 +1479,10 @@ describe("binding checks a library", () => {
     fails(S({ x: { ...n, at: -1 } }), /The offset of S\.x is -1, which is not a non-negative/)
     fails(S({ n, x: { at: 1, type: "bytes", size: "n" } }), /The size of S\.x is "n", which is/)
     fails(S({ x: { at: 0, type: "array", of: "u8", length: 0.5 } }), /The length of S\.x is 0\.5/)
+    fails(
+      S({ x: { at: 0, type: "array", of: "u16le", length: 2, stride: 1 } }),
+      /The stride of S\.x must be at least 2, not 1/,
+    )
     fails(S({}, { size: { end: "n" } }), /The size of S is {"end":"n"}, which is not/)
     fails(S({}, { vars: [] }), /S has vars, which the type struct does not take/)
     fails(

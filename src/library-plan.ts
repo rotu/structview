@@ -31,6 +31,8 @@ export interface BasicPlan {
 /** A field of a struct */
 export interface Entry {
   readonly name: string
+  /** With the name of its struct, for errors */
+  readonly path: string
   readonly index: number
   readonly plan: Plan
   /** Where it starts: `undefined` if the struct's hook says */
@@ -46,11 +48,19 @@ export interface Hook {
   readonly run: (...args: unknown[]) => unknown
 }
 
+/** Where a field is, from the start of its struct */
+export interface Extent {
+  readonly at: number
+  readonly size: number
+}
+
 export interface StructPlan {
   readonly kind: "struct"
   /** Its name */
   readonly path: string
   readonly entries: readonly Entry[]
+  /** Where each field is. With an `onLayout` hook, that depends on the bytes. */
+  readonly extents: readonly Extent[] | undefined
   /** Without an `onLayout` hook, it always has one */
   readonly fixedSize: number | undefined
   /** Places the fields that the library does not, and says where the struct ends */
@@ -69,6 +79,7 @@ export interface ArrayPlan {
   readonly path: string
   readonly item: Plan
   readonly length: number | undefined
+  /** If it says one: see `strideOf` */
   readonly stride: number | undefined
   readonly fixedSize: number | undefined
   readonly needsParams: boolean
@@ -85,20 +96,46 @@ export interface ArrayOptions {
   readonly of?: ArrayOptions | undefined
 }
 
-/** The size of a type, if it is the same whatever the bytes */
-export function fixedSizeOf(plan: Plan, options?: ArrayOptions): number | undefined {
-  if (plan.kind !== "array" || options === undefined) return plan.fixedSize
-  const { length = plan.length, stride = plan.stride ?? fixedSizeOf(plan.item, options.of) } =
-    options
-  return length === undefined || stride === undefined ? undefined : length * stride
-}
+/** Bytes from the start of one item to the start of the next, if that is the same for each */
+export const strideOf = ({ stride, item }: ArrayPlan): number | undefined =>
+  stride ?? item.fixedSize
 
 /** Whether a type takes all the space it is given, so that something must say how much that is */
-export function takesRest(plan: Plan, options?: ArrayOptions): boolean {
+export function takesRest(plan: Plan): boolean {
   if (plan.kind === "struct") return false
   if (plan.kind === "basic") return plan.fixedSize === undefined
-  if ((options?.length ?? plan.length) === undefined) return true
-  return (options?.stride ?? plan.stride) === undefined && takesRest(plan.item, options?.of)
+  return plan.length === undefined || (plan.stride === undefined && takesRest(plan.item))
+}
+
+function arrayOf(
+  path: string,
+  item: Plan,
+  length: number | undefined,
+  stride: number | undefined,
+): ArrayPlan {
+  if (length !== undefined) sizeOf(length, `The length of ${path}`)
+  const each = stride ?? item.fixedSize
+  const least = item.fixedSize || 1
+  if (each !== undefined && sizeOf(each, `The stride of ${path}`) < least) {
+    throw new RangeError(`The stride of ${path} must be at least ${least}, not ${each}`)
+  }
+  return {
+    kind: "array",
+    path,
+    item,
+    length,
+    stride,
+    fixedSize: length === undefined || each === undefined ? undefined : length * each,
+    needsParams: item.kind !== "basic" && item.needsParams,
+    expects: expectsSomething(item),
+  }
+}
+
+/** The plan of an array with what a hook says of it; of any other type, the plan as it is */
+export function arranged(plan: Plan, { length, stride, of }: ArrayOptions): Plan {
+  if (plan.kind !== "array" || (length ?? stride ?? of) === undefined) return plan
+  const item = of === undefined ? plan.item : arranged(plan.item, of)
+  return arrayOf(plan.path, item, length ?? plan.length, stride ?? plan.stride)
 }
 
 /**
@@ -172,19 +209,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       throw new TypeError(`The items of ${path} must have a size`)
     }
     if (item.fixedSize === 0) throw new TypeError(`The items of ${path} take no bytes`)
-    const length = type.length && sizeOf(type.length, `The length of ${path}`)
-    const stride = type.stride && sizeOf(type.stride, `The stride of ${path}`)
-    const size = stride ?? item.fixedSize
-    return {
-      kind: "array",
-      path,
-      item,
-      length,
-      stride,
-      fixedSize: length === undefined || size === undefined ? undefined : length * size,
-      needsParams: item.kind !== "basic" && item.needsParams,
-      expects: expectsSomething(item),
-    }
+    return arrayOf(path, item, type.length, type.stride)
   }
 
   function struct(type: StructExpression, name: string): StructPlan {
@@ -207,6 +232,10 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       kind: "struct",
       path: name,
       entries,
+      extents:
+        onLayout === undefined
+          ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
+          : undefined,
       fixedSize,
       onLayout,
       onFinish: hook(type.onFinish, name),
@@ -251,6 +280,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     }
     return {
       name,
+      path: what,
       index,
       plan,
       at,
