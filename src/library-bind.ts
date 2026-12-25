@@ -1,6 +1,6 @@
 /** @file `bind`: a library and an environment, put together to read bytes */
 
-import { Struct, structByteLength } from "./core.ts"
+import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, OFFSET, type StructInternals } from "./internals.ts"
 import { interpret, type Interpretation, type Make, type Source } from "./library-interpret.ts"
 import { rememberViews, structView, type ShapedInterpretation } from "./library-shapes.ts"
@@ -16,11 +16,11 @@ import type {
   StructSource,
   TypesFor,
 } from "./library.ts"
-import { frameOf, type Frame } from "./library-frame.ts"
+import { frameOf, measure, type Frame } from "./library-frame.ts"
 import { planLibrary, type Plan } from "./library-plan.ts"
 import { allocate } from "./library-write.ts"
 
-/** What reads the structs and arrays of one type of a library */
+/** What reads the structs, arrays or sequences of one type of a library */
 export interface Reader<T> {
   /**
    * What the interpretation makes of `source`, which must hold exactly one
@@ -31,6 +31,14 @@ export interface Reader<T> {
   read(source: StructSource): T
   /** As `read`, for the start of a `source` that may hold more */
   readPrefix(source: StructSource): T
+  /**
+   * How many bytes the one at the start of `source` takes. They need not all be there: if there are
+   * too few to tell, this is more than there are, and with that many it can tell more.
+   *
+   * @throws {RangeError} If it takes all the space it is given, or a size or an offset read from
+   *   `source` is not a non-negative integer
+   */
+  measure(source: StructSource): number
 }
 
 /**
@@ -60,6 +68,14 @@ export interface StructClass<View, Params> {
   /** As `new`, for the start of a `source` that may hold more */
   readPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
+   * How many bytes the struct at the start of `source` takes. They need not all be there: if there
+   * are too few to tell, this is more than there are, and with that many it can tell more.
+   *
+   * @throws {RangeError} If the struct takes all the space it is given, or a size or an offset read
+   *   from `source` is not a non-negative integer
+   */
+  measure(source: StructSource): number
+  /**
    * A view of a new struct, with the fields given here and those whose value is fixed written, and
    * the rest 0. Fill those in on the view, and then `update` it.
    *
@@ -75,7 +91,7 @@ export interface StructClass<View, Params> {
   ): T
 }
 
-/** What `bind` gives for a library: a class or a reader for each struct and array type in it */
+/** What `bind` gives for a library: a class or a reader for each type in it that is not basic */
 export type Bound<L, E, S extends Shape> = L extends { readonly types: infer T }
   ? {
       readonly [
@@ -179,11 +195,7 @@ export function bind(
     }
     const make = interpret(plan, interpretation, made)
     const locate: Source["locate"] = (source, exact): Frame => {
-      // Checks the source, as other structs do
-      if (typeof source !== "object" || source === null) {
-        throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
-      }
-      const region = new Struct("buffer" in source ? source : { buffer: source })
+      const region = regionOf(source)
       const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
       const space = structByteLength(region)
       const frame = frameOf(plan, dataView, start, space)
@@ -194,19 +206,34 @@ export function bind(
       }
       return frame
     }
+    // A DataView of these bytes alone, so that it ends where they do
+    const measured = (source: StructSource): number => {
+      const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
+      return measure(plan, new DataView(buffer, byteOffset, byteLength))
+    }
     bound[name] =
       plan.kind === "struct" && interpretation.entry !== undefined
         ? interpretation.entry(name, make, {
             locate,
+            measure: measured,
             allocate: (params, size) => allocate(plan, params, size),
           })
         : Object.freeze({
             read: (source: StructSource) => make(locate(source, true)),
             readPrefix: (source: StructSource) => make(locate(source, false)),
+            measure: measured,
           })
     known.set(plan, bound[name])
   }
   // For the hooks that take one
   if (interpretation === structView) rememberViews(made)
   return Object.freeze(bound)
+}
+
+/** Checked as the sources of other structs are */
+function regionOf(source: StructSource): Struct {
+  if (typeof source !== "object" || source === null) {
+    throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
+  }
+  return new Struct("buffer" in source ? source : { buffer: source })
 }

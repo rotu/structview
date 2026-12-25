@@ -44,7 +44,7 @@ export const tls = {
       onLayout: "tls_vector",
       fields: {
         length: { at: 0, type: "u16be", readonly: true },
-        data: { type: "array", of: "Extension" },
+        data: { type: "sequence", of: "Extension" },
       },
     },
     Extension: {

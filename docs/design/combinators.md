@@ -66,7 +66,7 @@ const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
 The spelling is a sketch. What it settles:
 
 - **Everything is a type, in one list,** and there are two sorts of name. A **basic** type, such as `u16le`, is one that the environment reads and writes. The rest have a **`type`**, and are made of others, so they need nothing from the environment.
-- **A type is written one way everywhere: `"type"` says what kind it is, and the rest is what that kind takes.** A `struct` takes `fields`, an `array` takes `of`, and the name of another type takes a `value` that it holds, or a `size`. It is the same in a field, in an array's `of`, and under a name of its own, so an array of arrays needs no notation of its own. An option that a kind does not take is an error.
+- **A type is written one way everywhere: `"type"` says what kind it is, and the rest is what that kind takes.** A `struct` takes `fields`, an `array` or a `sequence` takes `of`, and the name of another type takes a `value` that it holds, or a `size`. It is the same in a field, in an `of`, and under a name of its own, so an array of arrays needs no notation of its own. An option that a kind does not take is an error.
 - **A field is a type that also says where it is,** with `"at"`, and `readonly` and `optional` if it needs them. Its size is its type's, or for a basic type without one, such as text, the `size` that the field says.
 - **A type that neither the library nor the environment has is an error** when the library is bound.
 - **Fields are what the bytes hold, and a struct exposes them.** Something worked out from them, such as where a header ends, is not a field.
@@ -77,11 +77,28 @@ The spelling is a sketch. What it settles:
 - **The order of the keys means nothing,** since JSON does not promise to keep it. Fields that are placed by their order need another kind of type, whose fields are a list, which is [not decided](#not-decided-yet).
 - **Fields can overlap, and can have gaps between them.** Neither is an error: a gap can be padding, and two fields can be two ways to read the same bytes, as in a C `union`. So a field that should have moved when another grew, and did not, is not caught either. Where fields overlap, writing one changes the others, even a `readonly` one.
 - **Every struct is a type with a name.** A field, or an array's `of`, names it. So there is one kind of struct: each can have hooks, can be read, made and checked by itself, and has the same layout wherever it is used. Generated code needs the name too: a WGSL or C struct is declared by it.
-- **Basic types are the environment's, and the core knows none:** it has no `u16` and no `string`. A library does not declare the ones it uses: a name that it does not have is the environment's. So a library cannot say what size a basic type has: only the environment does. One that the environment gives no size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct` and `array`, unions, optional members, sizes, positions, and fixed values.
+- **Basic types are the environment's, and the core knows none:** it has no `u16` and no `string`. A library does not declare the ones it uses: a name that it does not have is the environment's. So a library cannot say what size a basic type has: only the environment does. One that the environment gives no size takes the size its place gives it, as text and raw bytes do. What the core does know is structure: `struct`, `array` and `sequence`, unions, optional members, sizes, positions, and fixed values.
 - **Some type names are standard (for now).** A short, documented list of names says what their bytes mean, so that a library's JSON can be understood without its environment: `u8`, `i8` and `bool`; `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f16`, `f32` and `f64`, each ending in `le` or `be`; and `bytes`, `utf8` and `cstring`, which have no size. The list is documentation: the core does not know it. It says what value the bytes stand for, not what an environment reads it as, such as a `bigint` or a `number`. Any other basic type is a program's own. Proposed: its name has a dot in it, as in `"cerulean.angle16"`, so that a name added to the list later cannot clash with it. If this turns out not to be enough, a declaration can say more about a type later, without changing the libraries there are.
-- **Other types can be written in place.** `{ "at": 3, "type": "u8", "value": 0 }` is a constant used once, and needs no name. Nor does an array used once. A type that needs something from the environment has a name, since that is how the environment finds it.
+- **Other types can be written in place.** `{ "at": 3, "type": "u8", "value": 0 }` is a constant used once, and needs no name. Nor does an array or a sequence used once. A type that needs something from the environment has a name, since that is how the environment finds it.
 - **There is no arithmetic in the data.** It is all in [hooks](#hooks), which a struct names. The data says which fields a hook places. It does not say where the bytes put a field, or what a checksum covers, which a tool would need the hooks for: even for bytes that start with their own length, though one hook can do that for all of them. An expression language could be added later as another way to say it; it is not wanted now.
 - **Recursion is possible, and not supported yet.** A struct can name itself in the data. Until it is supported, a cycle is an error when the library is bound: a cycle of fixed-size members has no size, and reading one that is not needs a limit on its depth for data that is not trusted.
+
+### Arrays and sequences
+
+Both are items of one type, one after another. What differs is how an item is found:
+
+|  | `array` | `sequence` |
+| --- | --- | --- |
+| Item `i` starts at | `i * stride` | the end of item `i - 1` |
+| The items' sizes | the same, or no more than the stride | can all differ |
+| Finding one | is arithmetic, whatever the bytes hold | takes going through those before it |
+| Its size | can be fixed, so one can be in a struct without a hook | never is |
+| Items | of any type with a size | structs, arrays, and sequences |
+
+- **The data says which.** An array whose items vary in size, with nothing to say its `stride`, is an error, and does not turn into a sequence: what an array promises to whoever reads the library would depend on a type somewhere else. That error is from `bind` if the array has an `at`. If not, a hook could give the stride, so it comes when a struct is read.
+- **A sequence of values is an error.** Those have one size, so they are an array.
+- **A sequence can have a `length`, a size, or both.** With only a size, it has as many items as fill that.
+- **A view of either has `length`, `item(i)`, and an iterator.** A view's layout is resolved once, when it is made, so a sequence is gone through then, and what is found is kept. So a sequence that is cut off is an error at once, and not in the middle of a loop. It costs memory for each item. A sequence too long for that is one to read [from a stream](#streams).
 
 ### Hooks
 
@@ -109,7 +126,7 @@ What data cannot say about a struct is in functions of the environment's, **hook
 
 - **A field that has its place** has `at` and `end`, from the start of its struct, as in the data. A struct has `fields` too, so a hook can read a length in a shared header. An optional one that is not there is `undefined`.
 - **Only a field that nothing can change later has a `value`:** one that says `"readonly": true`, or has a fixed value. So a view can never be written in a way that its layout does not fit. TypeScript sees that, and it is a `TypeError` too.
-- **`place` says what the data does not:** `at`; the `size` of its place, or `to`, where that ends; and for an array, its `length` and `stride`. What the data says already is a type error. A place of no given size, for what would take the rest of the space, is an error, so a hook that means that says it: `data.place({ at, to: c.space })`.
+- **`place` says what the data does not:** `at`; the `size` of its place, or `to`, where that ends; and for an array, its `length` and `stride`, or for a sequence, its `length`. What the data says already is a type error. A place of no given size, for what would take the rest of the space, is an error, so a hook that means that says it: `data.place({ at, to: c.space })`.
 - **A hook lays out the items of nested arrays too,** with `of`, which says the same of each item that is an array. So the struct that holds the sizes is the one that uses them, and a row need not be told its width:
 
   ```ts
@@ -298,6 +315,27 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 - **`update` never writes a field that says `"readonly": true`,** since that is settled. If a hook gives another value for one, `check` reports it.
 - **They act on a whole struct,** with the structs in it. `check(p.tile)` is of that one alone.
 
+### Streams
+
+Records in a file or on a connection are a sequence whose bytes are not all there yet, and whose end may never come. So they are read one at a time:
+
+```ts
+const input = new StreamReader(response.body, { maxSize: 65536 })
+const first = await input.read(Packet) // undefined, if the stream has ended
+for await (const p of input.readAll(Packet)) console.log(p.packet_id)
+```
+
+- **It is a layer on top of `bind`,** and uses two functions of a type: `read`, and `measure`.
+- **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It resolves the layout with no end to the space, and stops at the first value a hook reads that is not there. So it needs nothing more from a format, and its hooks do not know of it.
+- **A struct that takes the space it is given cannot be read from a stream,** since nothing says where it ends: a `RangeError`. That is one whose hook reads `c.space`.
+- **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
+- **The types can differ:** `read(Header)`, and then `readAll(Record)`. So a file whose last field is a long sequence can be read without holding all of it, by reading its parts in place of the whole.
+- **Leaving a loop early leaves the stream open,** since something else may be read next. `cancel` ends it.
+- **A length in the bytes can be anything,** so `maxSize` is the most that one struct may take. Without it there is no limit but what the source sends.
+- **A stream that ends inside a struct is a `RangeError`.**
+- **`structChunks(structs)` goes the other way:** it gives the bytes of each, as an asynchronous generator, so `ReadableStream.from(structChunks(packets))` is a stream. A list, a generator, or a sequence can be its source.
+- **For now everything is copied, and every read is asynchronous,** even if the bytes are there. Each struct has a buffer of its own, which stays as it is when the next is read. A faster one could hand out views of its own buffer, good until the next read, and a plain iterable could be read without waiting.
+
 ### Types in TypeScript
 
 What a struct reads as follows from the library's own type and the environment's: the library says which members there are, and the environment what each basic type reads as. The one object model is `View`, live over the bytes.
@@ -344,7 +382,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | WGSL layout | WGSL's own rules, with `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
 | Alignment | Every type has an alignment (1 for most packed types). Each layout places a type by its own language's rules about alignment (above). A view's offset within a buffer is not checked against the type's alignment: DataView reads at any offset, and requirements such as WebGPU's offset alignment for binding a buffer belong to the code that binds it. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions, such as text or a struct of another layout. In a library that is a field with a `size`, and the type that reads it: `{ "type": "cstring", "size": 16 }` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. In C and WGSL a fence's size is constant; in a packed layout it may come from a field. Things a language cannot declare, such as zero-terminated strings or length-prefixed lists, can only appear in its structs inside a fence. |
-| Regions | **One sizing primitive.** A region is a size (fixed, or a hook's to give) and a way to read its bytes: as a basic type without a size of its own, as a struct (Kaitai's substream), or as an array's items. |
+| Regions | **One sizing primitive.** A region is a size (fixed, or a hook's to give) and a way to read its bytes: as a basic type without a size of its own, as a struct (Kaitai's substream), or as the items of an array or a sequence. |
 | Variable sizes | **Data gets into a layout only when a hook reads it,** from a field that has its place and is read-only. `alloc`'s type says exactly which values it needs, and there is no separate length-field declaration. |
 | Parsing | Gives a **live view** over the buffer. Layout is resolved once, when the view is made. |
 | Fields that set the layout | **Read-only** on the view, and in their types; they return the value that the layout read when the view was made. A field says so for itself, with `"readonly": true`, and a hook cannot read the value of one that does not. A field that only an `onFinish` hook reads stays writable. |
@@ -357,9 +395,9 @@ Making a view fails if the space given is shorter than the layout needs.
 | Reading from a bigger buffer | **Exact by default, prefix when asked.** `new Packet(source)` fails if `source` holds more than the struct; `Packet.readPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. A struct that reads its space is as long as the space. Classes from `defineStruct` keep their behavior: they run to the end of the space they are given. |
 | References from outside a struct | **There are none.** A struct's hook reads its own fields, and those of the structs in it, and lays out all that is in it but what those structs lay out themselves. A field in an array's item has a value per item, so nothing outside the item can read it. The values read are snapshots taken when the view is made, like any field that sets the layout. |
 | Complete types | **Every struct makes views by itself.** |
-| Arrays | An array has a `length`, or takes as many items as fill the space that a hook gives it, and a `stride`, which may be more than the item's size. A view of one is indexable (`item(i)`, `length`) and iterable. Items whose size depends on their bytes are placed one after another, each found when the view is made. |
+| Arrays and sequences | **The data says which** (see [Arrays and sequences](#arrays-and-sequences)). An array has a `length`, or takes as many items as fill the space that a hook gives it, and a `stride`, which may be more than the item's size. A view of one is indexable (`item(i)`, `length`) and iterable. Items whose size depends on their bytes are a sequence: each starts where the one before ends, and is found when the view is made. |
 | Type info | **The library is the type info.** It is plain data, so nothing else is needed to describe a layout: a generator of documentation or of WGSL reads the library. What follows from it (minimum sizes, fixed offsets, which fields the layout reads) is worked out by a function, not stored in it. |
-| Reading from a stream | Not in the draft. **`measure` gives a number:** how many bytes the struct at the start of some bytes takes, as far as they tell. If it is more than there are, read at least that many and measure again; otherwise it is the struct's size. It resolves the layout in an open space, and stops at the first field the layout reads that is not there. A struct whose size is its space has none to measure, which is an error. A length in the bytes can be anything, so the caller compares the number with the longest struct it accepts. |
+| Reading from a stream | **A layer on top, which needs one number:** `measure` gives how many bytes the struct at the start of some bytes takes, as far as they tell (see [Streams](#streams)). |
 | `defineStruct` | **Kept as it is, beside this.** A class is not data, so one from `defineStruct` cannot be a type in a library. Whether `defineStruct` should one day be built on libraries is open (question 12 below). |
 | Order of work | The packed layout first, with the ready-made JavaScript environment. Then C and WGSL layout rules, and WGSL as an environment. Kaitai import last: it needs bitfields and parameters. |
 
@@ -367,10 +405,10 @@ Making a view fails if the space given is shorter than the layout needs.
 
 `src/library.ts` and the files beside it. The package does not export it; `decode` and `encode` it does.
 
-- **It has** libraries, `bind`, the ready-made environment (`standard`), the two interpretations, struct classes, `alloc`, `check`, and `update`. IPv4, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as [schema files](#schema-files), with tests that read and write each.
+- **It has** libraries, `bind`, the ready-made environment (`standard`), the two interpretations, struct classes, `alloc`, `check`, `update`, and `measure`; and reading and writing [streams](#streams). IPv4, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as [schema files](#schema-files), with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is; so is an offset that would be negative.
 - **Taking the rest** is always said by a hook: `place({ at, to: c.space })`.
-- **Not yet:** `measure`, a struct placed by prefix, tagged unions, bitfields, fixed values of structs and arrays, types that contain themselves, C and WGSL layouts, [Kaitai import](#kaitai-import), [type parameters](#types-with-parameters-and-their-context), code generation, and documentation text in the library.
+- **Not yet:** a struct placed by prefix, tagged unions, bitfields, fixed values of structs and arrays, types that contain themselves, C and WGSL layouts, [Kaitai import](#kaitai-import), [type parameters](#types-with-parameters-and-their-context), code generation, and documentation text in the library.
 
 ## Kept out of the core, for now
 
@@ -378,7 +416,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 - **A builder.** Earlier drafts declared structs in JavaScript, with combinators and a scope (`le.obj((d) => ...)`). Turning such a declaration into data is mostly mechanical, so it added a second way to say everything, and each new feature had to be designed twice. It is gone from the code (last in commit `78d100a`), to concentrate on the data. Something like it will probably come back, as one way to make a library.
 - **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type that can say how long a value is, in the bytes or on its own, would allow a read-only one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
-- **Streaming in every type:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer: `measure`. Reading streams is a layer on top, for packed layouts (not C or WGSL): it hands out views over its own buffer by default (valid until the next record), or over copies if asked. Decoders (below) go before or after its framing.
+- **Streaming in every type:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer: [`measure`](#streams). Reading streams is a layer on top, for packed layouts (not C or WGSL). Decoders (below) go before or after its framing.
 - **Decoders, on streams and on regions** (Kaitai's `process`; SLIP, zlib, XOR): a decoder transforms bytes, so it should work on a stream as well as on one region, which is a stream of one chunk. Wanted, but not now. A stream pipeline mixes decoders with framing in either order: SLIP frames the escaped bytes at each `0xC0`, then unescapes each frame; a compressed stream inflates first, then frames. Within a struct, a decoded region is a fence whose member reads as a read-only view over the decoded copy, so that a write cannot silently land in a copy. Leaning: a decoder is synchronous and incremental, as `TextDecoder` is (`decode(chunk, { stream: true })`), so that a struct can decode a region while reading a view, and a `TransformStream` wraps it for asynchronous pipelines. An algorithm the platform offers only asynchronously (`DecompressionStream`) is reimplemented synchronously. Open when it comes: whether a region decodes when the view is made, on first read (then cached), or on every read; whether its member is a read-only view of the struct or a plain object, as `decode` gives; and terminated regions (up to a `0xC0`), the simplest case of sizes from bytes. Encoding back is further out: in a region, the encoded size may not fit.
 - **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 

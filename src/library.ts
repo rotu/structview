@@ -32,7 +32,10 @@ export type StructExpression = {
       readonly size?: never
     }
 )
-/** Items of one type, one after another */
+/**
+ * Items of one type at equal distances, so that where each one is follows from its index. They have
+ * one size, or something says the distance.
+ */
 export interface ArrayExpression {
   readonly type: "array"
   /** The items' type */
@@ -41,6 +44,18 @@ export interface ArrayExpression {
   readonly length?: number
   /** Bytes from the start of one item to the start of the next. Defaults to the item's size. */
   readonly stride?: number
+}
+/**
+ * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
+ * one takes going through those before it.
+ */
+export interface SequenceExpression {
+  readonly type: "sequence"
+  /** The items' type: a struct, an array, or another sequence */
+  readonly of: string | TypeExpression
+  /** Number of items. Without one, an `onLayout` hook says, or it is as many as fill the space. */
+  readonly length?: number
+  readonly stride?: never
 }
 /** A type with a name, and what is particular to this use of it */
 export interface NamedExpression {
@@ -54,7 +69,7 @@ export interface NamedExpression {
   readonly of?: never
 }
 /** A type written out: `type` says what kind it is, and the rest is what that kind takes */
-export type TypeExpression = ArrayExpression | NamedExpression
+export type TypeExpression = ArrayExpression | SequenceExpression | NamedExpression
 
 export type FieldDeclaration = TypeExpression & {
   /** Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says. */
@@ -169,9 +184,9 @@ type NamesIn<T> = T extends string
 // What a type is
 
 /**
- * What a type `T` of the library `L` is, once every name is followed: a struct or an array, as the
- * library writes it; or `basic`, what the environment `E` has for it, with the `size` and `value`
- * that the library gives it on the way. Everything below is worked out from this.
+ * What a type `T` of the library `L` is, once every name is followed: a struct, array or sequence,
+ * as the library writes it; or `basic`, what the environment `E` has for it, with the `size` and
+ * `value` that the library gives it on the way. Everything below is worked out from this.
  */
 type Resolved<L, E, T, Said = unknown> = T extends string
   ? string extends T // a library whose names are not known
@@ -185,7 +200,10 @@ type Resolved<L, E, T, Said = unknown> = T extends string
       ? Resolved<L, E, Name, Said & Pick<T, keyof T & ("size" | "value")>>
       : never
 
-/** Whether a type of the library `L` is a struct, an array, or neither */
+/**
+ * Whether a type of the library `L` is a struct, an array (or a sequence, which reads alike), or
+ * neither
+ */
 export type KindOf<L, T> =
   Resolved<L, unknown, T> extends infer R
     ? R extends { readonly fields: unknown }
@@ -282,7 +300,8 @@ type WithWrites<L, E, Fields> = {
   : never
 
 /**
- * An array in a struct view: its items are read when asked for
+ * An array or a sequence in a struct view: its items are read when asked for. Those of a sequence
+ * were found when the view was made, so it has an `item(i)` too.
  *
  * @template Item What an item reads as
  * @template Written What an item can be set to: `never`, if it cannot be set
@@ -457,16 +476,25 @@ type SomeSize =
   | { readonly to: number; readonly size?: never }
 type NoSize = { readonly size?: never; readonly to?: never }
 
-/** What a hook says of the items of the array `R` */
+/** What a hook says of the items of the array or sequence `R` */
 type ItemOptions<R, L, E> = {
-  readonly [K in Exclude<"length" | "stride", keyof R>]?: number
+  readonly [
+    K in Exclude<R extends { readonly type: "sequence" } ? "length" : "length" | "stride", keyof R>
+  ]?: number
 } & (R extends { readonly of: infer Item }
   ? Resolved<L, E, Item> extends infer Inner
     ? Inner extends { readonly of: unknown }
       ? {
-          /** The same of each item, which is an array too */
+          /** The same of each item, which is an array or a sequence too */
           readonly of?: ItemOptions<Inner, L, E>
         }
-      : unknown
+      : R extends { readonly type: "sequence" } | { readonly stride: unknown }
+        ? unknown
+        : Inner extends { readonly onLayout: string }
+          ? {
+              /** The distance from one item to the next, which can vary in size */
+              readonly stride: number
+            }
+          : unknown
     : never
   : never)

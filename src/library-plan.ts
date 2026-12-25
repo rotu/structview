@@ -14,6 +14,7 @@ import type {
   FieldDeclaration,
   Library,
   NamedExpression,
+  SequenceExpression,
   StructExpression,
   TypeExpression,
 } from "./library.ts"
@@ -73,6 +74,7 @@ export interface StructPlan {
   readonly expects: boolean
 }
 
+/** Items at equal distances, so that where each one is follows from its index */
 export interface ArrayPlan {
   readonly kind: "array"
   /** Its name, or the path to it from that of the type it is written in */
@@ -86,14 +88,27 @@ export interface ArrayPlan {
   readonly expects: boolean
 }
 
-export type Plan = BasicPlan | StructPlan | ArrayPlan
+/** Items one after another, each of its own size, so that finding one is going through those before */
+export interface SequencePlan {
+  readonly kind: "sequence"
+  readonly path: string
+  readonly item: StructPlan | ListPlan
+  readonly length: number | undefined
+  readonly fixedSize: undefined
+  readonly needsParams: boolean
+  readonly expects: boolean
+}
 
-/** What an `onLayout` hook says of an array: what the library does not */
-export interface ArrayOptions {
+export type ListPlan = ArrayPlan | SequencePlan
+export type Plan = BasicPlan | StructPlan | ListPlan
+
+/** What an `onLayout` hook says of an array or a sequence: what the library does not */
+export interface ListOptions {
   readonly length?: number | undefined
+  /** For an array */
   readonly stride?: number | undefined
-  /** For an array of arrays, the same of each of those */
-  readonly of?: ArrayOptions | undefined
+  /** If the items are arrays or sequences, the same of each of those */
+  readonly of?: ListOptions | undefined
 }
 
 /** Bytes from the start of one item to the start of the next, if that is the same for each */
@@ -104,7 +119,12 @@ export const strideOf = ({ stride, item }: ArrayPlan): number | undefined =>
 export function takesRest(plan: Plan): boolean {
   if (plan.kind === "struct") return false
   if (plan.kind === "basic") return plan.fixedSize === undefined
-  return plan.length === undefined || (plan.stride === undefined && takesRest(plan.item))
+  return plan.length === undefined || (plan.kind === "sequence" && takesRest(plan.item))
+}
+
+/** For an array that nothing gives a stride */
+export function throwVaries({ path }: ArrayPlan): never {
+  throw new TypeError(`The items of ${path} vary in size: give it a stride, or make it a sequence`)
 }
 
 function arrayOf(
@@ -131,11 +151,28 @@ function arrayOf(
   }
 }
 
-/** The plan of an array with what a hook says of it; of any other type, the plan as it is */
-export function arranged(plan: Plan, { length, stride, of }: ArrayOptions): Plan {
-  if (plan.kind !== "array" || (length ?? stride ?? of) === undefined) return plan
+function sequenceOf(
+  path: string,
+  item: SequencePlan["item"],
+  length: number | undefined,
+): SequencePlan {
+  if (length !== undefined) sizeOf(length, `The length of ${path}`)
+  const { needsParams, expects } = item
+  return { kind: "sequence", path, item, length, fixedSize: undefined, needsParams, expects }
+}
+
+/** The plan of an array or a sequence with what a hook says of it; of any other type, as it is */
+export function arranged<P extends Plan>(plan: P, options: ListOptions): P
+export function arranged(plan: Plan, { length, stride, of }: ListOptions): Plan {
+  if (plan.kind === "basic" || plan.kind === "struct") return plan
+  if ((length ?? stride ?? of) === undefined) return plan
+  const { path } = plan
+  const count = length ?? plan.length
+  if (plan.kind === "sequence") {
+    return sequenceOf(path, of === undefined ? plan.item : arranged(plan.item, of), count)
+  }
   const item = of === undefined ? plan.item : arranged(plan.item, of)
-  return arrayOf(plan.path, item, length ?? plan.length, stride ?? plan.stride)
+  return arrayOf(path, item, count, stride ?? plan.stride)
 }
 
 /**
@@ -179,7 +216,7 @@ export function planLibrary(library: Library, environment: Environment): Map<str
   }
 
   function declared(type: StructExpression | TypeExpression, name: string): Plan {
-    if (name === "struct" || name === "array") {
+    if (name === "struct" || name === "array" || name === "sequence") {
       throw new TypeError(`${name} is not a name the library can declare: it is a kind of type`)
     }
     return isStruct(type) ? struct(type, name) : expression(type, name)
@@ -199,17 +236,34 @@ export function planLibrary(library: Library, environment: Environment): Map<str
       checkOptions(what, type, ["type", "of", "length", "stride", ...more])
       return array(type, what)
     }
+    if (isSequence(type)) {
+      checkOptions(what, type, ["type", "of", "length", ...more])
+      return sequence(type, what)
+    }
     checkOptions(what, type, ["type", "size", "value", ...more])
     return narrowed(named(type.type), type, what)
   }
 
+  function itemOf({ of }: ArrayExpression | SequenceExpression, path: string): Plan {
+    const item = typeof of === "string" ? named(of) : expression(of, `${path}[]`)
+    if (item.fixedSize === 0) throw new TypeError(`The items of ${path} take no bytes`)
+    return item
+  }
+
   function array(type: ArrayExpression, path: string): ArrayPlan {
-    const item = typeof type.of === "string" ? named(type.of) : expression(type.of, `${path}[]`)
+    const item = itemOf(type, path)
     if (item.kind === "basic" && item.fixedSize === undefined) {
       throw new TypeError(`The items of ${path} must have a size`)
     }
-    if (item.fixedSize === 0) throw new TypeError(`The items of ${path} take no bytes`)
     return arrayOf(path, item, type.length, type.stride)
+  }
+
+  function sequence(type: SequenceExpression, path: string): SequencePlan {
+    const item = itemOf(type, path)
+    if (item.kind === "basic") {
+      throw new TypeError(`The items of ${path} are values, which only an array can have`)
+    }
+    return sequenceOf(path, item, type.length)
   }
 
   function struct(type: StructExpression, name: string): StructPlan {
@@ -264,6 +318,10 @@ export function planLibrary(library: Library, environment: Environment): Map<str
     if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
     const plan = expression(field, what, ["at", "readonly", "optional"])
     const at = field.at === undefined ? undefined : sizeOf(field.at, `The offset of ${what}`)
+    // The hook of its struct could only give it one with its place
+    if (at !== undefined && plan.kind === "array" && strideOf(plan) === undefined) {
+      throwVaries(plan)
+    }
     if (!hasHook && (at === undefined || plan.fixedSize === undefined)) {
       throw new TypeError(
         `${what} has no fixed ${at === undefined ? "place" : "size"}, so its struct needs an onLayout hook`,
@@ -300,6 +358,7 @@ export const takesParams = ({ isStatic, plan }: Entry): boolean =>
 const isStruct = (type: StructExpression | TypeExpression): type is StructExpression =>
   type?.type === "struct"
 const isArray = (type: TypeExpression): type is ArrayExpression => type.type === "array"
+const isSequence = (type: TypeExpression): type is SequenceExpression => type.type === "sequence"
 
 function checkOptions(what: string, type: { type: string }, takes: readonly string[]): void {
   for (const [name, value] of Object.entries(type)) {

@@ -14,7 +14,7 @@ import {
 } from "./internals.ts"
 import type { Interpretation, Items, Make, Source } from "./library-interpret.ts"
 import type { Shape, StructSource } from "./library.ts"
-import type { ArrayFrame, Frame, StructFrame } from "./library-frame.ts"
+import type { Frame, ListFrame, StructFrame } from "./library-frame.ts"
 import type { Plan } from "./library-plan.ts"
 
 // Module-local aliases on purpose; see the note in fields.ts
@@ -186,6 +186,9 @@ function structClass() {
       const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
       return new this({ buffer: dataView.buffer, byteOffset, byteLength })
     }
+    static measure(source: StructSource): number {
+      return View[SOURCE]!.measure(source)
+    }
   }
   // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
   Object.defineProperty(View, "alloc", {
@@ -200,8 +203,8 @@ function structClass() {
 
 function arrayViewClass({ count, get, set }: Items): { readonly prototype: object } {
   /** The frame of an array, if it has an item `index` */
-  const frameAt = (array: object, index: number): ArrayFrame => {
-    const frame = (array as Framed<ArrayFrame>)[FRAME]
+  const frameAt = (array: object, index: number): ListFrame => {
+    const frame = (array as Framed<ListFrame>)[FRAME]
     if (!(Number.isInteger(index) && 0 <= index && index < count(frame))) {
       throw new RangeError(`Index ${index} is out of range`)
     }
@@ -209,13 +212,13 @@ function arrayViewClass({ count, get, set }: Items): { readonly prototype: objec
   }
   class ArrayView extends Struct {
     get length(): number {
-      return count((this as unknown as Framed<ArrayFrame>)[FRAME])
+      return count((this as unknown as Framed<ListFrame>)[FRAME])
     }
     item(index: number): unknown {
       return get(frameAt(this, index), index)
     }
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
-      const frame = (this as unknown as Framed<ArrayFrame>)[FRAME]
+      const frame = (this as unknown as Framed<ListFrame>)[FRAME]
       for (let i = 0; i < count(frame); i++) yield get(frame, i)
     }
   }

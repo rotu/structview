@@ -17,7 +17,7 @@ export const glb = {
         version: { at: 4, type: "u32le", value: 2 },
         length: { at: 8, type: "u32le", readonly: true },
         json: { at: 12, type: "JsonChunk" },
-        chunks: { type: "array", of: "Chunk" },
+        chunks: { type: "sequence", of: "Chunk" },
       },
     },
     JsonChunk: {

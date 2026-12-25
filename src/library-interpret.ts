@@ -9,14 +9,16 @@
 
 import type { StructSource } from "./library.ts"
 import {
+  countOf,
   fieldFrame,
   itemFrame,
   itemStart,
   type ArrayFrame,
   type Frame,
+  type ListFrame,
   type StructFrame,
 } from "./library-frame.ts"
-import type { ArrayPlan, BasicPlan, Entry, Plan, StructPlan } from "./library-plan.ts"
+import type { BasicPlan, Entry, ListPlan, Plan, StructPlan } from "./library-plan.ts"
 
 /** A member of a struct, as an interpretation is given it */
 export interface Member {
@@ -29,12 +31,12 @@ export interface Member {
   readonly set?: (struct: StructFrame, value: unknown) => void
 }
 
-/** The items of an array, as an interpretation is given them. Indices are not checked. */
+/** The items of an array or a sequence, as an interpretation is given them. Indices are not checked. */
 export interface Items {
-  readonly count: (array: ArrayFrame) => number
-  readonly get: (array: ArrayFrame, index: number) => unknown
+  readonly count: (array: ListFrame) => number
+  readonly get: (array: ListFrame, index: number) => unknown
   /** Without one, they are read-only: structs, for example, which are changed through themselves */
-  readonly set?: (array: ArrayFrame, index: number, value: unknown) => void
+  readonly set?: (array: ListFrame, index: number, value: unknown) => void
 }
 
 /**
@@ -52,7 +54,8 @@ export interface Items {
  */
 export interface Interpretation {
   struct(members: readonly Member[]): (struct: StructFrame) => unknown
-  array(items: Items): (array: ArrayFrame) => unknown
+  /** Of a sequence too: that differs only in how its items are found */
+  array(items: Items): (array: ListFrame) => unknown
   /**
    * What `bind` gives for a struct type, if not an object with `read` and `readPrefix`
    *
@@ -66,6 +69,8 @@ export interface Interpretation {
 export interface Source {
   /** Where everything is in the bytes it is read from, which it must fill if `exact` */
   readonly locate: (source: StructSource, exact: boolean) => Frame
+  /** How many bytes the struct at the start of it takes, as far as they tell */
+  readonly measure: (source: StructSource) => number
   /** The bytes of a new one */
   readonly allocate: (params?: object, size?: number) => Uint8Array<ArrayBuffer>
 }
@@ -79,7 +84,7 @@ export type Make = (frame: Frame) => unknown
  * @param made What is made of each type already: a named type is interpreted once
  */
 export function interpret(
-  plan: StructPlan | ArrayPlan,
+  plan: StructPlan | ListPlan,
   interpretation: Interpretation,
   made: Map<Plan, Make>,
 ): Make {
@@ -134,20 +139,20 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
   }
 }
 
-function itemsOf(plan: ArrayPlan, interpretation: Interpretation, made: Map<Plan, Make>): Items {
+function itemsOf(plan: ListPlan, interpretation: Interpretation, made: Map<Plan, Make>): Items {
   const { item } = plan
-  const count = (array: ArrayFrame) => array.count
   if (item.kind !== "basic") {
     const make = interpret(item, interpretation, made)
-    return { count, get: (array, i) => make(itemFrame(array, i)) }
+    return { count: countOf, get: (array, i) => make(itemFrame(array, i)) }
   }
   const { type } = item
   const size = item.fixedSize!
   return {
-    count,
-    get: (array, i) => type.read(array.dataView, itemStart(array, i), size),
+    count: countOf,
+    get: (array, i) => type.read(array.dataView, itemStart(array as ArrayFrame, i), size),
     ...(canWrite(item) && {
-      set: (array, i, value) => type.write!(array.dataView, itemStart(array, i), value, size),
+      set: (array, i, value) =>
+        type.write!(array.dataView, itemStart(array as ArrayFrame, i), value, size),
     }),
   }
 }

@@ -54,7 +54,7 @@ const packets = {
         origin: { at: 6, type: "Point" },
         points: { type: "array", of: "Point" },
         tags: { type: "array", of: "u16le" },
-        names: { type: "array", of: "Name" },
+        names: { type: "sequence", of: "Name" },
         id: { type: "u64le" },
         sum: { type: "u8" },
         extra: { type: "u8", optional: true },
@@ -586,7 +586,7 @@ describe("an onLayout hook", () => {
       Two: {
         type: "struct",
         onLayout: "ends_with_people",
-        fields: { people: { at: 0, type: "array", of: "Person", length: 2 } },
+        fields: { people: { at: 0, type: "sequence", of: "Person", length: 2 } },
       },
     },
   } as const
@@ -852,7 +852,7 @@ describe("an onLayout hook", () => {
     )
   })
 
-  test("runs once for each item whose size varies, when the array is found", () => {
+  test("runs once for each item of a sequence, when that is found", () => {
     let runs = 0
     const counted = {
       ...hooks,
@@ -905,7 +905,9 @@ describe("an onLayout hook", () => {
     // By itself, a struct's space is for its caller to say
     expect(new Leaf(new Uint8Array(3)).data.length).toBe(3)
     expect(Leaf.alloc({}, 3).data.length).toBe(3)
-    expect(() => Leaf.alloc()).toThrow(/Leaf takes all the space there is: give alloc the size/)
+    expect(() => Leaf.alloc()).toThrow(
+      /Leaf takes all the space it is given, so something must say how much/,
+    )
   })
 
   test("is named by the struct, and given by the environment", () => {
@@ -963,6 +965,120 @@ test("an onFinish hook can be used by several structs", () => {
   const onlyB = (view: { readonly m: number }) => ({ n: view.m })
   // @ts-expect-error A has no m
   expect(() => bind(shared, { types, hooks: { zero: onlyB } })).not.toThrow()
+})
+
+// ---- arrays and sequences ----
+
+describe("an array has a stride, and a sequence has none", () => {
+  const { types } = standard
+  const Name = packets.types.Name
+  const name_text = (c: LayoutContext<typeof packets, "Name">) => environment.hooks.name_text(c)
+  const bytes = new Uint8Array([1, 65, 2, 66, 67, 0])
+  const names = [
+    { n: 1, text: "A" },
+    { n: 2, text: "BC" },
+    { n: 0, text: "" },
+  ]
+
+  test("so the items of a sequence can differ in size", () => {
+    const library = { types: { Name, Names: { type: "sequence", of: "Name" } } } as const
+    const { Names } = bind(library, { types, hooks: { name_text } })
+    const view = Names.read(bytes)
+    expect(decode(view)).toEqual(names)
+    expect([view.length, view.item(1).text, structByteLength(view.item(1))]).toEqual([3, "BC", 3])
+    expect(() => view.item(3)).toThrow(RangeError)
+    // Its items are structs, which are changed through themselves
+    expect("setItem" in view).toBe(false)
+    expect(bind(library, { types, hooks: { name_text } }, object).Names.read(bytes)).toEqual(names)
+    expect(() => Names.read(bytes.subarray(0, 4))).toThrow(RangeError)
+  })
+
+  test("a sequence of arrays, and of sequences", () => {
+    const Lines = {
+      type: "struct",
+      onLayout: "lines",
+      fields: { lines: { type: "sequence", of: { type: "sequence", of: "Name" } } },
+    } as const
+    const { Lines: Bound } = bind({ types: { Name, Lines } } as const, {
+      types,
+      hooks: {
+        name_text,
+        lines({ fields: { lines }, space }) {
+          const wrong = () => [
+            // @ts-expect-error it has no stride
+            lines.place({ at: 0, to: space, stride: 1, of: { length: 1 } }),
+            // @ts-expect-error nor has any of its items
+            lines.place({ at: 0, to: space, of: { length: 1, stride: 1 } }),
+          ]
+          expect(wrong).toBeTypeOf("function")
+          return lines.place({ at: 0, to: space, of: { length: 2 } })
+        },
+      },
+    })
+    expect(decode(new Bound(new Uint8Array([1, 65, 0, 0, 1, 66])))).toEqual({
+      lines: [
+        [
+          { n: 1, text: "A" },
+          { n: 0, text: "" },
+        ],
+        [
+          { n: 0, text: "" },
+          { n: 1, text: "B" },
+        ],
+      ],
+    })
+    const pairs = { type: "sequence", of: { type: "array", of: "u8", length: 2 } }
+    const all = ({ fields: { pairs }, space }: any) => pairs.place({ at: 0, to: space })
+    expect(readFields({ pairs }, [1, 2, 3, 4], all)).toEqual({
+      pairs: [
+        [1, 2],
+        [3, 4],
+      ],
+    })
+  })
+
+  test("an array of items that vary in size needs a stride", () => {
+    const S = {
+      type: "struct",
+      onLayout: "names",
+      fields: { names: { type: "array", of: "Name", length: 2 } },
+    } as const
+    const of = (options: { stride: number }) =>
+      bind({ types: { Name, S } } as const, {
+        types,
+        hooks: { name_text, names: ({ fields }) => fields.names.place({ at: 0, ...options }) },
+      }).S
+    // What is left of a stride is padding
+    const s = new (of({ stride: 3 }))(new Uint8Array([1, 65, 9, 2, 66, 67]))
+    expect(decode(s)).toEqual({ names: names.slice(0, 2) })
+    const error = /The items of S\.names vary in size: give it a stride, or make it a sequence/
+    expect(() => new (of({} as { stride: number }))(bytes)).toThrow(error)
+    const without = () =>
+      bind({ types: { Name, S } } as const, {
+        types,
+        hooks: {
+          name_text,
+          // @ts-expect-error a type error too
+          names: ({ fields }) => fields.names.place({ at: 0 }),
+        },
+      })
+    expect(without).not.toThrow()
+    const placed = { type: "array", at: 0, of: "Name", length: 2 }
+    const library = { types: { Name, S: { type: "struct", fields: { names: placed } } } }
+    expect(() => bind(library as unknown as Library, environment as never)).toThrow(error)
+  })
+
+  test("a sequence says only what it takes", () => {
+    const fails = (names: object, error: RegExp) => {
+      const S = { type: "struct", onLayout: "name_text", fields: { names } }
+      const library = { types: { Name, S } } as unknown as Library
+      expect(() => bind(library, environment as never)).toThrow(error)
+    }
+    fails({ type: "sequence", of: "Name", stride: 4 }, /has stride, which the type sequence/)
+    fails({ type: "sequence", of: "u8" }, /items of S\.names are values, which only an array/)
+    fails({ type: "sequence", of: "Name", length: -1 }, /The length of S\.names is -1/)
+    fails({ type: "sequence" }, /S\.names\[\] has no type/)
+  })
 })
 
 // ---- writing ------------------------------------------------------------------------------------
@@ -1035,7 +1151,7 @@ describe("alloc", () => {
   })
 
   test("what does not fit is an error", () => {
-    expect(() => Packet.alloc(params)).toThrow(/give alloc the size of the struct/)
+    expect(() => Packet.alloc(params)).toThrow(/so something must say how much/)
     expect(() => Packet.alloc(params, 40)).toThrow(/is 33 bytes, not 40/)
     expect(() => Packet.alloc(params, 20)).toThrow(RangeError)
     expect(() => Packet.alloc(params, -1)).toThrow(RangeError)

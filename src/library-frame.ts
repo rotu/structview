@@ -13,22 +13,26 @@ import {
   strideOf,
   takesParams,
   takesRest,
-  type ArrayOptions,
+  throwVaries,
   type ArrayPlan,
   type BasicPlan,
   type Entry,
   type Extent,
   type Hook,
+  type ListOptions,
+  type ListPlan,
   type Plan,
+  type SequencePlan,
   type StructPlan,
 } from "./library-plan.ts"
 import { encodeValue } from "./library-values.ts"
 
 /**
- * A struct or an array in some bytes. An interpretation can keep one, to give back to the members
- * and items it was given; where it is in the bytes is all it needs to know of one.
+ * A struct, an array or a sequence in some bytes. An interpretation can keep one, to give back to
+ * the members and items it was given; where it is in the bytes is all it needs to know of one.
  */
-export type Frame = StructFrame | ArrayFrame
+export type Frame = StructFrame | ListFrame
+export type ListFrame = ArrayFrame | SequenceFrame
 
 export interface StructFrame {
   /** @internal */
@@ -59,21 +63,33 @@ export interface ArrayFrame {
   readonly byteLength: number
   /** @internal Number of items */
   readonly count: number
-  /** @internal The items, if their sizes vary: each starts where the one before it ends */
-  readonly items: readonly Frame[] | undefined
+}
+
+export interface SequenceFrame {
+  /** @internal With what a hook says of it */
+  readonly plan: SequencePlan
+  readonly dataView: DataView
+  /** Where it starts in the DataView */
+  readonly byteOffset: number
+  readonly byteLength: number
+  /** @internal Its items: each starts where the one before it ends */
+  readonly items: readonly Frame[]
 }
 
 /** What a struct is being made from, in place of the bytes that are not there yet */
 export interface Filling {
-  /** Its read-only fields and what is in it is made from, by name; for an array, a list of that */
+  /**
+   * Its read-only fields and what is in it is made from, by name; for an array or a sequence, a
+   * list
+   */
   readonly params: unknown
   /** What to write once there are bytes. Shared by everything in the struct. */
   readonly writes: { readonly start: number; readonly bytes: Uint8Array }[]
 }
 
 /**
- * Where everything in a struct or an array is, which starts at `start` in the DataView and is given
- * `space` bytes
+ * Where everything in a struct, an array or a sequence is, which starts at `start` in the DataView
+ * and is given `space` bytes
  *
  * @throws {RangeError} If it needs more than that, or a size or an offset that a hook gives is not
  *   a non-negative integer
@@ -86,6 +102,7 @@ export function frameOf(
   filling?: Filling,
 ): Frame {
   if (plan.kind === "struct") return structFrame(plan, dataView, start, space, filling)
+  if (plan.kind === "sequence") return sequenceFrame(plan, dataView, start, space, filling)
   return arrayFrame(plan as ArrayPlan, dataView, start, space, filling)
 }
 
@@ -163,22 +180,32 @@ function arrayFrame(
   const { item, path, length } = plan
   // For a struct that is being made, which has no bytes to give it an end
   if (length === undefined && space === Infinity) throwNoSpace(path)
-  const stride = strideOf(plan)
-  const own = plan.needsParams ? filling : undefined
-  if (stride !== undefined) {
-    const count = length ?? Math.floor(space / stride)
-    const size = count * stride
-    if (space < size) throwTooShort(path, size, space)
-    if (length === undefined && size !== space) {
-      throw new RangeError(`${path} is ${space} bytes, not a whole number of items of ${stride}`)
-    }
-    for (let i = 0; own !== undefined && i < count; i++) {
-      frameOf(item, dataView, start + i * stride, stride, fillingFor(own, i))
-    }
-    if (own !== undefined) checkCount(plan, own, count)
-    return { plan, dataView, byteOffset: start, byteLength: size, count, items: undefined }
+  const stride = strideOf(plan) ?? throwVaries(plan)
+  const count = length ?? Math.floor(space / stride)
+  const size = count * stride
+  if (space < size) throwTooShort(path, size, space)
+  if (length === undefined && size !== space) {
+    throw new RangeError(`${path} is ${space} bytes, not a whole number of items of ${stride}`)
   }
-  // The items' sizes vary: go through them all
+  if (filling !== undefined && plan.needsParams) {
+    for (let i = 0; i < count; i++) {
+      frameOf(item, dataView, start + i * stride, stride, fillingFor(filling, i))
+    }
+    checkCount(plan, filling, count)
+  }
+  return { plan, dataView, byteOffset: start, byteLength: size, count }
+}
+
+function sequenceFrame(
+  plan: SequencePlan,
+  dataView: DataView,
+  start: number,
+  space: number,
+  filling: Filling | undefined,
+): SequenceFrame {
+  const { item, path, length } = plan
+  if (length === undefined && space === Infinity) throwNoSpace(path)
+  const own = plan.needsParams ? filling : undefined
   const items: Frame[] = []
   let at = 0
   while (length === undefined ? at < space : items.length < length) {
@@ -189,10 +216,37 @@ function arrayFrame(
     at += frame.byteLength
   }
   if (own !== undefined) checkCount(plan, own, items.length)
-  return { plan, dataView, byteOffset: start, byteLength: at, count: items.length, items }
+  return { plan, dataView, byteOffset: start, byteLength: at, items }
 }
 
-/** The frame of a field that is a struct or an array */
+/** For a layout that depends on bytes past the end of those there are, which only `measure` allows */
+class NeedsBytes extends Error {
+  readonly count: number
+
+  constructor(count: number) {
+    super(`The layout depends on what is before byte ${count}, which is not there`)
+    this.count = count
+  }
+}
+
+/**
+ * The size of the struct at the start of some bytes, which need not all be there: only those that
+ * its layout depends on
+ *
+ * @returns Its size; or, if there are too few bytes to tell, a number of bytes that it takes to get
+ *   further, which is more than there are
+ * @throws {RangeError} If it takes all the space it is given
+ */
+export function measure(plan: Plan, dataView: DataView): number {
+  try {
+    return frameOf(plan, dataView, 0, Infinity).byteLength
+  } catch (error) {
+    if (error instanceof NeedsBytes) return error.count
+    throw error
+  }
+}
+
+/** The frame of a field that is not of a basic type */
 export function fieldFrame({ dataView, byteOffset }: StructFrame, e: Entry, part: Part): Frame {
   return part.frame ?? frameOf(e.plan, dataView, byteOffset + part.at, part.size)
 }
@@ -202,11 +256,18 @@ export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): numb
   return byteOffset + index * strideOf(plan)!
 }
 
-/** The frame of an item that is a struct or an array */
-export function itemFrame(array: ArrayFrame, index: number): Frame {
-  const { plan, dataView, items } = array
-  return items?.[index] ?? frameOf(plan.item, dataView, itemStart(array, index), strideOf(plan)!)
+/** The frame of an item that is not of a basic type */
+export function itemFrame(list: ListFrame, index: number): Frame {
+  if (isSequence(list)) return list.items[index]!
+  const { plan, dataView } = list
+  return frameOf(plan.item, dataView, itemStart(list, index), strideOf(plan)!)
 }
+
+/** Number of items */
+export const countOf = (list: ListFrame): number =>
+  isSequence(list) ? list.items.length : list.count
+
+const isSequence = (list: ListFrame): list is SequenceFrame => list.plan.kind === "sequence"
 
 // ---------------------------------------------------------------------------------------------
 // What an `onLayout` hook is given
@@ -303,15 +364,19 @@ class FieldPlace {
     const { dataView, byteOffset, plan: of } = this.#struct
     const { plan, isStatic } = this.#entry
     if (plan.kind !== "basic") {
-      const what = plan.kind === "array" ? "an array" : "a struct"
-      throw new TypeError(`${this.#entry.path} is ${what}, not a value`)
+      const a = plan.kind === "array" ? "an" : "a"
+      throw new TypeError(`${this.#entry.path} is ${a} ${plan.kind}, not a value`)
     }
     if (!isStatic && plan.fixed === undefined) {
       throw new TypeError(
         `The layout of ${of.path} depends on ${this.#entry.path}, so that must say "readonly": true`,
       )
     }
-    return (part.value ??= plan.type.read(dataView, byteOffset + part.at, part.size))
+    // What it is made from is there without any bytes
+    if (part.value !== undefined) return part.value
+    const end = byteOffset + part.at + part.size
+    if (dataView.byteLength < end) throw new NeedsBytes(end)
+    return (part.value = plan.type.read(dataView, byteOffset + part.at, part.size))
   }
 
   /** The fields of a struct, by name: `undefined` for an optional one that is not there */
@@ -323,7 +388,7 @@ class FieldPlace {
 
   /** Say where it is */
   place(
-    options: ArrayOptions & {
+    options: ListOptions & {
       readonly at: number
       readonly size?: number
       readonly to?: number
@@ -403,7 +468,7 @@ function fillingOf(plan: StructPlan, { params = {}, writes }: Filling): Filling 
   return { params, writes }
 }
 
-function checkCount({ path }: ArrayPlan, { params }: Filling, count: number): void {
+function checkCount({ path }: ListPlan, { params }: Filling, count: number): void {
   if (Array.isArray(params) && params.length === count) return
   throw new RangeError(
     `${path} has ${count} items, so it needs a list of what as many are made from`,
@@ -411,7 +476,9 @@ function checkCount({ path }: ArrayPlan, { params }: Filling, count: number): vo
 }
 
 function throwNoSpace(what: string): never {
-  throw new RangeError(`${what} takes all the space there is: give alloc the size of the struct`)
+  throw new RangeError(
+    `${what} takes all the space it is given, so something must say how much that is`,
+  )
 }
 
 function throwTooShort(what: string, needed: number, available: number): never {

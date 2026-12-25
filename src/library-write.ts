@@ -6,6 +6,7 @@
 
 import type { Struct } from "./core.ts"
 import {
+  countOf,
   fieldFrame,
   frameOf,
   itemFrame,
@@ -13,6 +14,7 @@ import {
   type Filling,
   type ArrayFrame,
   type Frame,
+  type ListFrame,
 } from "./library-frame.ts"
 import type { BasicPlan, Entry, StructPlan } from "./library-plan.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
@@ -92,13 +94,13 @@ function eachPlace(
   place: (place: Place) => void,
   inner: (frame: Frame, prefix: string) => void,
 ): void {
-  if (isArray(frame)) {
+  if (isList(frame)) {
     const { item, expects } = frame.plan
-    for (let i = 0; expects && i < frame.count; i++) {
+    for (let i = 0; expects && i < countOf(frame); i++) {
       const path = `${prefix}${i}`
       if (item.kind !== "basic") inner(itemFrame(frame, i), `${path}.`)
       else {
-        const bytes = bytesAt(frame, itemStart(frame, i), item.fixedSize!)
+        const bytes = bytesAt(frame, itemStart(frame as ArrayFrame, i), item.fixedSize!)
         place({ plan: item, entry: undefined, path, bytes })
       }
     }
@@ -115,7 +117,7 @@ function eachPlace(
   }
 }
 
-const isArray = (frame: Frame): frame is ArrayFrame => frame.plan.kind === "array"
+const isList = (frame: Frame): frame is ListFrame => frame.plan.kind !== "struct"
 
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {
   const finished = finishedBy(frame)
