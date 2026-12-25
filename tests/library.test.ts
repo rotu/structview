@@ -1181,7 +1181,7 @@ describe("alloc", () => {
     )
     // more than its field can hold
     const { Name } = bind(packets, environment)
-    expect(() => Name.alloc({ n: 300 })).toThrow(/n cannot hold 300/)
+    expect(() => Name.alloc({ n: 300 })).toThrow(/n: u8 cannot hold 300/)
     expect(() => Name.alloc({ n: 1.5 })).toThrow(RangeError)
   })
 
@@ -1389,6 +1389,176 @@ describe("check and update", () => {
   })
 })
 
+describe("a type can be written with other values than it reads as", () => {
+  const seconds = (dv: DataView, at: number) => new Date(dv.getUint32(at) * 1000)
+  const types = {
+    ...standard.types,
+    /** Takes what it gives, and numbers too */
+    time: {
+      size: 4,
+      read: seconds,
+      write: (dv: DataView, at: number, value: Date | number) =>
+        dv.setUint32(at, typeof value === "number" ? value : value.getTime() / 1000),
+    },
+    /** Takes only numbers */
+    seconds: {
+      size: 4,
+      read: seconds,
+      write: (dv: DataView, at: number, value: number) => dv.setUint32(at, value),
+    },
+  }
+  const library = {
+    types: {
+      Log: {
+        type: "struct",
+        onFinish: "stamp",
+        fields: {
+          made: { at: 0, type: "seconds", readonly: true },
+          a: { at: 4, type: "time" },
+          b: { at: 8, type: "seconds" },
+          times: { at: 12, type: "array", of: "seconds", length: 2 },
+          last: { at: 20, type: "seconds" },
+          n: { at: 24, type: "u8" },
+        },
+      },
+    },
+  } as const
+  const environment = { types, hooks: { stamp: () => ({ last: 9 }) } }
+  const { Log } = bind(library, environment)
+  const at = (s: number) => new Date(s * 1000)
+
+  test("a field is set to what it reads as, if its type takes that", () => {
+    const log = Log.alloc({ made: 5 })
+    expectTypeOf(log.a).toEqualTypeOf<Date>()
+    log.a = at(1)
+    expect(log.a).toEqual(at(1))
+    // @ts-expect-error TypeScript has one type for a property whose name it works out
+    log.a = 2
+    expect(log.a).toEqual(at(2))
+    expectTypeOf(log.b).toEqualTypeOf<Date>()
+    // @ts-expect-error the type does not take a Date
+    const set = () => (log.b = at(3))
+    expect(set).toBeTypeOf("function")
+    const live = bind(library, environment, json).Log.read(structBytes(log))
+    // @ts-expect-error nor here
+    const setLive = () => (live.b = at(3))
+    expect(setLive).toBeTypeOf("function")
+  })
+
+  test("functions take what the type does", () => {
+    const log = Log.alloc({ made: 5 })
+    expect(log.made).toEqual(at(5))
+    // @ts-expect-error a Date is not a number
+    expect(() => Log.alloc({ made: "5" as unknown as Date })).not.toThrow()
+    encode(log, { a: 1, b: 2, times: [3, 4], n: 6 })
+    encode(log, { a: at(1) })
+    // @ts-expect-error the type does not take a Date
+    const wrong = () => encode(log, { b: at(2) })
+    expect(wrong).toBeTypeOf("function")
+    expect(decode(update(log))).toEqual({
+      made: at(5),
+      a: at(1),
+      b: at(2),
+      times: [at(3), at(4)],
+      last: at(9),
+      n: 6,
+    })
+    expect(check(log)).toEqual([])
+    expectTypeOf(log.times.item(0)).toEqualTypeOf<Date>()
+    log.times.setItem(0, 7)
+    log.times.set([7, 8])
+    expect([...log.times]).toEqual([at(7), at(8)])
+    // @ts-expect-error the type does not take a Date
+    const setItem = () => log.times.setItem(0, at(7))
+    expect(setItem).toBeTypeOf("function")
+    const dates = { types, hooks: { stamp: () => ({ last: at(9) }) } }
+    // @ts-expect-error nor from a hook
+    expect(() => bind(library, dates)).not.toThrow()
+  })
+
+  test("one without a write is filled with bytes", () => {
+    const tag = {
+      size: 2,
+      read: (dv: DataView, at: number) => dv.getUint16(at).toString(16),
+    }
+    const S = {
+      type: "struct",
+      fields: {
+        a: { at: 0, type: "tag", readonly: true },
+        list: { at: 2, type: "array", of: "tag", length: 1 },
+      },
+    } as const
+    const { S: Bound } = bind({ types: { S } }, { types: { tag } })
+    const s = Bound.alloc({ a: new Uint8Array([0xab, 0xcd]) })
+    expectTypeOf(s.a).toEqualTypeOf<string>()
+    expect(s.a).toBe("abcd")
+    // @ts-expect-error its items cannot be set
+    expect(s.list.setItem).toBeUndefined()
+  })
+})
+
+describe("the environment says which values are valid", () => {
+  const S = { type: "struct", fields: { a: { at: 0, type: "u8" } } } as const
+  const R = { type: "struct", fields: { a: { at: 0, type: "u8", readonly: true } } } as const
+  const library = { types: { S, R } } as const
+
+  test("the standard integers hold what they are given, or throw", () => {
+    const bound = bind(library, standard)
+    const s = bound.S.alloc()
+    for (const value of [256, -1, 1.5, Number.NaN]) {
+      expect(() => (s.a = value)).toThrow(RangeError)
+      expect(() => bound.R.alloc({ a: value })).toThrow(`a: u8 cannot hold ${value}`)
+    }
+    s.a = 255
+    expect(s.a).toBe(255)
+    const limits = {
+      i8: [-128, 127],
+      u16le: [0, 65535],
+      i16be: [-32768, 32767],
+      u32le: [0, 2 ** 32 - 1],
+      i32be: [-(2 ** 31), 2 ** 31 - 1],
+      u64le: [0n, 2n ** 64n - 1n],
+      i64be: [-(2n ** 63n), 2n ** 63n - 1n],
+    } as const
+    const dv = new DataView(new ArrayBuffer(8))
+    for (const [name, [min, max]] of Object.entries(limits)) {
+      const type = standard.types[name as keyof typeof limits] as {
+        read(dv: DataView, at: number): unknown
+        write(dv: DataView, at: number, value: unknown): void
+      }
+      const one = typeof min === "bigint" ? 1n : 1
+      for (const value of [min, max]) {
+        type.write(dv, 0, value)
+        expect(type.read(dv, 0)).toBe(value)
+      }
+      expect(() => type.write(dv, 0, (min as number) - (one as number))).toThrow(RangeError)
+      expect(() => type.write(dv, 0, (max as number) + (one as number))).toThrow(RangeError)
+    }
+  })
+
+  test("text does not hold what reads as its end", () => {
+    const { cstring, utf8 } = standard.types
+    const dv = new DataView(new ArrayBuffer(4))
+    expect(() => cstring.write(dv, 0, "a\0b", 4)).toThrow(/cstring cannot hold/)
+    expect(() => utf8.write(dv, 0, "a\0", 4)).toThrow(/utf8 cannot hold/)
+    utf8.write(dv, 0, "a\0b", 4)
+    expect(utf8.read(dv, 0, 4)).toBe("a\0b")
+  })
+
+  test("another environment's wrap", () => {
+    const u8 = {
+      size: 1,
+      read: (dv: DataView, at: number) => dv.getUint8(at),
+      write: (dv: DataView, at: number, value: number) => dv.setUint8(at, value),
+    }
+    const bound = bind(library, { types: { u8 } })
+    const s = bound.S.alloc()
+    s.a = 300
+    expect(s.a).toBe(44)
+    expect(bound.R.alloc({ a: 300 }).a).toBe(44)
+  })
+})
+
 describe("binding checks a library", () => {
   const fails = (types: object, error: RegExp, more: object = {}) => {
     const library = { types: { ...types }, ...more } as unknown as Library
@@ -1428,7 +1598,11 @@ describe("binding checks a library", () => {
 
   test("an environment extended with another has the types and hooks of both", () => {
     const S = { type: "struct", onFinish: "both", fields: { a: { at: 0, type: "u8" } } } as const
-    const text = { ...standard.types.u8, read: (dv: DataView, at: number) => `${dv.getUint8(at)}` }
+    const text = {
+      size: 1,
+      read: (dv: DataView, at: number) => `${dv.getUint8(at)}`,
+      write: (dv: DataView, at: number, value: string) => dv.setUint8(at, Number(value)),
+    }
     const first = { types: standard.types, hooks: { both: () => ({ a: "1" }), one: () => 1 } }
     const all = extend(first, { types: { u8: text }, hooks: { both: () => ({ a: "2" }) } })
     expect(Object.keys(all.hooks)).toEqual(["both", "one"])

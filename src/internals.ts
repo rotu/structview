@@ -31,6 +31,12 @@ export const COUNT: unique symbol = Symbol("structview.count")
  */
 export const STATIC_FIELDS: unique symbol = Symbol("structview.staticFields")
 
+/**
+ * Only for TypeScript, and never there: what the fields of a view of a library's struct can be
+ * written with, for those where that is not what they read as. `encode` takes it.
+ */
+export declare const WRITES: unique symbol
+
 /** A struct, seen from inside the library */
 export interface StructInternals {
   [DATAVIEW]: DataView

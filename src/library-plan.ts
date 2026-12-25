@@ -7,7 +7,7 @@
  *   for the bytes, so a field has a value once it has a place, whichever of the two it is.
  */
 
-import { encodeExactly } from "./library-values.ts"
+import { encodeValue } from "./library-values.ts"
 import type {
   ArrayExpression,
   BasicType,
@@ -628,7 +628,7 @@ function withValue(plan: Plan, type: NamedExpression, what: string): BasicPlan {
   }
   const value = plan.type.parse === undefined ? type.value : plan.type.parse(type.value)
   const size = plan.fixedSize
-  const bytes = size === undefined ? undefined : encodeExactly(plan.type, value, size, what)
+  const bytes = size === undefined ? undefined : encodeValue(plan.type, value, size, what)
   return { ...plan, readOnly: true, fixed: { value, bytes } }
 }
 
@@ -643,7 +643,7 @@ function expectsSomething(plan: Plan): boolean {
 /** A type without a size, in a place of a known one: a fixed value's bytes are then known */
 function withFixedSize(plan: BasicPlan, size: number, what: string): BasicPlan {
   const value = plan.fixed?.value
-  const fixed = plan.fixed && { value, bytes: encodeExactly(plan.type, value, size, what) }
+  const fixed = plan.fixed && { value, bytes: encodeValue(plan.type, value, size, what) }
   return { ...plan, fixedSize: size, minSize: size, takesRest: false, fixed }
 }
 
@@ -1054,7 +1054,7 @@ function fill(
     if (isStatic) throw new TypeError(`${placing.plan.path} needs ${path}`)
     return
   }
-  const bytes = encodeExactly(type, value, size, path)
+  const bytes = encodeValue(type, value, size, path)
   writes.push({ start, bytes })
   // What reading it will give
   placing.values![index] = type.read(new DataView(bytes.buffer, bytes.byteOffset, size), 0, size)

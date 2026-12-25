@@ -97,8 +97,43 @@ function scalar<T, const Size extends number>(
   return Object.freeze({ size, read: type.decode, write: type.encode, parse })
 }
 
+/** An integer of up to 32 bits. Another number is an error, where a DataView would wrap it. */
+function int<const Size extends number>(
+  name: string,
+  type: ScalarType<number>,
+  size: Size,
+): Scalar<number, Size> {
+  const count = 2 ** (8 * size)
+  const min = name.startsWith("i") ? -count / 2 : 0
+  const max = min + count - 1
+  return Object.freeze({
+    ...scalar(type, size, integer),
+    write(dataView: DataView, byteOffset: number, value: number) {
+      if (!(Number.isInteger(value) && min <= value && value <= max)) throwCannotHold(name, value)
+      type.encode(dataView, byteOffset, value)
+    },
+  })
+}
+
+/** An integer of 64 bits */
+function int64(name: string, type: ScalarType<bigint>): Scalar<bigint, 8> {
+  const isSigned = name.startsWith("i")
+  return Object.freeze({
+    ...scalar(type, 8, bigint),
+    write(dataView: DataView, byteOffset: number, value: bigint) {
+      const wrapped = isSigned ? BigInt.asIntN(64, value) : BigInt.asUintN(64, value)
+      if (wrapped !== value) throwCannotHold(name, value)
+      type.encode(dataView, byteOffset, value)
+    },
+  })
+}
+
+function throwCannotHold(name: string, value: unknown): never {
+  throw new RangeError(`${name} cannot hold ${String(value)}`)
+}
+
 /** @param endOf Where the text ends in its bytes */
-function text(endOf: (bytes: Uint8Array) => number): Text {
+function text(name: string, endOf: (bytes: Uint8Array) => number): Text {
   const region = (dataView: DataView, byteOffset: number, byteLength: number) =>
     new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength)
   return Object.freeze({
@@ -112,6 +147,8 @@ function text(endOf: (bytes: Uint8Array) => number): Text {
       if (byteLength < encoded.length) {
         throw new RangeError(`The text is ${encoded.length} bytes, too long for ${byteLength}`)
       }
+      // It would be read as the end of the text
+      if (endOf(encoded) < encoded.length) throwCannotHold(name, JSON.stringify(value))
       const bytes = region(dataView, byteOffset, byteLength)
       bytes.set(encoded)
       bytes.fill(0, encoded.length)
@@ -131,7 +168,10 @@ function endOfCString(bytes: Uint8Array): number {
   return end < 0 ? bytes.length : end
 }
 
-/** The standard basic types, for JavaScript: 64-bit integers read as `bigint` */
+/**
+ * The standard basic types, for JavaScript: 64-bit integers read as `bigint`. Writing an integer
+ * that its type cannot hold is a `RangeError`; a number is rounded to what its float can hold.
+ */
 export const standard: {
   readonly types: {
     readonly u8: Scalar<number, 1>
@@ -161,21 +201,21 @@ export const standard: {
   }
 } = Object.freeze({
   types: Object.freeze({
-    u8: scalar(u8, 1, integer),
-    i8: scalar(i8, 1, integer),
+    u8: int("u8", u8, 1),
+    i8: int("i8", i8, 1),
     bool: scalar(bool, 1, boolean),
-    u16le: scalar(u16, 2, integer),
-    u16be: scalar(u16be, 2, integer),
-    i16le: scalar(i16, 2, integer),
-    i16be: scalar(i16be, 2, integer),
-    u32le: scalar(u32, 4, integer),
-    u32be: scalar(u32be, 4, integer),
-    i32le: scalar(i32, 4, integer),
-    i32be: scalar(i32be, 4, integer),
-    u64le: scalar(u64, 8, bigint),
-    u64be: scalar(u64be, 8, bigint),
-    i64le: scalar(i64, 8, bigint),
-    i64be: scalar(i64be, 8, bigint),
+    u16le: int("u16le", u16, 2),
+    u16be: int("u16be", u16be, 2),
+    i16le: int("i16le", i16, 2),
+    i16be: int("i16be", i16be, 2),
+    u32le: int("u32le", u32, 4),
+    u32be: int("u32be", u32be, 4),
+    i32le: int("i32le", i32, 4),
+    i32be: int("i32be", i32be, 4),
+    u64le: int64("u64le", u64),
+    u64be: int64("u64be", u64be),
+    i64le: int64("i64le", i64),
+    i64be: int64("i64be", i64be),
     f16le: scalar(f16, 2, float),
     f16be: scalar(f16be, 2, float),
     f32le: scalar(f32, 4, float),
@@ -187,8 +227,8 @@ export const standard: {
         new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength),
       parse: hex,
     }),
-    utf8: text(endOfPadded),
-    cstring: text(endOfCString),
+    utf8: text("utf8", endOfPadded),
+    cstring: text("cstring", endOfCString),
   }),
 })
 

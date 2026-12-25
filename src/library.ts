@@ -5,6 +5,7 @@
  */
 
 import type { Struct } from "./core.ts"
+import type { WRITES } from "./internals.ts"
 
 // ---------------------------------------------------------------------------------------------
 // The data
@@ -107,7 +108,11 @@ export interface BasicType {
   /** Its size in bytes. Without one, its place gives it one. */
   readonly size?: number
   read(dataView: DataView, byteOffset: number, byteLength: number): unknown
-  /** Without one, the type is read-only */
+  /**
+   * Without one, the type is read-only. It can take other values than `read` gives, such as a
+   * `number` where that gives a `Date`. Whether a value is valid is for it to say, by throwing:
+   * what it writes is what the field holds.
+   */
   write?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
   /**
    * The value that a fixed value in a library stands for, from the form it has in JSON. Without
@@ -235,7 +240,7 @@ export type Reads<L, E, T, S extends Shape> = T extends string
     ? StructOf<L, E, F, S>
     : T extends { readonly of: infer Item }
       ? S extends "view"
-        ? ArrayView<Reads<L, E, Item, S>, IsBasic<L, Item>>
+        ? ArrayView<Reads<L, E, Item, S>, Writes<L, E, Item>>
         : Reads<L, E, Item, S>[]
       : T extends { readonly type: infer Name }
         ? Reads<L, E, Name, S>
@@ -244,20 +249,52 @@ export type Reads<L, E, T, S extends Shape> = T extends string
 type IsBasic<L, T> =
   Structure<L, T> extends { readonly fields: unknown } | { readonly of: unknown } ? false : true
 
-/** Whether a member of the type `T` can be set: a basic type without a fixed value */
-type CanSet<L, E, T> = T extends string
-  ? Named<L, T> extends infer D
-    ? D extends { readonly type: unknown }
-      ? CanSet<L, E, D>
-      : InEnvironment<E, T> extends { write: unknown }
-        ? true
-        : false
-    : never
-  : T extends { readonly fields: unknown } | { readonly of: unknown } | { readonly value: unknown }
-    ? false
+/** What the environment `E` has for a type `T` of the library `L`, if that is a basic type */
+type BasicOf<L, E, T> = T extends string
+  ? string extends T
+    ? never
+    : Named<L, T> extends infer D
+      ? D extends { readonly type: unknown }
+        ? BasicOf<L, E, D>
+        : InEnvironment<E, T>
+      : never
+  : T extends { readonly fields: unknown } | { readonly of: unknown }
+    ? never
     : T extends { readonly type: infer Name }
-      ? CanSet<L, E, Name>
-      : false
+      ? BasicOf<L, E, Name>
+      : never
+
+/** What the `write` of a basic type takes, which can be other than what its `read` gives */
+type WriteValue<B> = B extends {
+  write(dataView: any, byteOffset: any, value: infer V, ...more: any[]): unknown
+}
+  ? V
+  : never
+
+/** What can be written to a field or an item of the type `T`: `never`, if nothing can */
+type Writes<L, E, T> = IsFixed<L, T> extends true ? never : WriteValue<BasicOf<L, E, T>>
+
+/** What gives a field of the type `T` its value where it is not set: bytes, without a `write` */
+type Fills<L, E, T> =
+  BasicOf<L, E, T> extends infer B
+    ? [B] extends [never]
+      ? unknown
+      : B extends { write: unknown }
+        ? WriteValue<B>
+        : B extends { write?: undefined }
+          ? Uint8Array
+          : unknown
+    : never
+
+/**
+ * Whether a member of the type `T` can be set. A property that TypeScript works out has one type,
+ * for reading and for setting, so what it reads as must be something that can be written.
+ */
+type CanSet<L, E, T> = [Writes<L, E, T>] extends [never]
+  ? false
+  : [Reads<L, E, T, "object">] extends [Writes<L, E, T>]
+    ? true
+    : false
 
 /** Whether a field `F` can be set, in the shape `S` */
 type IsSettable<L, E, F, S extends Shape> = S extends "object"
@@ -265,6 +302,26 @@ type IsSettable<L, E, F, S extends Shape> = S extends "object"
   : F extends { readonly readonly: true }
     ? false
     : CanSet<L, E, F>
+
+/** The name `K` of a field `F`, if it can be written with other than what it reads as */
+type IfOther<L, E, F, K> = F extends { readonly readonly: true }
+  ? never
+  : [Writes<L, E, F>] extends [never]
+    ? never
+    : [Writes<L, E, F>, Reads<L, E, F, "object">] extends [
+          Reads<L, E, F, "object">,
+          Writes<L, E, F>,
+        ]
+      ? never
+      : K
+/** Tells `encode` what those of the fields `Fields` take, if there are any */
+type WithWrites<L, E, Fields> = {
+  readonly [K in keyof Fields as IfOther<L, E, Fields[K], K>]: Writes<L, E, Fields[K]>
+} extends infer O
+  ? [keyof O] extends [never]
+    ? unknown
+    : { readonly [WRITES]?: O }
+  : never
 
 type MemberValue<L, E, F, S extends Shape> =
   | Reads<L, E, F, S>
@@ -280,23 +337,28 @@ type StructOf<L, E, Fields, S extends Shape> = {
     K in keyof Fields as IsSettable<L, E, Fields[K], S> extends true ? never : K
   ]: MemberValue<L, E, Fields[K], S>
 } extends infer O
-  ? (S extends "view" ? Struct : unknown) & { [K in keyof O]: O[K] }
+  ? (S extends "view" ? Struct & WithWrites<L, E, Fields> : unknown) & { [K in keyof O]: O[K] }
   : never
 
-/** An array in a struct view: its items are read when asked for */
-export type ArrayView<Item, Basic extends boolean> = Struct & {
+/**
+ * An array in a struct view: its items are read when asked for
+ *
+ * @template Item What an item reads as
+ * @template Written What an item can be set to: `never`, if it cannot be set
+ */
+export type ArrayView<Item, Written> = Struct & {
   readonly length: number
   /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
   item(index: number): Item
   [Symbol.iterator](): IterableIterator<Item>
-} & (Basic extends true
-    ? {
+} & ([Written] extends [never]
+    ? unknown
+    : {
         /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
-        setItem(index: number, value: Item): void
+        setItem(index: number, value: Written): void
         /** Write every item from as many values, as `encode` does */
-        set(values: Iterable<Item> & { readonly length: number }): void
-      }
-    : unknown)
+        set(values: Iterable<Written> & { readonly length: number }): void
+      })
 
 // ---------------------------------------------------------------------------------------------
 // What a struct is made from
@@ -364,14 +426,14 @@ type FinishedFor<L, E, D> = D extends { readonly fields: infer F }
             : never
       ]?: F[K] extends { readonly fields: unknown }
         ? FinishedFor<L, E, F[K]>
-        : Reads<L, E, F[K], "object"> | undefined
+        : Fills<L, E, F[K]> | undefined
     }
   : never
 
 /** What `alloc` takes for a field `F`: nothing, `never`, for most */
 type FieldParam<L, E, F> =
   IsStatic<L, F> extends true
-    ? Reads<L, E, F, "object">
+    ? Fills<L, E, F>
     : [keyof MemberParams<L, E, F>] extends [never]
       ? never
       : MemberParams<L, E, F>

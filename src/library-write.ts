@@ -23,7 +23,7 @@ import {
 } from "./library-plan.ts"
 import type { Allocated } from "./library-interpret.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
-import { encodeExactly, encodeValue, sameBytes } from "./library-values.ts"
+import { encodeValue, sameBytes } from "./library-values.ts"
 
 /** The bytes of a new struct, with what it is made from and fixed values written, and the rest 0 */
 export function allocate(plan: StructPlan, params: object = {}): Allocated {
@@ -146,7 +146,7 @@ function eachPlace(
 
 /** The bytes of the value that a place always has, if it has one */
 function fixedBytes({ plan: { type, fixed }, path, bytes }: Place): Uint8Array | undefined {
-  return fixed && (fixed.bytes ?? encodeExactly(type, fixed.value, bytes.length, path))
+  return fixed && (fixed.bytes ?? encodeValue(type, fixed.value, bytes.length, path))
 }
 
 function checkFrame(frame: Frame, prefix: string, failing: string[]): void {

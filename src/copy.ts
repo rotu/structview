@@ -6,7 +6,7 @@
 
 import { isArrayView } from "./arrays.ts"
 import { Struct } from "./core.ts"
-import { STATIC_FIELDS } from "./internals.ts"
+import { STATIC_FIELDS, type WRITES } from "./internals.ts"
 
 type Primitive = string | number | bigint | boolean | symbol | null | undefined
 
@@ -17,7 +17,7 @@ type NotBytes<V> = V extends ArrayBufferView ? never : unknown
 type ArrayOfItems<Item> = Struct & { readonly length: number; item(index: number): Item }
 
 /** The names of a struct's properties, without its methods */
-type FieldName<V, K extends keyof V> = K extends keyof Struct
+type FieldName<V, K extends keyof V> = K extends keyof Struct | typeof WRITES
   ? never
   : V[K] extends (...args: never[]) => unknown
     ? never
@@ -42,10 +42,20 @@ export type Plain<V> = V extends Primitive | ArrayBufferView
 export type Encodable<V> = V extends Primitive | ArrayBufferView
   ? V
   : V extends ArrayOfItems<infer Item>
-    ? Iterable<Encodable<Item>> & { readonly length: number }
+    ? Iterable<
+        V extends { setItem(index: number, value: infer Written): unknown }
+          ? Written
+          : Encodable<Item>
+      > & { readonly length: number }
     : V extends Struct
-      ? { readonly [K in keyof V as FieldName<V, K>]?: Encodable<V[K]> }
+      ? {
+          readonly [K in keyof V as FieldName<V, K>]?: K extends keyof WritesOf<V>
+            ? WritesOf<V>[K]
+            : Encodable<V[K]>
+        }
       : V
+/** What fields of a struct can be written with, for those where that is not what they read as */
+type WritesOf<V> = V extends { readonly [WRITES]?: infer Written } ? Written : unknown
 
 /**
  * Copy a struct's values out into a plain object: the structs in it to plain objects, its arrays to
