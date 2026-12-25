@@ -47,7 +47,7 @@ const q = net.Packet.alloc({ tile: { width: 8, height: 8 } })
       "fields": {
         "width": { "at": 0, "type": "u8", "readonly": true },
         "height": { "at": 1, "type": "u8", "readonly": true },
-        "pixels": { "at": "onLayout", "type": "bytes" }
+        "pixels": { "type": "bytes" }
       }
     },
     "Packet": {
@@ -72,10 +72,10 @@ The spelling is a sketch. What it settles:
 - **A field is a type that also says where it is,** with `"at"`, and `readonly` and `optional` if it needs them. Its size is its type's, or its place's, which it says with a `size`, or with `to`, where the place ends. Formats often store where something ends.
 - **A library is complete.** A type that it uses and does not declare is an error when it is bound.
 - **Fields are what the bytes hold, and a struct exposes them.** Something worked out from them, such as where a header ends, is not a field.
-- **A size or a position is a number, or the name of a [var](#vars),** and nothing else. Where a field's place depends on what the bytes hold, its `at` is `"onLayout"`, and the struct's [hook](#hooks) of that name places it. So data gets into a layout in one way only: a hook reads it, on purpose.
+- **A size or a position is a number, or the name of a [var](#vars),** and nothing else. Where a field's place depends on what the bytes hold, it has no `at`, and the struct's `onLayout` [hook](#hooks) places it. So data gets into a layout in one way only: a hook reads it, on purpose.
 - **[Vars](#vars) are to a struct what parameters are to a template:** named numbers that it is given by what it is in.
 - **Fields are keyed by name,** as types are.
-- **Every field says where it starts,** counted from the start of the struct it is in. For one that always starts at the same place that is a number, which repeats what the sizes before it add up to, on purpose: a field added in the middle of a struct moves nothing after it, so a change to a format is seen in each field it moves. For one that the bytes place it is `"onLayout"`, which says who decides. A field that does not say is an error when the library is bound, and the message gives what puts it right after the one before.
+- **A field says where it starts, unless the struct's hook does,** counted from the start of the struct it is in. For one that always starts at the same place that is a number, which repeats what the sizes before it add up to, on purpose: a field added in the middle of a struct moves nothing after it, so a change to a format is seen in each field it moves. A field without an `at` is for the struct's `onLayout` hook to place, and never means "after the one before". In a struct that names no such hook, one is an error when the library is bound, and the message gives what puts it right after the one before. In one that does, a field that the hook does not place is an error when a struct is read or made.
 - **The order of the keys means nothing,** since JSON does not promise to keep it. Fields that are placed by their order need another kind of type, whose fields are a list, which is [not decided](#not-decided-yet).
 - **Fields do not overlap,** which is what happens to one that should have moved and did not. It is an error when the library is bound, or for fields that a hook places, a `RangeError` when a struct is read or made. A gap is not an error, since padding is one. Overlapping on purpose, as a C `union` does, waits for unions and [bitfields](#not-decided-yet).
 - **A struct written in place has its own `size`,** as a named one does, and it can be more than its fields need. On a field whose type is a name, or an array, `size` is that of its place, which the type must fill.
@@ -106,7 +106,7 @@ What data cannot say about a struct is in functions of the environment's, **hook
 | `onLayout` | when a struct is read or made, after the fields that the library places | places the others, and says where the struct ends |
 | `onFinish` | when asked, by `check` or `update` | gives what fields should hold, now that the rest are filled in |
 
-- **An `onLayout` hook is given the struct's fields,** by name, and its vars. It places each field whose `at` is `"onLayout"`, and then knows where that ends, so parts that each give their own size are placed one after another:
+- **An `onLayout` hook is given the struct's fields,** by name, and its vars. It places each field without an `at`, and then knows where that ends, so parts that each give their own size are placed one after another:
 
   ```ts
   length_prefixed(c) {
@@ -196,8 +196,8 @@ export const ipv4 = {
         version_ihl: { at: 0, type: "u8", readonly: true },
         total_length: { at: 2, type: "u16be", readonly: true },
         // ...
-        options: { at: "onLayout", type: "bytes" },
-        payload: { at: "onLayout", type: "bytes" },
+        options: { type: "bytes" },
+        payload: { type: "bytes" },
       },
     },
   },
@@ -329,7 +329,7 @@ Making a view fails if the space given is shorter than the layout needs.
 | Vars | **A struct lists what it takes from outside, by name,** and what it needs is never implicit: a size that reads a name not in the list is an error. What its own fields hold is not among them: its `onLayout` **hook** reads those. **`alloc` takes no other fields' values** than the read-only ones: it makes the struct, writes those and the fixed values, and the caller fills in the rest on the view. So nothing needs to run a hook backwards. |
 | Vars from outside | **A var has its value in the struct around it,** by its name, if both list it, or the one that the hook gives in `place`. So a name for what a struct passes to one in it can differ from its own: the hook says which is which. |
 | Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which are the environment's to give, so that the core knows no language's rules; how is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to a library (see [Kaitai import](#kaitai-import)). |
-| Positions and sizes of structs | **A position is a number, a var, or the hook's to give.** `"at"` gives a member's, from the struct's start, and every member has one. There is no way to say in the data that a member starts where another ends: the `onLayout` hook does that, and can align it. `"to"` is where a member's place ends, in place of its size, and must not be before its start. Members must not overlap. A struct covers every member. A struct's `"size"`, or the end that its hook gives, sets its size instead: its members must fit, bytes past them are not read, and with a `"size"`, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. |
+| Positions and sizes of structs | **A position is a number, a var, or the hook's to give.** `"at"` gives a member's, from the struct's start, and a member without one is placed by the hook. There is no way to say in the data that a member starts where another ends: the `onLayout` hook does that, and can align it. `"to"` is where a member's place ends, in place of its size, and must not be before its start. Members must not overlap. A struct covers every member. A struct's `"size"`, or the end that its hook gives, sets its size instead: its members must fit, bytes past them are not read, and with a `"size"`, a member that takes the rest takes the rest of the struct, and an optional member is there if the struct's size covers it. |
 | Byte order | Part of what a type is, so the environment's: a library declares `u16le` and `u16be` as two types, and the core knows neither. The standard names say their byte order. |
 | Nesting | A struct is laid out once, by the rules it was defined with. The outer struct places it by its minimum size and alignment; whether it may be given more space than that is up to the outer layout (see above). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
@@ -397,8 +397,8 @@ export const surveyor = {
         packet_id: { at: 4, type: "u16le" },
         src_device_id: { at: 6, type: "u8" },
         dst_device_id: { at: 7, type: "u8" },
-        payload: { at: "onLayout", type: "bytes" },
-        checksum: { at: "onLayout", type: "u16le" }, // written by update
+        payload: { type: "bytes" },
+        checksum: { type: "u16le" }, // written by update
       },
     },
     Report: {

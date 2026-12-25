@@ -21,7 +21,7 @@ export const glb = {
         version: { at: 4, type: "u32le", value: 2 },
         length: { at: 8, type: "u32le", readonly: true },
         json: { at: 12, type: "JsonChunk" },
-        chunks: { at: "onLayout", type: "array", of: "Chunk" },
+        chunks: { type: "array", of: "Chunk" },
       },
     },
     JsonChunk: {
@@ -31,7 +31,7 @@ export const glb = {
       fields: {
         length: { at: 0, type: "u32le", readonly: true },
         type: { at: 4, type: "utf8", size: 4, value: "JSON" },
-        data: { at: "onLayout", type: "glb.json" },
+        data: { type: "glb.json" },
       },
     },
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
@@ -42,7 +42,7 @@ export const glb = {
       fields: {
         length: { at: 0, type: "u32le", readonly: true },
         type: { at: 4, type: "utf8", size: 4 },
-        data: { at: "onLayout", type: "bytes" },
+        data: { type: "bytes" },
       },
     },
   },

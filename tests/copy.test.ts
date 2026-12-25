@@ -53,12 +53,12 @@ const library = {
       fields: {
         count: { at: 0, type: "u8", readonly: true },
         origin: { at: 1, type: "Point" },
-        points: { at: "onLayout", type: "array", of: "Point" },
-        big: { at: "onLayout", type: "u64le" },
-        tags: { at: "onLayout", type: "array", of: "u16le", length: 2 },
-        name: { at: "onLayout", type: "cstring", size: 4 },
-        raw: { at: "onLayout", type: "bytes", size: 2 },
-        more: { at: "onLayout", type: "u8", optional: true },
+        points: { type: "array", of: "Point" },
+        big: { type: "u64le" },
+        tags: { type: "array", of: "u16le", length: 2 },
+        name: { type: "cstring", size: 4 },
+        raw: { type: "bytes", size: 2 },
+        more: { type: "u8", optional: true },
       },
     },
     Packet: {

@@ -23,9 +23,9 @@ export const tls = {
         legacy_version: { at: 4, type: "u16be", value: 0x0303 },
         random: { at: 6, type: "bytes", size: 32 },
         legacy_session_id: { at: 38, type: "Opaque" },
-        cipher_suites: { at: "onLayout", type: "CipherSuites" },
-        legacy_compression_methods: { at: "onLayout", type: "Opaque" },
-        extensions: { at: "onLayout", type: "Extensions" },
+        cipher_suites: { type: "CipherSuites" },
+        legacy_compression_methods: { type: "Opaque" },
+        extensions: { type: "Extensions" },
       },
     },
     Opaque: {
@@ -33,7 +33,7 @@ export const tls = {
       onLayout: "tls_vector",
       fields: {
         length: { at: 0, type: "u8", readonly: true },
-        data: { at: "onLayout", type: "bytes" },
+        data: { type: "bytes" },
       },
     },
     CipherSuites: {
@@ -41,7 +41,7 @@ export const tls = {
       onLayout: "tls_vector",
       fields: {
         length: { at: 0, type: "u16be", readonly: true },
-        data: { at: "onLayout", type: "array", of: "u16be" },
+        data: { type: "array", of: "u16be" },
       },
     },
     Extensions: {
@@ -49,7 +49,7 @@ export const tls = {
       onLayout: "tls_vector",
       fields: {
         length: { at: 0, type: "u16be", readonly: true },
-        data: { at: "onLayout", type: "array", of: "Extension" },
+        data: { type: "array", of: "Extension" },
       },
     },
     Extension: {
@@ -58,7 +58,7 @@ export const tls = {
       fields: {
         type: { at: 0, type: "u16be" },
         length: { at: 2, type: "u16be", readonly: true },
-        data: { at: "onLayout", type: "bytes" },
+        data: { type: "bytes" },
       },
     },
   },

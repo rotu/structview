@@ -37,7 +37,7 @@ export const wav = {
         },
         data_id: { at: 36, type: "utf8", size: 4, value: "data" },
         data_size: { at: 40, type: "u32le", readonly: true },
-        frames: { at: "onLayout", type: "array", of: "Frame" },
+        frames: { type: "array", of: "Frame" },
       },
     },
     /** A sample for each channel. The file it is in says how many there are. */

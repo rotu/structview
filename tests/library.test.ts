@@ -37,7 +37,7 @@ const packets = {
       onLayout: "name_text",
       fields: {
         n: { at: 0, type: "u8", readonly: true },
-        text: { at: "onLayout", type: "utf8" },
+        text: { type: "utf8" },
       },
     },
     Packet: {
@@ -58,12 +58,12 @@ const packets = {
           },
         },
         origin: { at: 6, type: "Point" },
-        points: { at: "onLayout", type: "array", of: "Point" },
-        tags: { at: "onLayout", type: "array", of: "u16le" },
-        names: { at: "onLayout", type: "array", of: "Name" },
-        id: { at: "onLayout", type: "u64le" },
-        sum: { at: "onLayout", type: "u8" },
-        extra: { at: "onLayout", type: "u8", optional: true },
+        points: { type: "array", of: "Point" },
+        tags: { type: "array", of: "u16le" },
+        names: { type: "array", of: "Name" },
+        id: { type: "u64le" },
+        sum: { type: "u8" },
+        extra: { type: "u8", optional: true },
       },
     },
   },
@@ -500,7 +500,7 @@ describe("the walk", () => {
   })
 
   test("members that a hook places must not turn out to overlap", () => {
-    const fields = { n, a: { at: "onLayout", type: "u16le" }, b: { at: 3, type: "u8" } }
+    const fields = { n, a: { type: "u16le" }, b: { at: 3, type: "u8" } }
     const layout = (c: any) => {
       c.fields.a.place({ at: c.fields.n.value })
       return { end: 4 }
@@ -513,7 +513,7 @@ describe("the walk", () => {
       /S\.b is at 3, which is in a, which ends/,
     )
     // one with no bytes is in nothing
-    const text = { at: "onLayout", type: "utf8" }
+    const text = { type: "utf8" }
     const z = { at: 1, type: "u8" }
     const empty = ({ fields: f }: any) => {
       f.text.place({ at: 1, size: f.n.value })
@@ -547,8 +547,8 @@ describe("the walk", () => {
   })
 
   test("a field can say where it ends, in place of its size", () => {
-    const some = { at: "onLayout", type: "array", of: "u8" }
-    const fields = { from: n, to: { ...n, at: 1 }, some, rest: { at: "onLayout", type: "bytes" } }
+    const some = { type: "array", of: "u8" }
+    const fields = { from: n, to: { ...n, at: 1 }, some, rest: { type: "bytes" } }
     const layout = ({ fields: { from, to, some, rest } }: any) => {
       some.place({ at: from.value, to: to.value })
       return { end: rest.place({ at: to.value }).end }
@@ -598,8 +598,8 @@ describe("the walk", () => {
           onLayout: "pair_then_z",
           fields: {
             z_at: { at: 0, type: "u8", readonly: true },
-            pair: { at: "onLayout", type: "Pair" },
-            z: { at: "onLayout", type: "u8" },
+            pair: { type: "Pair" },
+            z: { type: "u8" },
           },
         },
       },
@@ -647,7 +647,7 @@ describe("the walk", () => {
           onLayout: "rows",
           fields: {
             w: { at: 0, type: "u8", readonly: true },
-            rows: { at: "onLayout", type: "array", of: "Row" },
+            rows: { type: "array", of: "Row" },
           },
         },
       },
@@ -676,7 +676,7 @@ describe("the walk", () => {
   test("a count too large for the bytes is an error before anything is read", () => {
     const fields = {
       n: { at: 0, type: "u32le", readonly: true },
-      xs: { at: "onLayout", type: "array", of: "u16le" },
+      xs: { type: "array", of: "u16le" },
     }
     const layout = ({ fields: { n, xs } }: any) => ({
       end: xs.place({ at: 4, length: n.value }).end,
@@ -694,7 +694,7 @@ describe("an onLayout hook", () => {
     onLayout: "length_prefixed",
     fields: {
       length: { at: 0, type: "u8", readonly: true },
-      data: { at: "onLayout", type: "utf8" },
+      data: { type: "utf8" },
     },
   } as const
   const people = {
@@ -707,8 +707,8 @@ describe("an onLayout hook", () => {
         onLayout: "one_after_another",
         fields: {
           name: { at: 0, type: "Text" },
-          city: { at: "onLayout", type: "Text" },
-          email: { at: "onLayout", type: "Text" },
+          city: { type: "Text" },
+          email: { type: "Text" },
         },
       },
       Two: {
@@ -773,8 +773,8 @@ describe("an onLayout hook", () => {
       for (const field of Object.values(fields)) ({ end } = field.place({ at: end }))
       return { end }
     }
-    const rest = { at: "onLayout", type: "bytes" }
-    const word = { at: "onLayout", type: "u16le" }
+    const rest = { type: "bytes" }
+    const word = { type: "u16le" }
     expect(readFields({ a: word, b: word, rest }, [1, 0, 2, 0, 3], sequential)).toEqual({
       a: 1,
       b: 2,
@@ -796,7 +796,7 @@ describe("an onLayout hook", () => {
           fields: {
             in_place: { at: 0, ...Header },
             outer: { at: 2, type: "Outer" },
-            data: { at: "onLayout", type: "bytes" },
+            data: { type: "bytes" },
           },
         },
       },
@@ -842,8 +842,8 @@ describe("an onLayout hook", () => {
             tag: { at: 0, type: "Tag" },
             size: { at: 4, type: "u64le", readonly: true },
             other: { at: 12, type: "u8" },
-            text: { at: "onLayout", type: "utf8" },
-            list: { at: "onLayout", type: "array", of: "u8", length: 2 },
+            text: { type: "utf8" },
+            list: { type: "array", of: "u8", length: 2 },
           },
         },
       },
@@ -899,7 +899,7 @@ describe("an onLayout hook", () => {
   })
 
   test("must place every field, and say where the struct ends", () => {
-    const fields = { n, text: { at: "onLayout", type: "utf8" } }
+    const fields = { n, text: { type: "utf8" } }
     const read = (given: unknown, place = true) =>
       readFields(fields, [2, 65, 66], (c) => {
         if (place) c.fields.text.place({ at: 1, size: c.fields.n.value })
@@ -913,7 +913,7 @@ describe("an onLayout hook", () => {
     expect(() => read({ end: 2 })).toThrow(/members of S need 3 bytes, but it is 2/)
     expect(() => read({ end: 3 }, false)).toThrow(/hook layout must place S\.text/)
     // An optional one is there if it does
-    const optional = { n, more: { at: "onLayout", type: "u8", optional: true } }
+    const optional = { n, more: { type: "u8", optional: true } }
     const maybe = ({ fields: { n, more } }: any) => ({
       end: n.value === 0 ? n.end : more.place({ at: n.end }).end,
     })
@@ -940,8 +940,8 @@ describe("an onLayout hook", () => {
           onLayout: "rows",
           fields: {
             width: { at: 0, type: "u8", readonly: true },
-            first: { at: "onLayout", type: "Row" },
-            rows: { at: "onLayout", type: "array", of: "Row", length: 2 },
+            first: { type: "Row" },
+            rows: { type: "array", of: "Row", length: 2 },
           },
         },
       },
@@ -983,17 +983,23 @@ describe("an onLayout hook", () => {
         error,
       )
     }
-    const text = { at: "onLayout", type: "utf8" }
+    const text = { type: "utf8" }
     fails({ onFinish: "nope", fields: {} }, /no hook nope, which S names/)
-    fails({ fields: { text } }, /S\.text is for an onLayout hook to place, but its struct names/)
+    fails({ fields: { text } }, /S\.text does not say where it starts.* its struct names none/)
     fails({ onLayout: "hook", size: 4, fields: {} }, /S says its size, but its onLayout hook/)
     fails({ onLayout: "hook", fields: { text: { ...text, to: 4 } } }, /says where it ends, but its/)
     // A struct without a name has none of its own, and its fields are not for that of another
     const inner = { at: 0, type: "struct", fields: { text } }
     fails({ fields: { in: { ...inner, onLayout: "hook" } } }, /S\.in names a hook, but it has no/)
-    fails({ onLayout: "hook", fields: { in: inner } }, /S\.in\.text is for .* give that one/)
+    fails(
+      { onLayout: "hook", fields: { in: inner } },
+      /S\.in\.text does not say .* its struct has no name/,
+    )
     const all = { at: 0, type: "array", of: { type: "struct", fields: { text } }, length: 1 }
-    fails({ onLayout: "hook", fields: { all } }, /S\.all\[\]\.text is for .* give that one/)
+    fails(
+      { onLayout: "hook", fields: { all } },
+      /S\.all\[\]\.text does not say .* its struct has no name/,
+    )
   })
 })
 
@@ -1091,8 +1097,8 @@ describe("vars", () => {
           vars: ["$n", "$space"],
           onLayout: "leaves",
           fields: {
-            same: { at: "onLayout", type: "Leaf" },
-            less: { at: "onLayout", type: "Leaf" },
+            same: { type: "Leaf" },
+            less: { type: "Leaf" },
             fixed: { at: 0, type: "Leaf" },
           },
         },
@@ -1549,15 +1555,15 @@ describe("binding checks a library", () => {
     )
   })
 
-  test("every field says where it starts", () => {
+  test("every field says where it starts, unless its struct has a hook to", () => {
     const a = { at: 0, type: "u16le" }
     const S = (fields: object, vars?: string[]) => ({ S: { type: "struct", fields, vars } })
-    fails(S({ a: { type: "u8" } }), /S\.a does not say where it starts.* "at": 0$/)
-    fails(S({ a, b: { type: "u8" } }), /S\.b does not say .* Right after a is "at": 2$/)
+    fails(S({ a: { type: "u8" } }), /S\.a does not say where it starts.* "at": 0\. Only/)
+    fails(S({ a, b: { type: "u8" } }), /S\.b does not say .* Right after a is "at": 2\. Only/)
     const text = { at: 1, type: "utf8", size: "$n" }
     fails(
       S({ n, text, b: { type: "u8" } }, ["$n"]),
-      /S\.b .* "at": "onLayout" leaves it to the struct's hook/,
+      /S\.b .* a place that varies, so it needs an onLayout hook, and its struct names none/,
     )
     const inner = { type: "struct", fields: { a, b: { type: "u8" } } }
     fails(S({ in: { at: 0, ...inner } }), /S\.in\.b does not say/)
@@ -1569,6 +1575,20 @@ describe("binding checks a library", () => {
     } as const
     // @ts-expect-error it is a type error too
     expect(() => bind(library, standard)).toThrow(/does not say where/)
+    // A hook is not for what is in a struct without a name
+    const inPlace = {
+      types: {
+        u8,
+        S: {
+          type: "struct",
+          onLayout: "hook",
+          fields: { in: { at: 0, type: "struct", fields: { a: { type: "u8" } } } },
+        },
+      },
+    } as const
+    const hooks = { hook: () => ({ end: 1 }) }
+    // @ts-expect-error a type error too
+    expect(() => bind(inPlace, { types: standard.types, hooks })).toThrow(/S\.in\.a does not say/)
   })
 
   test("a type takes only what its kind does", () => {

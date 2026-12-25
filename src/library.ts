@@ -15,17 +15,27 @@ export type VarName = `$${string}`
 /** A size, a count, or a position: a number, or one of the struct's `vars` */
 export type Value = number | VarName
 
-/** Where a field is whose place the struct's `onLayout` hook gives */
-export type ByHook = "onLayout"
-
 /** A type: the name of one the library declares, or that and what is particular to this use of it */
 export type TypeRef = string | TypeExpression
 
-/** Fields, each of which says where it is */
-export interface StructExpression {
+/** Fields. Each says where it is, or in a struct with an `onLayout` hook, can leave that to it. */
+export type StructExpression = StructOptions &
+  (
+    | {
+        /** Its fields, by name */
+        readonly fields: { readonly [name: string]: PlacedField }
+        readonly onLayout?: never
+      }
+    | {
+        /** Its fields, by name */
+        readonly fields: { readonly [name: string]: FieldDeclaration }
+        /** The environment's hook that places the fields without an `at`, and ends the struct */
+        readonly onLayout: string
+      }
+  )
+/** What a struct says besides its fields, and where they are */
+export interface StructOptions {
   readonly type: "struct"
-  /** Its fields, by name */
-  readonly fields: { readonly [name: string]: FieldDeclaration }
   /** Its size, if it is not where its last field ends. With an `onLayout` hook, that says. */
   readonly size?: Value
   /**
@@ -36,11 +46,6 @@ export interface StructExpression {
    * in.
    */
   readonly vars?: readonly VarName[]
-  /**
-   * The environment's hook that places the fields whose `at` is `"onLayout"`, and says where the
-   * struct ends
-   */
-  readonly onLayout?: string
   /** The environment's hook that says what fields should hold once the rest are filled in */
   readonly onFinish?: string
 }
@@ -73,10 +78,10 @@ export type TypeExpression = StructExpression | ArrayExpression | NamedExpressio
 /** What a field says besides its type */
 export interface Placement {
   /**
-   * Where it starts, from the start of the struct, or `"onLayout"` if the struct's hook says.
+   * Where it starts, from the start of the struct. Without one, the struct's `onLayout` hook says.
    * Fields must not overlap.
    */
-  readonly at: Value | ByHook
+  readonly at?: Value
   /** Where its place ends, from the start of the struct, in place of a `size` */
   readonly to?: Value
   /**
@@ -88,6 +93,8 @@ export interface Placement {
   readonly optional?: boolean
 }
 export type FieldDeclaration = TypeExpression & Placement
+/** A field that says where it is */
+export type PlacedField = FieldDeclaration & { readonly at: Value }
 
 /** A type the environment reads and writes. Without a size, its place gives it one. */
 export interface BasicDeclaration {
@@ -145,8 +152,8 @@ type HooksFor<L, E> = L extends { readonly types: infer T }
     ? {}
     : {
         /**
-         * Places the fields whose `at` is `"onLayout"`, and gives where the struct ends. It is the
-         * same for reading a struct and for making one.
+         * Places the fields without an `at`, and gives where the struct ends. It is the same for
+         * reading a struct and for making one.
          */
         readonly [Name in HookName<T[keyof T], "onLayout">]: (
           context: ContextOf<L, E, WithHook<T, "onLayout", Name>>,
@@ -459,9 +466,9 @@ export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
   ? {
       /** Its fields, by name: those that the library places, and those that are for the hook to */
       readonly fields: {
-        readonly [K in keyof F]: F[K] extends { readonly at: ByHook }
-          ? Unplaced<PlaceOptions<L, F[K], D>, Placed<L, E, F[K]>>
-          : PlacedMember<L, E, F[K]>
+        readonly [K in keyof F]: F[K] extends { readonly at: unknown }
+          ? PlacedMember<L, E, F[K]>
+          : Unplaced<PlaceOptions<L, F[K], D>, Placed<L, E, F[K]>>
       }
       /** Its vars, by name */
       readonly vars: { readonly [K in VarsIn<D>]: number }

@@ -58,7 +58,7 @@ export const bmp = {
             colors_important: { at: 36, type: "u32le" },
           },
         },
-        rows: { at: "onLayout", type: "array", of: "Row" },
+        rows: { type: "array", of: "Row" },
       },
     },
   },

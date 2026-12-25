@@ -12,7 +12,6 @@ import type {
   ArrayExpression,
   BasicDeclaration,
   BasicType,
-  ByHook,
   Environment,
   FieldDeclaration,
   Library,
@@ -31,9 +30,6 @@ type Evaluate = (scope: Scope) => number
 
 /** The var that every struct can list: the size of the space it is given */
 export const SPACE = "$space"
-
-/** The `at` of a field that the struct's hook places */
-const BY_HOOK = "onLayout" satisfies ByHook
 
 /** A value that is always the same, and its bytes, if its size is known */
 export interface FixedValue {
@@ -474,34 +470,26 @@ class Planner {
   ): Entry {
     const path = prefix + name
     const what = this.where(undefined, path)
-    if (field.at === undefined) {
+    const byHook = field.at === undefined
+    if (byHook && names.hook === undefined) {
       const last = before.at(-1)
       const next = last === undefined ? 0 : constantEnd(last)
       const after = last === undefined ? "At the start" : `Right after ${last.name}`
+      const isNamed = this.open.at(-1) === what.slice(0, -name.length - 1)
       throw new TypeError(
-        `${what} does not say where it starts. ${after} is ${
+        `${what} does not say where it starts. ${
           next === undefined
-            ? `a place that varies: "at": "${BY_HOOK}" leaves it to the struct's hook`
-            : `"at": ${next}`
-        }`,
-      )
-    }
-    const index = before.length
-    const byHook = field.at === BY_HOOK
-    if (byHook && names.hook === undefined) {
-      throw new TypeError(
-        `${what} is for an onLayout hook to place, but ${
-          this.open.at(-1) === what.slice(0, -name.length - 1)
-            ? "its struct names none"
-            : "it is in a struct without a name, which has none: give that one"
-        }`,
+            ? `${after} is a place that varies, so it needs an onLayout hook`
+            : `${after} is "at": ${next}. Only an onLayout hook can say instead`
+        }, and its struct ${isNamed ? "names none" : "has no name, so it can have none"}`,
       )
     }
     if (byHook && field.to !== undefined) {
       throw new TypeError(`${what} says where it ends, but its onLayout hook says where it is`)
     }
+    const index = before.length
     const constAt = typeof field.at === "number" ? field.at : undefined
-    const offset = byHook ? undefined : this.value(field.at, names, `The offset of ${what}`)
+    const offset = this.value(field.at, names, `The offset of ${what}`)
     const [size, constSize] = this.place(field, offset, names, what)
     let plan = this.expression(field, undefined, { ...names, byHook }, path, true)
     if (field.to !== undefined && plan.kind === "basic") {
