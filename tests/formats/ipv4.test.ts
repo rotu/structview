@@ -96,7 +96,7 @@ describe("IPv4", () => {
   })
 
   test("alloc takes the header's length and the total length", () => {
-    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28 })
+    const ip = Ipv4.alloc({ $version_ihl: 0x45, $total_length: 28 })
     expect(structByteLength(ip)).toBe(28)
     expect([ip.version_ihl, ip.total_length]).toEqual([0x45, 28])
     expect(ip.options.length).toBe(0)
@@ -105,10 +105,10 @@ describe("IPv4", () => {
     ip.protocol = 17
     ip.payload.set(udpHeader)
     expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
+    const withOptions = Ipv4.alloc({ $version_ihl: 0x46, $total_length: 32 })
     expect(withOptions.options.length).toBe(4)
     // @ts-expect-error it needs both
-    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/needs total_length/)
+    expect(() => Ipv4.alloc({ $version_ihl: 0x45 })).toThrow(/needs \$total_length/)
   })
 
   test("the header's checksum counts itself as 0", () => {
@@ -127,7 +127,7 @@ describe("IPv4", () => {
     // The payload is not in it, and the options are
     ip.payload[0] = 1
     expect(check(ip)).toEqual([])
-    const withOptions = update(Ipv4.alloc({ version_ihl: 0x46, total_length: 24 }))
+    const withOptions = update(Ipv4.alloc({ $version_ihl: 0x46, $total_length: 24 }))
     withOptions.options[3] = 1
     expect(check(withOptions)).toEqual(["header_checksum"])
   })

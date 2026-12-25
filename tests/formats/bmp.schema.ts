@@ -20,8 +20,8 @@ export const bmp = {
     },
     Bitmap: {
       type: "struct",
-      vars: ["file.pixel_offset", "info.width", "info.height", "info.bits_per_pixel", "row_stride"],
-      onLayout: "bmp_row_stride",
+      vars: ["$pixel_offset", "$width", "$height", "$row_size"],
+      onLayout: "bmp_row_size",
       fields: {
         file: {
           at: 0,
@@ -30,7 +30,7 @@ export const bmp = {
             magic: { at: 0, type: "u16le", value: 0x4d42 },
             file_size: { at: 2, type: "u32le" },
             reserved: { at: 6, type: "u32le" },
-            pixel_offset: { at: 10, type: "u32le", readonly: true },
+            pixel_offset: { at: 10, type: "u32le", value: "$pixel_offset" },
           },
         },
         info: {
@@ -38,10 +38,10 @@ export const bmp = {
           type: "struct",
           fields: {
             header_size: { at: 0, type: "u32le" },
-            width: { at: 4, type: "i32le", readonly: true },
-            height: { at: 8, type: "i32le", readonly: true },
+            width: { at: 4, type: "i32le", value: "$width" },
+            height: { at: 8, type: "i32le", value: "$height" },
             planes: { at: 12, type: "u16le", value: 1 },
-            bits_per_pixel: { at: 14, type: "u16le", readonly: true },
+            bits_per_pixel: { at: 14, type: "u16le", value: 24 },
             compression: { at: 16, type: "u32le" },
             image_size: { at: 20, type: "u32le" },
             x_pixels_per_meter: { at: 24, type: "i32le" },
@@ -51,14 +51,14 @@ export const bmp = {
           },
         },
         rows: {
-          at: "file.pixel_offset",
+          at: "$pixel_offset",
           type: "array",
           of: {
             type: "struct",
-            fields: { pixels: { at: 0, type: "array", of: "Bgr", length: "info.width" } },
+            fields: { pixels: { at: 0, type: "array", of: "Bgr", length: "$width" } },
           },
-          length: "info.height",
-          stride: "row_stride",
+          length: "$height",
+          stride: "$row_size",
         },
       },
     },
@@ -67,11 +67,8 @@ export const bmp = {
 
 /** The hook that `bmp` names */
 export const bmpHooks = {
-  /** The size of a row, which is padded to a multiple of 4 bytes */
-  bmp_row_stride(vars: {
-    readonly info: { readonly width: number; readonly bits_per_pixel: number }
-  }): { row_stride: number } {
-    const { width, bits_per_pixel } = vars.info
-    return { row_stride: Math.floor((width * bits_per_pixel + 31) / 32) * 4 }
-  },
+  /** The size of a row: 3 bytes for each pixel, padded to a multiple of 4 */
+  bmp_row_size: (vars: { readonly $width: number }): { $row_size: number } => ({
+    $row_size: Math.ceil((vars.$width * 3) / 4) * 4,
+  }),
 }

@@ -172,24 +172,25 @@ function structClass() {
     /** Only a named type has one: a struct written in place is not made by itself */
     static [SOURCE]: Source | undefined
 
-    constructor(source: StructSource) {
-      const frame = View[SOURCE]!.locate(source, true)
+    constructor(source: StructSource, vars?: object) {
+      const frame = View[SOURCE]!.locate(source, true, vars)
       const { dataView, byteOffset, byteLength } = frame
       super({ buffer: dataView.buffer, byteOffset, byteLength })
       ;(this as unknown as Framed)[FRAME] = frame
     }
-    static read(source: StructSource): unknown {
-      return new this(source)
+    static read(source: StructSource, vars?: object): unknown {
+      return new this(source, vars)
     }
-    static readPrefix(source: StructSource): unknown {
-      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
-      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
+    static readPrefix(source: StructSource, vars?: object): unknown {
+      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false, vars)
+      return new this({ buffer: dataView.buffer, byteOffset, byteLength }, vars)
     }
   }
   // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
   Object.defineProperty(View, "alloc", {
     value(this: typeof View, params?: object) {
-      return new this(View[SOURCE]!.allocate(params))
+      const { bytes, vars } = View[SOURCE]!.allocate(params)
+      return new this(bytes, vars)
     },
     writable: true,
     configurable: true,

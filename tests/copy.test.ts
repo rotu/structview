@@ -48,16 +48,17 @@ const library = {
     },
     Shape: {
       type: "struct",
-      vars: ["count", { space: "size" }],
+      vars: ["$count", "$space", "$big", "$tags", "$name", "$raw", "$more"],
+      onLayout: "after_points",
       fields: {
-        count: { at: 0, type: "u8", readonly: true },
+        count: { at: 0, type: "u8", value: "$count" },
         origin: { at: 1, type: "Point" },
-        points: { at: 3, type: "array", of: "Point", length: "count" },
-        big: { at: { end: "points" }, type: "u64le" },
-        tags: { at: { end: "big" }, type: "array", of: "u16le", length: 2 },
-        name: { at: { end: "tags" }, type: "cstring", size: 4 },
-        raw: { at: { end: "name" }, type: "bytes", size: 2 },
-        more: { at: { end: "raw" }, type: "u8", optional: true },
+        points: { at: 3, type: "array", of: "Point", length: "$count" },
+        big: { at: "$big", type: "u64le" },
+        tags: { at: "$tags", type: "array", of: "u16le", length: 2 },
+        name: { at: "$name", type: "cstring", size: 4 },
+        raw: { at: "$raw", type: "bytes", size: 2 },
+        more: { at: "$more", type: "u8", optional: true },
       },
     },
     Packet: {
@@ -74,6 +75,10 @@ const library = {
 const { Point, Points, Wide, Shape, Packet } = bind(library, {
   types: standard.types,
   hooks: {
+    after_points({ $count }) {
+      const $big = 3 + 2 * $count
+      return { $big, $tags: $big + 8, $name: $big + 12, $raw: $big + 16, $more: $big + 18 }
+    },
     sum: (_view, bytes) => ({ sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0) }),
   },
 })
@@ -184,7 +189,7 @@ describe("decode", () => {
 
 describe("encode", () => {
   test("writes what decode gives, and gives back the struct", () => {
-    const shape = Shape.alloc({ count: 2, size: bytes.length })
+    const shape = Shape.alloc({ $count: 2, $space: bytes.length })
     expect(encode(shape, values)).toBe(shape)
     expect(structBytes(shape)).toEqual(bytes)
     encode(shape, decode(shape))

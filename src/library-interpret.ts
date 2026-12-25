@@ -63,12 +63,21 @@ export interface Interpretation {
   entry?(name: string, make: (struct: Frame) => unknown, source: Source): unknown
 }
 
+export interface Allocated {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly vars: object
+}
+
 /** Where the bytes of a struct come from */
 export interface Source {
-  /** Where everything is in the bytes it is read from, which it must fill if `exact` */
-  readonly locate: (source: StructSource, exact: boolean) => Frame
-  /** The bytes of a new one */
-  readonly allocate: (params?: object) => Uint8Array<ArrayBuffer>
+  /**
+   * Where everything is in the bytes it is read from, which it must fill if `exact`
+   *
+   * @param vars Those that a struct around it would give
+   */
+  readonly locate: (source: StructSource, exact: boolean, vars?: object) => Frame
+  /** The bytes of a new one, and the vars to read it with, which are not in them */
+  readonly allocate: (params?: object) => Allocated
 }
 
 /** What makes a struct or an array of a plan, from its frame */
@@ -117,8 +126,8 @@ function memberOf(e: Entry, interpretation: Interpretation, made: Map<Plan, Make
 
 /** A member that is there */
 function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan, Make>): Member {
-  const { name, index, plan, slot, constOffset, constSize } = e
-  const isStatic = slot !== undefined
+  const { name, index, plan, holds, constOffset, constSize } = e
+  const isStatic = holds !== undefined
   const startOf: (struct: Frame) => number =
     constOffset === undefined
       ? (struct) => struct.byteOffset + struct.offsets![index]!
@@ -139,7 +148,7 @@ function presentMember(e: Entry, interpretation: Interpretation, made: Map<Plan,
   }
   const { type } = plan
   // One that the layout read keeps the value it had then
-  if (slot !== undefined) return { name, isStatic, get: (struct) => struct.scope[slot] }
+  if (holds !== undefined) return { name, isStatic, get: (struct) => struct.scope[holds] }
   const get = (struct: Frame) => type.read(struct.dataView, startOf(struct), sizeOf(struct))
   if (e.readOnly) return { name, isStatic, get }
   return {

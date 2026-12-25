@@ -101,16 +101,26 @@ describe("BMP", () => {
     expect(structByteLength(bmp)).toBe(14 + 124 + 2 * 12)
   })
 
+  test("pixels that start in the headers are an error", () => {
+    const bytes = bitmapBytes(pixels)
+    bytes[10] = 50
+    expect(() => Bitmap.readPrefix(bytes)).toThrow(
+      /Bitmap\.rows is at 50, which is in info, which ends at 54/,
+    )
+  })
+
+  test("an image of another depth is reported", () => {
+    const bytes = bitmapBytes(pixels)
+    bytes[28] = 32
+    expect(check(new Bitmap(bytes))).toEqual(["info.bits_per_pixel"])
+  })
+
   test("alloc makes an image of the size given, and writes the constants", () => {
-    // what the layout reads, in the shape of the structs it is in
-    const bmp = Bitmap.alloc({
-      file: { pixel_offset: 54 },
-      info: { width: 2, height: 2, bits_per_pixel: 24 },
-    })
+    const bmp = Bitmap.alloc({ $pixel_offset: 54, $width: 2, $height: 2 })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
     expect(bmp.file.magic).toBe(0x4d42)
-    expect(bmp.info.planes).toBe(1)
+    expect([bmp.info.planes, bmp.info.bits_per_pixel]).toEqual([1, 24])
     expect(bmp.rows.item(1).pixels.length).toBe(2)
   })
 

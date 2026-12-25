@@ -14,12 +14,12 @@ export const ipv4 = {
       type: "struct",
       onLayout: "ipv4_header_size",
       onFinish: "ipv4_checksum",
-      size: "total_length",
-      vars: ["version_ihl", "total_length", "header_size"],
+      size: "$total_length",
+      vars: ["$version_ihl", "$total_length", "$header_size"],
       fields: {
-        version_ihl: { at: 0, type: "u8", readonly: true },
+        version_ihl: { at: 0, type: "u8", value: "$version_ihl" },
         dscp_ecn: { at: 1, type: "u8" },
-        total_length: { at: 2, type: "u16be", readonly: true },
+        total_length: { at: 2, type: "u16be", value: "$total_length" },
         identification: { at: 4, type: "u16be" },
         flags_fragment_offset: { at: 6, type: "u16be" },
         ttl: { at: 8, type: "u8" },
@@ -27,8 +27,8 @@ export const ipv4 = {
         header_checksum: { at: 10, type: "u16be" },
         source: { at: 12, type: "u32be" },
         destination: { at: 16, type: "u32be" },
-        options: { at: 20, to: "header_size", type: "bytes" },
-        payload: { at: "header_size", to: "total_length", type: "bytes" },
+        options: { at: 20, to: "$header_size", type: "bytes" },
+        payload: { at: "$header_size", to: "$total_length", type: "bytes" },
       },
     },
   },
@@ -37,8 +37,8 @@ export const ipv4 = {
 /** The hooks that `ipv4` names */
 export const ipv4Hooks = {
   /** The low nibble of the first byte is the header's length in 32-bit words */
-  ipv4_header_size: (vars: { readonly version_ihl: number }): { header_size: number } => ({
-    header_size: (vars.version_ihl & 0xf) * 4,
+  ipv4_header_size: (vars: { readonly $version_ihl: number }): { $header_size: number } => ({
+    $header_size: (vars.$version_ihl & 0xf) * 4,
   }),
   /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
   ipv4_checksum(

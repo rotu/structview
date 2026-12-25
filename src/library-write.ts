@@ -6,10 +6,12 @@
 
 import type { Struct } from "./core.ts"
 import {
+  callerScope,
   frameOf,
   itemSpace,
   itemStart,
   memberFrame,
+  SPACE,
   sizeIn,
   sizeOf,
   startIn,
@@ -19,36 +21,44 @@ import {
   type StructPlan,
   type Write,
 } from "./library-plan.ts"
+import type { Allocated } from "./library-interpret.ts"
 import { frameOfView, viewOfFrame } from "./library-shapes.ts"
 import { encodeExactly, encodeValue, sameBytes } from "./library-values.ts"
 
 const NOTHING = new DataView(new ArrayBuffer(0))
 
 /** The bytes of a new struct, with what it is made from and fixed values written, and the rest 0 */
-export function allocate(plan: StructPlan, params: object = {}): Uint8Array<ArrayBuffer> {
+export function allocate(plan: StructPlan, params: object = {}): Allocated {
   const own: Record<string, unknown> = { ...params }
-  const spaceName = plan.vars.find((v) => v.from === "space")?.path
+  /** What a struct around it would give */
+  const vars: Record<string, unknown> = {}
   let space = Infinity
-  if (spaceName !== undefined) {
-    if (own[spaceName] === undefined) throw new TypeError(`${plan.path} needs ${spaceName}`)
-    space = sizeOf(own[spaceName], `The ${spaceName} of ${plan.path}`)
-    delete own[spaceName]
+  for (const { name, from } of plan.vars) {
+    if (from === "space") {
+      if (own[name] === undefined) throw new TypeError(`${plan.path} needs ${name}`)
+      space = sizeOf(own[name], `The ${name} of ${plan.path}`)
+      delete own[name]
+    } else if (from === "context" && own[name] !== undefined) {
+      vars[name] = own[name]
+      delete own[name]
+    }
   }
+  const outer = callerScope(plan, vars)
   // The same walk as for reading, but with what is given in place of bytes that are not there yet
   const writes: Write[] = []
   const filling = { params: own, writes }
-  const { byteLength } = frameOf(plan, NOTHING, 0, space, [], filling)
-  if (spaceName !== undefined && byteLength !== space) {
-    throw new RangeError(`${plan.path} is ${byteLength} bytes, but it is given ${space}`)
+  const { byteLength } = frameOf(plan, NOTHING, 0, space, outer, filling)
+  if (space !== Infinity && byteLength !== space) {
+    throw new RangeError(`${plan.path} is ${byteLength} bytes, but its ${SPACE} is ${space}`)
   }
   const bytes = new Uint8Array(byteLength)
   for (const { entry, type, start, size, value } of writes) {
     bytes.set(encodeExactly(type, value, size, entry.path), start)
   }
   if (plan.expects) {
-    complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, []), "", false)
+    complete(frameOf(plan, new DataView(bytes.buffer), 0, byteLength, outer), "", false)
   }
-  return bytes
+  return { bytes, vars }
 }
 
 /**
@@ -177,7 +187,7 @@ function complete(frame: Frame, prefix: string, all: boolean): void {
     const finished = finishedBy(frame)
     // Not one that the layout reads: that is settled
     const wrong = fields
-      .filter(({ entry }) => entry!.slot === undefined && finished.has(entry))
+      .filter(({ entry }) => entry!.holds === undefined && finished.has(entry))
       .filter((p) => finished.get(p.entry) !== undefined && !holds(p, finished.get(p.entry)))
     if (wrong.length === 0) return
     // Each round settles one more of those that depend on one another, at least
