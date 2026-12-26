@@ -18,7 +18,7 @@ function header(options: readonly number[]): Uint8Array<ArrayBuffer> {
   bytes.set(options, 20)
   return bytes
 }
-const Rest = be.struct({ size: 3, fields: { bytes: be.bytes({ at: 0, size: 3 }) } })
+const Rest = be.struct({ size: 3, fields: { bytes: be.bytes.at(0, { size: 3 }) } })
 /** The largest segment, padding, and the window's scale */
 const syn = [2, 4, 5, 0xb4, 1, 3, 3, 7]
 

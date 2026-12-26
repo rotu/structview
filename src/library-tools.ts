@@ -26,7 +26,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { array, basic, counted, sequence, sized, struct, type Basic } from "./library.ts"
+import { array, basic, counted, packed, sequence, sized, struct, type Basic } from "./library.ts"
 import type { ScalarType } from "./types.ts"
 
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
@@ -130,6 +130,7 @@ function lengthOf(value: unknown): number {
  */
 export interface Tools {
   readonly struct: typeof struct
+  readonly packed: typeof packed
   readonly array: typeof array
   readonly sequence: typeof sequence
   readonly sized: typeof sized
@@ -162,6 +163,7 @@ type Numbers = {
 const toolsOf = (numbers: Numbers): Tools =>
   Object.freeze({
     struct,
+    packed,
     array,
     sequence,
     sized,

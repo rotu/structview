@@ -1,26 +1,31 @@
 /**
- * @file What a type is when a program runs: a plan. `say` gives a plan of which more is said, which
- *   is all that calling a type does, and all that a layout does to a field as it places it.
+ * @file What a type, and a field, is when a program runs. A type is a plan. A field has one too,
+ *   and maybe a place. `say` gives a plan of which more is said: how large something is, or what it
+ *   should hold.
  */
 
 import type { BasicType } from "./library.ts"
 
+/** What a field has; and a type, which can be a field that says no more */
+export const FIELD: unique symbol = Symbol("structview.field")
+/** What a type has, and a field does not */
 export const TYPE: unique symbol = Symbol("structview.type")
 
 /**
- * @template D What the type is
- * @template P What was said of it as a field: `at`, `optional`, `value`
+ * @template D What its type is
+ * @template P What it says as a field: `at`, `optional`, `value`
  */
-export interface TypeInfo<D, P> {
+export interface FieldInfo<D, P> {
   readonly plan: Plan
+  /** Where it starts in its struct. Without one, the layout says. */
+  readonly at?: number | undefined
+  readonly optional?: boolean | undefined
   /** For TypeScript alone: it is not there */
-  readonly known: readonly [D, P]
+  readonly known?: readonly [D, P]
 }
 
 /** What can be said of a type. Each kind takes some of it: see `TAKES`. */
 export interface Params {
-  readonly at?: number | undefined
-  readonly optional?: boolean | undefined
   readonly value?: unknown
   readonly size?: number | undefined
   readonly length?: number | undefined
@@ -28,12 +33,14 @@ export interface Params {
   /** The same of each item, if those are lists */
   readonly of?: Params | undefined
 }
+/** What can be said of a field */
+export type FieldParams = Params & Pick<FieldInfo<unknown, unknown>, "at" | "optional">
 const TAKES: { readonly [K in Plan["kind"]]: readonly string[] } = {
-  basic: ["at", "optional", "size", "value"],
-  struct: ["at", "optional", "size"],
-  array: ["at", "optional", "size", "length", "stride", "of"],
-  sequence: ["at", "optional", "size", "length", "of"],
-  prefixed: ["at", "optional", "size", "length", "stride", "of"],
+  basic: ["size", "value"],
+  struct: ["size"],
+  array: ["size", "length", "stride", "of"],
+  sequence: ["size", "length", "of"],
+  prefixed: ["size", "length", "stride", "of"],
 }
 
 interface Base {
@@ -95,10 +102,9 @@ export type Plan = BasicPlan | ViewedPlan | PrefixedPlan
 type Hook = (...args: any[]) => unknown
 
 /** A field of a struct */
-export interface Entry {
+export interface Entry extends FieldInfo<unknown, unknown> {
   readonly name: string
   readonly index: number
-  readonly plan: Plan
 }
 /** Where something is, from the start of what it is in */
 export interface Extent {
@@ -153,31 +159,46 @@ export function sizeOf(value: unknown, what: string, plan: Plan): number {
 // ---------------------------------------------------------------------------------------------
 // Saying more of a type
 
-/** The plan of the same type with more said of it. Of what is said twice, the last holds. */
+/**
+ * The plan of the same type with more said of it
+ *
+ * @throws {TypeError} If it does not take that, or something else is said already
+ */
 export function say(plan: Plan, more: Params): Plan {
+  const old = plan.said
   let isNews = false
-  let isSettled = true
   for (const key in more) {
-    if (more[key as keyof Params] === undefined) continue
+    const value = more[key as keyof Params]
+    if (value === undefined) continue
     if (!TAKES[plan.kind].includes(key)) {
       throw new TypeError(`${nameOf(plan)} does not take ${key}`)
     }
+    const before = old[key as keyof Params]
+    if (before !== undefined && before !== value && key !== "of") {
+      throw new TypeError(`The ${key} of ${nameOf(plan)} is something else already`)
+    }
     isNews = true
-    if (key !== "at" && key !== "optional") isSettled = false
   }
   if (!isNews) return plan
   // By name, since layouts do this each time they place a field: a spread is several times slower
-  const old = plan.said
   const said: Params = {
-    at: more.at ?? old.at,
-    optional: more.optional ?? old.optional,
     value: more.value === undefined ? old.value : more.value,
     size: more.size ?? old.size,
     length: more.length ?? old.length,
     stride: more.stride ?? old.stride,
     of: more.of ?? old.of,
   }
-  return isSettled ? { ...plan, said } : settle({ ...plan, said })
+  return settle({ ...plan, said })
+}
+
+/** @param more What a field says beside its type */
+export function fieldOf(plan: Plan, more: FieldParams): FieldInfo<unknown, unknown> {
+  const { at, optional } = more
+  return {
+    plan: say(plan, { ...more, at: undefined, optional: undefined } as Params),
+    at,
+    optional,
+  }
 }
 
 /** Work out what follows from what is said */
@@ -270,8 +291,10 @@ export function sequencePlan(item: Plan, next: Hook | undefined): Plan {
 }
 
 export function prefixedPlan(says: PrefixedPlan["says"], prefix: Plan, item: Plan): Plan {
-  if (prefix.kind !== "basic" || prefix.fixedSize === undefined || prefix.expects) {
-    throw new TypeError(`What is before something is its ${says}: a number, that is not fixed`)
+  if (prefix.kind !== "basic" || prefix.fixedSize === undefined) {
+    throw new TypeError(
+      `What is before something is its ${says}: a number, of a size that is always the same`,
+    )
   }
   const { kind, said } = contentOf(item)
   const isCounted = item.kind === "prefixed" && item.says === "count"
@@ -283,9 +306,13 @@ export function prefixedPlan(says: PrefixedPlan["says"], prefix: Plan, item: Pla
   return { ...nothingSaid(), kind: "prefixed", says, prefix, item, expects }
 }
 
+/** Fields, by name: each a type, or a field */
+export interface FieldsInfo {
+  readonly [name: string]: { readonly [FIELD]: FieldInfo<unknown, unknown> }
+}
 /** What declares a struct */
 export interface StructOptions {
-  readonly fields: { readonly [name: string]: { readonly [TYPE]: { readonly plan: Plan } } }
+  readonly fields: FieldsInfo
   readonly size?: number | undefined
   readonly open?: boolean | undefined
   readonly layout?: Hook | undefined
@@ -301,12 +328,12 @@ export function structPlan({ fields, size, open, layout, finish }: StructOptions
   }
   const id = {}
   const entries = Object.entries(fields).map(([name, type], index): Entry => {
-    if (type?.[TYPE] === undefined) throw new TypeError(`The field ${name} has no type`)
-    return { name, index, plan: asField(type[TYPE].plan, { name, struct: id }) }
+    const { plan, at, optional } = infoOf(name, type)
+    return { name, index, at, optional, plan: asField(plan, { name, struct: id }) }
   })
-  const extents = entries.flatMap(({ plan: { said, fixedSize } }) => {
-    if (said.at === undefined || fixedSize === undefined || said.optional === true) return []
-    return { start: said.at, at: said.at, size: fixedSize, end: said.at + fixedSize }
+  const extents = entries.flatMap(({ at, optional, plan: { fixedSize } }) => {
+    if (at === undefined || fixedSize === undefined || optional === true) return []
+    return { start: at, at, size: fixedSize, end: at + fixedSize }
   })
   const plan: StructPlan = {
     kind: "struct",
@@ -321,8 +348,38 @@ export function structPlan({ fields, size, open, layout, finish }: StructOptions
     expects: finish !== undefined || entries.some((e) => e.plan.expects),
   }
   if (size !== undefined) sizeOf(size, "size", plan)
-  for (const e of entries) checkField(e.plan, plan)
+  for (const e of entries) checkField(e, plan)
   return plan
+}
+
+function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<unknown, unknown> {
+  if (field?.[FIELD] === undefined) throw new TypeError(`The field ${name} has no type`)
+  return field[FIELD]
+}
+
+/** Fields one after another, and where the last one ends */
+export function inOrder(fields: FieldsInfo): {
+  readonly size: number
+  readonly fields: FieldsInfo
+} {
+  let size = 0
+  const placed = Object.entries(fields).map(([name, field]) => {
+    const info = infoOf(name, field)
+    const { fixedSize } = info.plan
+    if (info.at !== undefined) throw new TypeError(`${name} says where it is already`)
+    if (fixedSize === undefined) {
+      throw new TypeError(
+        `The size of ${name} is not always the same, so what is after it has no fixed place`,
+      )
+    }
+    // JavaScript puts these first, wherever they are written
+    if (/^(0|[1-9]\d*)$/.test(name))
+      throw new TypeError(`${name} is a number, so its order is lost`)
+    const at = size
+    size += fixedSize
+    return [name, { [FIELD]: { ...info, at } }] as const
+  })
+  return { size, fields: Object.fromEntries(placed) }
 }
 
 /** What is after a prefix is called what the field is too */
@@ -331,12 +388,11 @@ const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan =>
     ? { ...plan, field, item: asField(plan.item, field) }
     : { ...plan, field }
 
-function checkField(plan: Plan, struct: StructPlan): void {
-  const { at, optional } = plan.said
+function checkField({ plan, at, optional }: Entry, struct: StructPlan): void {
   if (at === undefined) {
     if (struct.layout !== undefined) return
     throw new TypeError(
-      `${nameOf(plan)} does not say where it is: it needs an "at", or its struct a layout that places it`,
+      `${nameOf(plan)} does not say where it is: use "at", or have a layout place it`,
     )
   }
   sizeOf(at, "offset", plan)

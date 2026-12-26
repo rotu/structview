@@ -1,7 +1,7 @@
 /**
- * @file Binary formats as types that are values: see docs/design/combinators.md. A type is a
- *   function: called with an object, it gives the same type with more said of it. These files are a
- *   draft of that design, and are not exported from the package.
+ * @file Binary formats as types that are values: see docs/design/combinators.md. A type says how
+ *   bytes are read and written, and a field is a type in a struct, maybe with its place. These
+ *   files are a draft of that design, and are not exported from the package.
  */
 
 import { toObject, type Assignable, type Plain } from "./copy.ts"
@@ -13,17 +13,21 @@ import {
   basicPlan,
   canWrite,
   contentOf,
+  FIELD,
+  fieldOf,
   fit,
+  inOrder,
   nameOf,
   prefixedPlan,
   say,
   sequencePlan,
   structPlan,
   TYPE,
-  type Params,
+  type FieldInfo,
+  type FieldParams,
+  type FieldsInfo,
   type Plan,
   type StructOptions,
-  type TypeInfo,
   type ViewedPlan,
 } from "./library-plan.ts"
 import { allocate, initialize, viewsOf } from "./library-views.ts"
@@ -31,31 +35,45 @@ import { allocate, initialize, viewsOf } from "./library-views.ts"
 // ---------------------------------------------------------------------------------------------
 // Types
 
-/** Any type: what `struct` takes for a field, and `array` for its items */
-export type AnyType = Known<any, any>
 /**
- * @template D What it is: one of those below
- * @template P What was said of it as a field: `at`, `optional`, `value`
- */
-export interface Known<D, P> {
-  readonly [TYPE]: TypeInfo<D, P>
-}
-/**
- * A type: call it with an object to say more of it, which gives another type. Of what is said
- * twice, the last holds.
+ * A field of a struct: a type, and maybe what `at` and `field` say of it
  *
- * @example
- *   const port = u16({ at: 2 })
- *   const flags = array(u8)({ length: 4 })
+ * @template D What its type is: one of those below
+ * @template P What it says as a field: `at`, `optional`, `value`
  */
-export type Type<D, P = {}> = Known<D, P> & Merging<D, P>
-// Apart, so that a type is an intersection. TypeScript puts off a call that gives a generic function
-// until after it has worked out the type of a `layout` beside it, but not one that gives this.
-export interface Merging<D, P> {
-  <const Q extends FieldParams<D>>(
-    more: Q & { readonly [K in Exclude<keyof Q, keyof FieldParams<D>>]: never },
-  ): Type<D, Flat<Omit<P, keyof Q> & Pick<Q, keyof Q & ("at" | "optional" | "value")>>> & Offers<D>
+export interface Field<D, P> {
+  readonly [FIELD]: FieldInfo<D, P>
 }
+/** Anything that `struct` takes as a field: a type can be one that says no more */
+export type AnyField = Field<any, any>
+/** Any type: what `array` takes for its items */
+export type AnyType = TypeOf<any>
+type TypeOf<D> = Field<D, {}> & { readonly [TYPE]: true }
+
+/** A type. It has no place, and the same one can be used for any number of fields. */
+export interface Type<D> extends Field<D, {}> {
+  readonly [TYPE]: true
+  /**
+   * A field of this type that starts at `offset`, from the start of its struct
+   *
+   * @example
+   *   fields: { magic: u16.at(0, { value: 0x4d42 }), name: utf8.at(2, { size: 8 }) }
+   */
+  at(offset: number): Field<D, { readonly at: number }>
+  at<const O extends FieldOptions<D>>(
+    offset: number,
+    options: O & NoOthers<O, FieldOptions<D>>,
+  ): Field<D, { readonly at: number } & Said<O>>
+  /**
+   * A field of this type that something else gives a place: the struct's layout, or `packed`. It is
+   * for one of which there is more to say. Otherwise, the type itself will do.
+   */
+  field<const O extends FieldOptions<D>>(
+    options: O & NoOthers<O, FieldOptions<D>>,
+  ): Field<D, Said<O>>
+}
+type Said<O> = Pick<O, keyof O & ("optional" | "value")>
+type NoOthers<O, Known> = { readonly [K in Exclude<keyof O, keyof Known>]: never }
 type Flat<T> = { [K in keyof T]: T[K] }
 
 // What a type can be: the `D` of a `Type`
@@ -76,10 +94,8 @@ export interface PrefixedOf<Content> {
   readonly content: Content
 }
 
-/** What can be said of a type that is a field, by calling it */
-export type FieldParams<D> = SizeParams<D> & {
-  /** Where it starts: from the start of the struct. Without one, the layout says. */
-  readonly at?: number
+/** What a field can say beside its type and its place */
+export type FieldOptions<D> = SizeOptions<D> & {
   /**
    * Whether it can be left out. With an `at`, in an open struct, it is there if all of it fits.
    * Without, it is if the layout places it.
@@ -92,25 +108,28 @@ export type FieldParams<D> = SizeParams<D> & {
       }
     : unknown)
 
-/** What can be said of how large a type is: by calling it, or by a layout as it places it */
-export type SizeParams<D> = {
-  /** Its size in bytes, for one that does not say it itself */
+/** What can be said of how large something is, if its type does not: by a field, or by a layout */
+export type SizeOptions<D> = {
+  /** Its size in bytes */
   readonly size?: number
-} & (D extends PrefixedOf<Known<infer Content, any>>
-  ? SizeParams<Content>
-  : D extends ArrayOf<Known<infer Item, any>>
-    ? ListParams<Item> & {
-        /** Bytes from the start of one item to that of the next. Without one, an item's size. */
-        readonly stride?: number
-      }
-    : D extends SequenceOf<Known<infer Item, any>>
-      ? ListParams<Item>
+} & (D extends PrefixedOf<Field<infer Content, any>>
+  ? SizeOptions<Content>
+  : D extends ArrayOf<Field<infer Item, any>>
+    ? ListOptions<Item> & Stride
+    : D extends SequenceOf<Field<infer Item, any>>
+      ? ListOptions<Item>
       : unknown)
-interface ListParams<Item> {
+interface Length {
   /** Number of items. Without one, they fill the list's place. */
   readonly length?: number
+}
+interface Stride {
+  /** Bytes from the start of one item to that of the next. Without one, an item's size. */
+  readonly stride?: number
+}
+interface ListOptions<Item> extends Length {
   /** The same of each item, for a list of lists */
-  readonly of?: SizeParams<Item>
+  readonly of?: SizeOptions<Item>
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -118,7 +137,7 @@ interface ListParams<Item> {
 
 /** What a field, or an item, of a type reads as: its value, or a view */
 export type Reads<T> =
-  T extends Known<infer D, any>
+  T extends Field<infer D, any>
     ? D extends BasicOf<infer Value, any>
       ? Value
       : D extends StructOf<infer F>
@@ -133,7 +152,7 @@ export type Reads<T> =
     : never
 /** What it can be set to: `never`, if it cannot be */
 type Sets<T> =
-  T extends Known<infer D, infer P>
+  T extends Field<infer D, infer P>
     ? D extends PrefixedOf<infer Content>
       ? Sets<Content>
       : D extends BasicOf<infer Value, true>
@@ -142,7 +161,7 @@ type Sets<T> =
           : Value
         : never
     : never
-type IfOptional<T, V> = T extends Known<any, { readonly optional: true }> ? V : never
+type IfOptional<T, V> = T extends Field<any, { readonly optional: true }> ? V : never
 
 /** What a struct of the fields `F` reads as */
 export type StructView<F> = Struct &
@@ -267,7 +286,7 @@ export interface Viewer<View> extends Measurer {
  * not: they are plain views.
  *
  * @example
- *   class Point extends struct({ size: 2, fields: { x: u8({ at: 0 }), y: u8({ at: 1 }) } }) {
+ *   class Point extends struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } }) {
  *     get norm(): number {
  *       return Math.hypot(this.x, this.y)
  *     }
@@ -299,7 +318,7 @@ export interface StructClass<View> extends Measurer {
 
 /** `true`, if something in a type cannot be written; `never`, if all of it can */
 type Unwritable<T> =
-  T extends Known<infer D, any>
+  T extends Field<infer D, any>
     ? D extends BasicOf<any, infer CanSet>
       ? CanSet extends true
         ? never
@@ -315,13 +334,13 @@ type Values<T> = ValueReader<Plain<Reads<T>>> &
 
 /** What a type offers for bytes that are not in a struct */
 type Offers<D> = D extends ArrayOf<unknown> | SequenceOf<unknown>
-  ? Viewer<Reads<Known<D, {}>>> & Values<Known<D, {}>>
+  ? Viewer<Reads<Field<D, {}>>> & Values<Field<D, {}>>
   : unknown
 export type ArrayType<Item> = Type<ArrayOf<Item>> & Offers<ArrayOf<Item>>
 export type SequenceType<Item> = Type<SequenceOf<Item>> & Offers<SequenceOf<Item>>
 export type StructType<F> = Type<StructOf<F>> &
   StructClass<StructView<F>> &
-  Values<Known<StructOf<F>, {}>>
+  Values<Field<StructOf<F>, {}>>
 
 // ---------------------------------------------------------------------------------------------
 // Basic types
@@ -354,7 +373,7 @@ export function basic<Value>(type: SettableType<Value>): Basic<Value>
 export function basic<Value>(type: BasicType<Value>): Type<BasicOf<Value, false>> & BasicType<Value>
 export function basic(type: BasicType<unknown>): unknown {
   if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
-  return Object.assign(typeOf(basicPlan(type)), type)
+  return { ...type, ...typeOf(basicPlan(type)) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -366,10 +385,10 @@ export function basic(type: BasicType<unknown>): unknown {
  * `stride` says. A list of bytes is usually better as `bytes`, which reads as a `Uint8Array`.
  *
  * @example
- *   const samples = array(i16)({ length: 8 })
+ *   const samples = array(i16, { length: 8 })
  */
-export const array = <T extends AnyType>(item: T): ArrayType<T> =>
-  typeOf(arrayPlan(item[TYPE].plan)) as never
+export const array = <T extends AnyType>(item: T, options: Length & Stride = {}): ArrayType<T> =>
+  typeOf(say(arrayPlan(planOf(item)), options)) as never
 
 /**
  * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
@@ -382,10 +401,13 @@ export const array = <T extends AnyType>(item: T): ArrayType<T> =>
  */
 export const sequence = <T extends AnyType>(
   item: T,
-  options?: {
+  {
+    next,
+    ...options
+  }: Length & {
     readonly next?: (previous: Placed<NoInfer<T>>) => { readonly at: number } | undefined
-  },
-): SequenceType<T> => typeOf(sequencePlan(item[TYPE].plan, options?.next)) as never
+  } = {},
+): SequenceType<T> => typeOf(say(sequencePlan(planOf(item), next), options)) as never
 
 /**
  * Something after its size in bytes. A field of the type is that thing: its size is read, and
@@ -395,9 +417,9 @@ export const sequence = <T extends AnyType>(
  *   const text = sized(u8, utf8)
  */
 export const sized = <T extends AnyType>(
-  size: Known<BasicOf<number, true>, any>,
+  size: TypeOf<BasicOf<number, true>>,
   content: T,
-): Type<PrefixedOf<T>> => typeOf(prefixedPlan("size", size[TYPE].plan, content[TYPE].plan)) as never
+): Type<PrefixedOf<T>> => typeOf(prefixedPlan("size", planOf(size), planOf(content))) as never
 
 /**
  * An array or a sequence after the number of its items. A field of the type is that list: its count
@@ -407,10 +429,10 @@ export const sized = <T extends AnyType>(
  * @example
  *   const points = counted(u16, array(Point))
  */
-export const counted = <T extends Known<ListOf | PrefixedOf<Known<ListOf, any>>, any>>(
-  count: Known<BasicOf<number, true>, any>,
+export const counted = <T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>>(
+  count: TypeOf<BasicOf<number, true>>,
   list: T,
-): Type<PrefixedOf<T>> => typeOf(prefixedPlan("count", count[TYPE].plan, list[TYPE].plan)) as never
+): Type<PrefixedOf<T>> => typeOf(prefixedPlan("count", planOf(count), planOf(list))) as never
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
 
 /** A field, or an item of a sequence, that has its place */
@@ -421,7 +443,7 @@ export type Placed<T> = {
   readonly end: number
 } & Held<T>
 type Held<T> =
-  T extends Known<infer D, any>
+  T extends Field<infer D, any>
     ? D extends PrefixedOf<infer Content>
       ? Held<Content>
       : D extends BasicOf<infer Value, any>
@@ -441,7 +463,7 @@ type PlacedField<T> = Placed<T> | IfOptional<T, undefined>
 
 /** What a `layout` is given for the fields `F`: those that have an `at`, and those it is to place */
 export type LayoutFields<F> = {
-  readonly [K in keyof F]: F[K] extends Known<infer D, infer P>
+  readonly [K in keyof F]: F[K] extends Field<infer D, infer P>
     ? P extends { readonly at: number }
       ? PlacedField<F[K]>
       : {
@@ -453,7 +475,7 @@ export type LayoutFields<F> = {
            * @throws {RangeError} If it does not fit there
            */
           place(
-            options: { readonly at: number; readonly to?: number } & SizeParams<D>,
+            options: { readonly at: number; readonly to?: number } & SizeOptions<D>,
           ): Placed<F[K]>
         }
     : never
@@ -468,8 +490,8 @@ export interface LayoutEnd {
 /** What declares a struct */
 interface StructDeclaration<F, Size, IsOpen> {
   /**
-   * Its fields, by name. One without an `at` is for its layout to place. They can overlap, and
-   * bytes that are in none are left alone.
+   * Its fields, by name: a type alone, or without an `at`, is one for the layout to place. They can
+   * overlap, and bytes that are in none are left alone.
    */
   readonly fields: F
   /** Its size in bytes, if it is always that. Its fields need not fill it. */
@@ -490,7 +512,7 @@ interface StructDeclaration<F, Size, IsOpen> {
     view: StructView<NoInfer<F>>,
     bytes: Uint8Array,
   ) => {
-    readonly [K in keyof F as F[K] extends Known<BasicOf<any, any>, any> ? K : never]?:
+    readonly [K in keyof F as F[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
       | Reads<F[K]>
       | undefined
   }
@@ -507,11 +529,11 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  * place. A layout runs each time a struct is read or made, and can run more than once, so it must
  * do the same for the same values.
  *
- * It gives a class. It can be extended, and called as other types are.
+ * It gives a class, which can be extended.
  *
  * @example
  *   const Text = struct({
- *     fields: { length: u8({ at: 0 }), data: utf8 },
+ *     fields: { length: u8.at(0), data: utf8 },
  *     layout: ({ fields: { length, data } }) => data.place({ at: 1, size: length.value }),
  *   })
  *
@@ -519,7 +541,7 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  * @throws {RangeError} If a field goes past the end of the struct
  */
 export function struct<
-  const F extends { readonly [name: string]: AnyType },
+  const F extends { readonly [name: string]: AnyField },
   const Size extends number | undefined = undefined,
   const IsOpen extends true | undefined = undefined,
 >(
@@ -527,17 +549,16 @@ export function struct<
 ): StructType<F>
 export function struct(declaration: StructOptions): unknown {
   const plan = structPlan(declaration)
-  const View = function (this: object, given: StructSource | Params): unknown {
-    if (new.target === undefined) return typeOf(say(plan, given as Params))
-    initialize(this, locate(plan, given as StructSource, true))
-    return undefined
+  const View = function (this: object, source: StructSource): void {
+    if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
+    initialize(this, locate(plan, source, true))
   } as unknown as new (source: StructSource) => Struct
   Object.setPrototypeOf(View, Struct)
   View.prototype = viewsOf(plan).prototype
   Object.defineProperty(View.prototype, "constructor", { value: View })
   Object.defineProperty(View, "name", { get: () => nameOf(plan), configurable: true })
   const own = {
-    [TYPE]: { plan },
+    ...typeOf(plan),
     ...offersOf(plan),
     view(this: typeof View, from: StructSource) {
       return new this(from)
@@ -557,12 +578,53 @@ export function struct(declaration: StructOptions): unknown {
   return View
 }
 
-/** A type that is not a struct, or a struct that more is said of */
+/** What every type has, and what a list does by itself */
 function typeOf(plan: Plan): object {
-  const type = (more: Params) => typeOf(say(plan, more))
-  const offers = plan.kind === "array" || plan.kind === "sequence" ? offersOf(plan) : {}
-  return Object.assign(type, { [TYPE]: { plan } }, offers)
+  const field = (more: FieldParams) => ({ [FIELD]: fieldOf(plan, more) })
+  return {
+    [TYPE]: true,
+    [FIELD]: { plan },
+    at: (at: number, options?: FieldParams) => field({ ...options, at }),
+    field,
+    ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
+  }
 }
+
+/** Checked, since a field would be taken for its type, and what it says ignored */
+function planOf(type: AnyType): Plan {
+  if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field")
+  return type[FIELD].plan
+}
+
+/** Fields that have a place, and the size of them all: what `struct` takes */
+export interface Packed<F> {
+  readonly size: number
+  readonly fields: {
+    readonly [K in keyof F]: F[K] extends Field<infer D, infer P>
+      ? Field<D, P & { readonly at: number }>
+      : never
+  }
+}
+
+/**
+ * Give fields their places: each where the one before it ends, in the order they are written. It
+ * takes those whose size is always the same, and gives what `struct` takes. For one that has others
+ * after them, use its `fields` and its `size`.
+ *
+ * @example
+ *   const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 bytes
+ *
+ *   const head = packed({ kind: u8, length: u16 })
+ *   const Message = struct({
+ *     fields: { ...head.fields, data: bytes },
+ *     layout: ({ fields: { length, data } }) => data.place({ at: head.size, size: length.value }),
+ *   })
+ *
+ * @throws {TypeError} If a field has a place already, or its size is not always the same
+ */
+export const packed = <const F extends { readonly [name: string]: AnyField }>(
+  fields: F,
+): Packed<F> => inOrder(fields as FieldsInfo) as never
 
 /**
  * The types of a format. It gives those that `declare` does, which have their names in errors. The
@@ -571,7 +633,7 @@ function typeOf(plan: Plan): object {
  *
  * @example
  *   const { Point } = namespace(le, ({ struct, u16 }) => ({
- *     Point: struct({ size: 4, fields: { x: u16({ at: 0 }), y: u16({ at: 2 }) } }),
+ *     Point: struct({ size: 4, fields: { x: u16.at(0), y: u16.at(2) } }),
  *   }))
  *   const p = new Point(bytes)
  *   p.x += 1
@@ -581,7 +643,7 @@ export function namespace<Tools, Types extends { readonly [name: string]: AnyTyp
   declare: (tools: Tools) => Types,
 ): Types {
   const types = declare(tools)
-  for (const [name, type] of Object.entries(types)) contentOf(type[TYPE].plan).id.name ??= name
+  for (const [name, type] of Object.entries(types)) contentOf(planOf(type)).id.name ??= name
   return types
 }
 

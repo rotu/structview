@@ -108,10 +108,9 @@ function structFrame(
   const parts: (Part | undefined)[] = []
   const frame: StructFrame = { plan, dataView, byteOffset, byteLength, parts }
   for (const e of entries) {
-    const { said, fixedSize: size } = e.plan
-    const isThere =
-      said.at !== undefined && !(said.optional === true && byteLength < said.at + size!)
-    parts.push(isThere ? fieldPart(frame, e, e.plan, said.at, filling) : undefined)
+    const { at, optional, plan: field } = e
+    const isThere = at !== undefined && !(optional === true && byteLength < at + field.fixedSize!)
+    parts.push(isThere ? fieldPart(frame, e, field, at, filling) : undefined)
   }
   if (layout !== undefined) {
     const put = (e: Entry, options: PlaceOptions) =>
@@ -119,9 +118,9 @@ function structFrame(
     const given = layout({ fields: fieldsOf(frame, put), space: fixedSize })
     const end = fixedSize ?? endGiven(plan, given)
     if (most < end) throwTooShort(nameOf(plan), end, most)
-    for (const { plan: field, index } of entries) {
+    for (const { plan: field, index, optional } of entries) {
       const part = parts[index]
-      if (part === undefined && field.said.optional !== true) {
+      if (part === undefined && optional !== true) {
         throw new TypeError(`The layout must place ${nameOf(field)}`)
       }
       if (part !== undefined && end < part.end) {
@@ -421,10 +420,8 @@ function placeField(
 ): Part {
   const { at, to } = options
   sizeOf(at, "offset", e.plan)
-  const plan = say(
-    e.plan,
-    to === undefined ? options : { ...options, to: undefined, size: to - at },
-  )
+  const size = to === undefined ? options.size : to - at
+  const plan = say(e.plan, { ...options, at: undefined, to: undefined, size } as Params)
   if (takesRest(plan)) throwNoSize(plan)
   return fieldPart(struct, e, plan, at, filling)
 }
@@ -437,7 +434,7 @@ function fieldsOf(
   const fields = Object.create(null) as Record<string, Place | undefined>
   for (const e of struct.plan.entries) {
     const part = struct.parts[e.index]
-    const isToPlace = put !== undefined && e.plan.said.at === undefined
+    const isToPlace = put !== undefined && e.at === undefined
     const own = isToPlace ? (options: PlaceOptions) => put(e, options) : undefined
     fields[e.name] = part || isToPlace ? new Place(struct, e.plan, part, own) : undefined
   }

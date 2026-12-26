@@ -16,7 +16,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 | Topic | Decision |
 | --- | --- |
-| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which a combinator can work out: one that takes a list of fields, and gives a `struct` with the `at` of each and a `size`. So the core knows no language's rules. How is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to ordinary types (see [Kaitai import](#kaitai-import)). |
+| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which a function can work out, as [`packed`](combinators.md#rules-that-place-fields) does: it takes fields, and gives them with the `at` of each and a `size`. So the core knows no language's rules. How is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to ordinary types (see [Kaitai import](#kaitai-import)). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
 | C layout | C's own rules, with GCC and Clang's `packed` and C's `alignas`, for members and for whole structs. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | WGSL's own rules, with `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
@@ -105,21 +105,21 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 5. **Bitfields.** IPv4's header length is a nibble, read here in its layout. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
 
    ```ts
-   version: bits(u8, { from: 4, count: 4 })({ at: 0 }),
-   ihl: bits(u8, { from: 0, count: 4 })({ at: 0 }),
+   version: bits(u8, { from: 4, count: 4 }).at(0),
+   ihl: bits(u8, { from: 0, count: 4 }).at(0),
    ```
 
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.
 
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a packed struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
-7. **How the layout rules of a language are given,** such as C's or WGSL's. Proposed: a combinator of its own, `cStruct([...])`, that gives an ordinary `struct` type. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
+7. **How the layout rules of a language are given,** such as C's or WGSL's. Each is a function that gives what `struct` takes, as `packed` does. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
 11. **Less to write:** a way to work a length out from what it is the length of, where that is not right before it, as `sized` and `counted` do where it is.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-14. **Whether calling a type is the way to say more of it,** and `place` the way for a layout to. Both do the same thing now, with one implementation.
+14. **Several parts in a row, each of its own size,** as in TLS, are placed one by one in a layout, each at the `end` of the one before. A function could do that for a list of them.
 15. **Names:** `namespace`, `sized`, `counted`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
 17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.

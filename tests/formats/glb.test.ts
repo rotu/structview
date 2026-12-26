@@ -103,16 +103,16 @@ describe("GLB", () => {
     const { Vertices } = namespace(le, ({ struct, array, f32, bytes }) => {
       const Vec3 = struct({
         size: 12,
-        fields: { x: f32({ at: 0 }), y: f32({ at: 4 }), z: f32({ at: 8 }) },
+        fields: { x: f32.at(0), y: f32.at(4), z: f32.at(8) },
       })
       const Vertex = struct({
         size: byteStride,
         fields: {
-          position: Vec3({ at: position!.byteOffset }),
-          color: bytes({ at: color!.byteOffset, size: 4 }),
+          position: Vec3.at(position!.byteOffset),
+          color: bytes.at(color!.byteOffset, { size: 4 }),
         },
       })
-      return { Vertices: array(Vertex)({ length: position!.count }) }
+      return { Vertices: array(Vertex, { length: position!.count }) }
     })
     const read = Vertices.view([...glb.chunks][0]!.data)
     expect(toObject(read)).toEqual(vertices)

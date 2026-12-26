@@ -18,17 +18,17 @@ const { Header, Message, Messages, Pair, Rest } = namespace(
   be,
   ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
     const Message = struct({
-      fields: { length: u16({ at: 0 }), text: utf8 },
+      fields: { length: u16.at(0), text: utf8 },
       layout: ({ fields: { length, text } }) => text.place({ at: length.end, size: length.value }),
     })
     return {
       Header: struct({
         size: 3,
-        fields: { magic: u16({ at: 0, value: 0x4c47 }), version: u8({ at: 2 }) },
+        fields: { magic: u16.at(0, { value: 0x4c47 }), version: u8.at(2) },
       }),
       Message,
       Messages: sequence(Message),
-      Pair: array(u8)({ length: 2 }),
+      Pair: array(u8, { length: 2 }),
       Rest: struct({
         open: true,
         fields: { all: bytes },
@@ -243,9 +243,9 @@ describe("a StreamReader", () => {
 test("the items of an array can be read as they arrive, as those of a sequence can", async () => {
   const { struct, array, u8, u16, bytes: chunk } = be
   const two = { length: 2, stride: 3 } as const
-  const Points = array(struct({ size: 2, fields: { x: u8({ at: 0 }) } }))(two)
-  const Numbers = array(u16)(two)
-  const Chunks = array(chunk({ size: 1 }))(two)
+  const Points = array(struct({ size: 2, fields: { x: u8.at(0) } }), two)
+  const Numbers = array(u16, two)
+  const Chunks = array(chunk, two)
   const bytes = new Uint8Array([1, 2, 0, 3, 4, 0, 99])
   for (const size of [1, 4, 7]) {
     const input = () => new StreamReader(split(bytes, size))
@@ -257,7 +257,7 @@ test("the items of an array can be read as they arrive, as those of a sequence c
     const numbers = await all(input().readItems(Numbers))
     expectTypeOf(numbers).toEqualTypeOf<number[]>()
     expect(numbers).toEqual([0x0102, 0x0304])
-    expect(await all(input().readItems(Chunks))).toEqual([bytes.slice(0, 1), bytes.slice(3, 4)])
+    expect(await all(input().readItems(Chunks))).toEqual([bytes.slice(0, 3), bytes.slice(3, 6)])
   }
   // One without a length ends where the stream does, as a sequence can
   const read = await all(new StreamReader(split(bytes, 4)).readItems(array(u8)))
@@ -271,24 +271,24 @@ test("a count in the bytes can be anything: only the items that are there are go
   const { FixedList, VariedList, Filled } = namespace(
     le,
     ({ struct, sequence, u8, u16, u32, bytes }) => {
-      const Fixed = struct({ size: 2, fields: { x: u16({ at: 0 }) } })
+      const Fixed = struct({ size: 2, fields: { x: u16.at(0) } })
       const Varied = struct({
-        fields: { n: u8({ at: 0, value: 1 }), data: bytes },
+        fields: { n: u8.at(0, { value: 1 }), data: bytes },
         layout: ({ fields: { n, data } }) => data.place({ at: n.end, size: n.value }),
       })
       return {
         FixedList: struct({
-          fields: { count: u32({ at: 0 }), items: sequence(Fixed) },
+          fields: { count: u32.at(0), items: sequence(Fixed) },
           layout: ({ fields: { count, items } }) =>
             items.place({ at: count.end, length: count.value }),
         }),
         VariedList: struct({
-          fields: { count: u32({ at: 0 }), items: sequence(Varied) },
+          fields: { count: u32.at(0), items: sequence(Varied) },
           layout: ({ fields: { count, items } }) =>
             items.place({ at: count.end, length: count.value }),
         }),
         Filled: struct({
-          fields: { size: u32({ at: 0 }), items: sequence(Fixed) },
+          fields: { size: u32.at(0), items: sequence(Fixed) },
           layout: ({ fields: { size, items } }) => items.place({ at: size.end, size: size.value }),
         }),
       }

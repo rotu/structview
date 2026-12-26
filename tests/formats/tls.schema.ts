@@ -19,16 +19,16 @@ export const { ClientHello, Extension } = namespace(
     })
     const opaque = sized(u8, bytes)
     const Extension = struct({
-      fields: { type: u16({ at: 0 }), data: sized(u16, bytes)({ at: 2 }) },
+      fields: { type: u16.at(0), data: sized(u16, bytes).at(2) },
       layout: ({ fields: { data } }) => data,
     })
     const ClientHello = struct({
       fields: {
-        type: u8({ at: 0, value: 1 }),
-        length: u24({ at: 1 }),
-        legacy_version: u16({ at: 4, value: 0x0303 }),
-        random: bytes({ at: 6, size: 32 }),
-        legacy_session_id: opaque({ at: 38 }),
+        type: u8.at(0, { value: 1 }),
+        length: u24.at(1),
+        legacy_version: u16.at(4, { value: 0x0303 }),
+        random: bytes.at(6, { size: 32 }),
+        legacy_session_id: opaque.at(38),
         cipher_suites: sized(u16, array(u16)),
         legacy_compression_methods: opaque,
         extensions: sized(u16, sequence(Extension)),

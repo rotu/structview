@@ -30,22 +30,22 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       length: length % 4 === 0 ? length : undefined,
     })
     const JsonChunk = struct({
-      fields: { length: u32({ at: 0 }), type: utf8({ at: 4, value: "JSON" }), data: json },
+      fields: { length: u32.at(0), type: utf8.at(4, { value: "JSON" }), data: json },
       layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
       finish: padded,
     })
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
     const Chunk = struct({
-      fields: { length: u32({ at: 0 }), type: utf8({ at: 4, size: 4 }), data: bytes },
+      fields: { length: u32.at(0), type: utf8.at(4, { size: 4 }), data: bytes },
       layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
       finish: padded,
     })
     const Glb = struct({
       fields: {
-        magic: utf8({ at: 0, value: "glTF" }),
-        version: u32({ at: 4, value: 2 }),
-        length: u32({ at: 8 }),
-        json: JsonChunk({ at: 12 }),
+        magic: utf8.at(0, { value: "glTF" }),
+        version: u32.at(4, { value: 2 }),
+        length: u32.at(8),
+        json: JsonChunk.at(12),
         chunks: sequence(Chunk),
       },
       /** The chunks after the JSON are as many as fill the file */

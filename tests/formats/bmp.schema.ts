@@ -2,37 +2,34 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32 }) => {
-  const Bgr = struct({ size: 3, fields: { b: u8({ at: 0 }), g: u8({ at: 1 }), r: u8({ at: 2 }) } })
-  const FileHeader = struct({
-    size: 14,
-    fields: {
-      magic: u16({ at: 0, value: 0x4d42 }),
-      file_size: u32({ at: 2 }),
-      reserved: u32({ at: 6 }),
-      pixel_offset: u32({ at: 10 }),
-    },
-  })
-  const InfoHeader = struct({
-    size: 40,
-    fields: {
-      header_size: u32({ at: 0 }),
-      width: i32({ at: 4 }),
-      height: i32({ at: 8 }),
-      planes: u16({ at: 12, value: 1 }),
-      bits_per_pixel: u16({ at: 14, value: 24 }),
-      compression: u32({ at: 16 }),
-      image_size: u32({ at: 20 }),
-      x_pixels_per_meter: i32({ at: 24 }),
-      y_pixels_per_meter: i32({ at: 28 }),
-      colors_used: u32({ at: 32 }),
-      colors_important: u32({ at: 36 }),
-    },
-  })
+export const { Bitmap, Bgr } = namespace(le, ({ struct, packed, array, u8, u16, u32, i32 }) => {
+  const Bgr = struct(packed({ b: u8, g: u8, r: u8 }))
+  const FileHeader = struct(
+    packed({
+      magic: u16.field({ value: 0x4d42 }),
+      file_size: u32,
+      reserved: u32,
+      pixel_offset: u32,
+    }),
+  )
+  const InfoHeader = struct(
+    packed({
+      header_size: u32,
+      width: i32,
+      height: i32,
+      planes: u16.field({ value: 1 }),
+      bits_per_pixel: u16.field({ value: 24 }),
+      compression: u32,
+      image_size: u32,
+      x_pixels_per_meter: i32,
+      y_pixels_per_meter: i32,
+      colors_used: u32,
+      colors_important: u32,
+    }),
+  )
   const Bitmap = struct({
     fields: {
-      file: FileHeader({ at: 0 }),
-      info: InfoHeader({ at: 14 }),
+      ...packed({ file: FileHeader, info: InfoHeader }).fields,
       /** Each is an array of pixels */
       rows: array(array(Bgr)),
     },

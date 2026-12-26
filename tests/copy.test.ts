@@ -26,20 +26,20 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 const { Point, Points, Wide, Shape, Packet } = namespace(
   le,
   ({ struct, array, u8, u16, u64, f64, cstring, bytes }) => {
-    const Point = struct({ size: 2, fields: { x: u8({ at: 0 }), y: u8({ at: 1 }) } })
-    const Points = array(Point)({ length: 2 })
-    const Wide = struct({ size: 16, fields: { y: f64({ at: 0 }), x: f64({ at: 8 }) } })
+    const Point = struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } })
+    const Points = array(Point, { length: 2 })
+    const Wide = struct({ size: 16, fields: { y: f64.at(0), x: f64.at(8) } })
     const Shape = struct({
       open: true,
       fields: {
-        count: u8({ at: 0 }),
-        origin: Point({ at: 1 }),
+        count: u8.at(0),
+        origin: Point.at(1),
         points: array(Point),
         big: u64,
-        tags: array(u16)({ length: 2 }),
-        name: cstring({ size: 4 }),
-        raw: bytes({ size: 2 }),
-        more: u8({ optional: true }),
+        tags: array(u16, { length: 2 }),
+        name: cstring.field({ size: 4 }),
+        raw: bytes.field({ size: 2 }),
+        more: u8.field({ optional: true }),
       },
       layout({ fields: { count, origin, points, big, tags, name, raw, more }, space }) {
         const f1 = points.place({ at: origin.end, length: count.value })
@@ -52,7 +52,7 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
     })
     const Packet = struct({
       size: 3,
-      fields: { start: u8({ at: 0, value: 0x7e }), id: u8({ at: 1 }), sum: u8({ at: 2 }) },
+      fields: { start: u8.at(0, { value: 0x7e }), id: u8.at(1), sum: u8.at(2) },
       finish: (_view, bytes) => ({
         sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0),
       }),
@@ -146,7 +146,7 @@ describe("toObject", () => {
   test("a member named __proto__ is a value like any other", () => {
     const S = le.struct({
       size: 2,
-      fields: { ["__proto__"]: le.u8({ at: 0 }), a: le.u8({ at: 1 }) },
+      fields: { ["__proto__"]: le.u8.at(0), a: le.u8.at(1) },
     })
     const s = toObject(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([

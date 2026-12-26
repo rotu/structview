@@ -6,28 +6,30 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) => {
-  const Format = struct({
-    size: 24,
-    fields: {
-      id: utf8({ at: 0, value: "fmt " }),
-      size: u32({ at: 4, value: 16 }),
-      audio_format: u16({ at: 8, value: 1 }),
-      channels: u16({ at: 10 }),
-      sample_rate: u32({ at: 12 }),
-      byte_rate: u32({ at: 16 }),
-      block_align: u16({ at: 20 }),
-      bits_per_sample: u16({ at: 22 }),
-    },
+export const { Wave } = namespace(le, ({ struct, packed, array, u16, i16, u32, utf8 }) => {
+  const Format = struct(
+    packed({
+      id: utf8.field({ value: "fmt " }),
+      size: u32.field({ value: 16 }),
+      audio_format: u16.field({ value: 1 }),
+      channels: u16,
+      sample_rate: u32,
+      byte_rate: u32,
+      block_align: u16,
+      bits_per_sample: u16,
+    }),
+  )
+  const header = packed({
+    riff: utf8.field({ value: "RIFF" }),
+    riff_size: u32,
+    wave: utf8.field({ value: "WAVE" }),
+    format: Format,
+    data_id: utf8.field({ value: "data" }),
+    data_size: u32,
   })
   const Wave = struct({
     fields: {
-      riff: utf8({ at: 0, value: "RIFF" }),
-      riff_size: u32({ at: 4 }),
-      wave: utf8({ at: 8, value: "WAVE" }),
-      format: Format({ at: 12 }),
-      data_id: utf8({ at: 36, value: "data" }),
-      data_size: u32({ at: 40 }),
+      ...header.fields,
       /** Each is an array with a sample for each channel */
       frames: array(array(i16)),
     },
@@ -35,7 +37,7 @@ export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) =
     layout({ fields: { format, data_size, frames } }) {
       const { channels, block_align } = format.fields
       return frames.place({
-        at: data_size.end,
+        at: header.size,
         size: data_size.value,
         stride: block_align.value,
         of: { length: channels.value },
