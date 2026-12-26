@@ -32,7 +32,6 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
     const Shape = struct((e) => {
       const count = e.field(u8)
       return {
-        open: true,
         fields: {
           count,
           origin: Point,
@@ -41,8 +40,8 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
           tags: array(u16, { length: 2 }),
           name: e.field(cstring, { size: 4 }),
           raw: e.field(bytes, { size: 2 }),
-          more: e.field(u8, { optional: true }),
         },
+        optional: { more: u8 },
       }
     })
     const Packet = struct({

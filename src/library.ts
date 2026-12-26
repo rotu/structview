@@ -37,7 +37,7 @@ import { allocate, initialize, itemReader, viewsOf } from "./library-views.ts"
  * A field of a struct: a type, and maybe what `at` and `field` say of it
  *
  * @template D What its type is: one of those below
- * @template P What it says as a field: `at`, `optional`, `value`
+ * @template P What it says as a field: `at`, `value`
  */
 export interface Field<D, P> {
   readonly [FIELD]: FieldInfo<D, P>
@@ -63,7 +63,7 @@ export interface Type<D> extends Field<D, {}> {
     options: O & NoOthers<O, FieldOptions<D>>,
   ): Field<D, { readonly at: number } & Said<O>>
 }
-type Said<O> = Pick<O, keyof O & ("optional" | "value")>
+type Said<O> = Pick<O, keyof O & "value">
 type NoOthers<O, Known> = { readonly [K in Exclude<keyof O, keyof Known>]: never }
 type Flat<T> = { [K in keyof T]: T[K] }
 
@@ -79,9 +79,9 @@ export interface BasicOf<Value, CanSet> extends Kind {
   readonly reads: Value
   readonly sets: CanSet extends true ? Value : never
 }
-export interface StructOf<F> extends Kind {
+export interface StructOf<F, O = {}> extends Kind {
   readonly kind: "struct"
-  readonly reads: StructView<F>
+  readonly reads: StructView<F, O>
   readonly sets: never
 }
 export interface ArrayOf<Item> extends Kind {
@@ -96,10 +96,8 @@ export interface SequenceOf<Item> extends Kind {
 }
 
 /** What a field can say beside its type and its place */
-export type FieldOptions<D> = SizeOptions<D> & {
-  /** Whether it can be left out, at the end of an open struct: it is there if all of it fits */
-  readonly optional?: boolean
-} & (D extends BasicOf<infer Value, true>
+export type FieldOptions<D> = SizeOptions<D> &
+  (D extends BasicOf<infer Value, true>
     ? {
         /** What it should always hold */
         readonly value?: Value
@@ -139,21 +137,14 @@ type Sets<T> =
     : T extends Field<infer D extends Kind, any>
       ? D["sets"]
       : never
-type IfOptional<T, V> = T extends Field<any, { readonly optional: true }> ? V : never
-
-/** What a struct of the fields `F` reads as */
-export type StructView<F> = Struct &
-  Flat<
-    {
-      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]:
-        | Reads<F[K]>
-        | IfOptional<F[K], undefined>
-    } & {
-      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]:
-        | Reads<F[K]>
-        | IfOptional<F[K], undefined>
-    }
-  >
+/** The members of a view for the fields `F`: with what each is beside what its type reads as */
+type Members<F, Or> = {
+  readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Reads<F[K]> | Or
+} & {
+  -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Reads<F[K]> | Or
+}
+/** What a struct of the fields `F`, and the optional ones `O`, reads as */
+export type StructView<F, O = {}> = Struct & Flat<Members<F, never> & Members<O, undefined>>
 
 /**
  * A sequence in a struct view. Its items are found by going through it, each time that is done: so
@@ -298,7 +289,9 @@ type Values<View> = ValueReader<Plain<View>> & ValueWriter<Assignable<View>>
 type ListType<D extends Kind> = Type<D> & Viewer<D["reads"]> & Values<D["reads"]>
 export type ArrayType<Item> = ListType<ArrayOf<Item>>
 export type SequenceType<Item> = ListType<SequenceOf<Item>>
-export type StructType<F> = Type<StructOf<F>> & StructClass<StructView<F>> & Values<StructView<F>>
+export type StructType<F, O = {}> = Type<StructOf<F, O>> &
+  StructClass<StructView<F, O>> &
+  Values<StructView<F, O>>
 
 // ---------------------------------------------------------------------------------------------
 // Basic types
@@ -386,26 +379,32 @@ export const sequence = <T extends AnyType>(
   return typeOf(sayFields(listPlan("sequence", plan, isLast), options)) as never
 }
 
+type FieldGroup = { readonly [name: string]: AnyField }
 /** What declares a struct */
-interface StructDeclaration<F> {
+interface StructDeclaration<F, O> {
   /**
    * Its fields, by name: each starts where the one written before it ends, unless it has an `at`.
    * They can overlap, and bytes that are in none are left alone.
    */
   readonly fields: F
+  /**
+   * More fields, after those, that the struct can end before: from the first that does not fit,
+   * they are all `undefined`. Each always has the same size. A struct that has them is open.
+   */
+  readonly optional?: O
   /** Its size in bytes, if that is not where the last field ends */
   readonly size?: number
   /** Whether it ends where its place does, and can hold more than its fields */
   readonly open?: boolean
-  readonly finish?: Finish<F>
+  readonly finish?: Finish<F, O>
 }
 /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
-type Finish<F> = (
-  view: StructView<NoInfer<F>>,
+type Finish<F, O> = (
+  view: StructView<NoInfer<F>, NoInfer<O>>,
   bytes: Uint8Array,
 ) => {
-  readonly [K in keyof F as F[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
-    | Reads<F[K]>
+  readonly [K in keyof (F & O) as (F & O)[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
+    | Reads<(F & O)[K]>
     | undefined
 }
 /** Gives what a field holds that is before the one that asks */
@@ -501,17 +500,17 @@ export interface FieldMaker {
  * @throws {TypeError} If nothing says the size of a field
  * @throws {RangeError} If a field goes past the end of the struct
  */
-export function struct<const F extends { readonly [name: string]: AnyField }>(
-  declare: (e: FieldMaker) => Omit<StructDeclaration<F>, "finish"> & { readonly finish?: never },
+export function struct<const F extends FieldGroup, const O extends FieldGroup = {}>(
+  declare: (e: FieldMaker) => Omit<StructDeclaration<F, O>, "finish"> & { readonly finish?: never },
   // Apart, since TypeScript knows the fields only once it is through with `declare`
   options?: {
     // Of any fields, for a function that is declared elsewhere: TypeScript looks at that first
-    readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F>
+    readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F, O>
   },
-): StructType<F>
-export function struct<const F extends { readonly [name: string]: AnyField }>(
-  declaration: StructDeclaration<F>,
-): StructType<F>
+): StructType<F, O>
+export function struct<const F extends FieldGroup, const O extends FieldGroup = {}>(
+  declaration: StructDeclaration<F, O>,
+): StructType<F, O>
 export function struct(
   declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,

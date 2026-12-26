@@ -818,11 +818,17 @@ describe("a struct", () => {
         () => struct(() => ({ fields: { t: Text, text: utf8 } })),
         /text does not say where it ends/,
       ],
+      [() => struct({ fields: {}, optional: { t: Text } }), /t is optional/],
+      [() => struct({ fields: { n: u8 }, optional: { n: u8 } }), /two fields n/],
       [
-        () => struct((e) => ({ fields: { t: Text, n: e.field(u8, { optional: true }) } })),
-        /n is optional/,
+        () =>
+          struct((e) => {
+            const n = e.field(u8)
+            return { fields: { n }, optional: { m: e.field(u8, { at: n }) } }
+          }),
+        /m is optional/,
       ],
-      [() => struct((e) => ({ fields: { t: e.field(Text, { optional: true }) } })), /optional/],
+      [() => struct({ size: 1, fields: {}, optional: { n: u8 } }), /is not open/],
       // @ts-expect-error text has no length
       [() => e(utf8, { length: kept }), /utf8 does not take length/],
       // @ts-expect-error it is a struct, and not a number
@@ -1032,12 +1038,8 @@ describe("an open struct", () => {
   const { struct, array, u8, u16, f32 } = le
   /** Whose size alone says which fields it has */
   const Info = struct({
-    open: true,
-    fields: {
-      id: u8.at(0),
-      a: u16.at(2, { optional: true }),
-      b: u8.at(5, { optional: true }),
-    },
+    fields: { id: u8.at(0) },
+    optional: { a: u16.at(2), b: u8.at(5) },
   })
 
   test("ends where its place does, and has the fields that all fit", () => {
@@ -1050,6 +1052,67 @@ describe("an open struct", () => {
     const Required = struct({ open: true, fields: { a: u16.at(0) } })
     expect(() => Required.view(bytesOf(1))).toThrow(RangeError)
     expectTypeOf(Info.view(bytes).a).toEqualTypeOf<number | undefined>()
+  })
+
+  test("ends before the first field that does not fit, whatever is after that", () => {
+    const Cut = struct((e) => {
+      const n = e.field(u8)
+      const list = e.field(array(u8), { length: n })
+      return {
+        fields: { n, list },
+        optional: { big: le.u32, small: u8, mark: e.field(u8, { value: 7 }) },
+      }
+    })
+    const none = { big: undefined, small: undefined, mark: undefined }
+    // There is space for the small one, which is not there: it would be after the big one
+    expect(Cut.read(bytesOf(1, 9, 1, 0, 0))).toEqual({ n: 1, list: [9], ...none })
+    expect(Cut.read(bytesOf(0, 1, 0, 0, 0, 2))).toEqual({
+      n: 0,
+      list: [],
+      ...none,
+      big: 1,
+      small: 2,
+    })
+    const cut = Cut.view(bytesOf(0, 1))
+    expect(() => (cut.small = 1)).toThrow(/small is not in this struct/)
+    expect(check(cut)).toEqual([])
+    expect(() => Cut.encode({ small: 1 }, 3)).toThrow(/small is not in this struct/)
+    // As large as what is given: what is before the last of that has to be there
+    expect(Cut.encode({ list: [9] })).toEqual(bytesOf(1, 9))
+    expect(Cut.encode({ small: 5 })).toEqual(bytesOf(0, 0, 0, 0, 0, 5))
+    expect(Cut.encode({ mark: 0 })).toEqual(bytesOf(0, 0, 0, 0, 0, 0, 7))
+    for (const size of [1, 5, 6, 7]) {
+      const bytes = bytesOf(0, 1, 2, 3, 4, 5, 7).subarray(0, size)
+      expect(Cut.encode(Cut.read(bytes))).toEqual(bytes)
+    }
+  })
+
+  test("is as large as what it is made from, where a field says its size", () => {
+    const Framed = Sized(Info)
+    for (const data of [{ id: 1 }, { id: 1, a: 3 }, { id: 1, b: 6 }]) {
+      const bytes = Framed.encode({ data })
+      expect(bytes[0]).toBe(bytes.length - 1)
+      expect(Framed.read(bytes).data).toMatchObject(data)
+    }
+    expect(Framed.encode({ data: { id: 1, a: 3 } })).toEqual(bytesOf(4, 1, 0, 3, 0))
+    // In whatever order its fields are
+    const Mixed = struct({ open: true, fields: { b: u8.at(3), a: u8.at(0) } })
+    expect(Mixed.encode({ a: 1, b: 2 })).toEqual(bytesOf(1, 0, 0, 2))
+    // How far apart they are is not for them to say, as they can differ
+    const List = struct((e) => {
+      const stride = e.field(u8)
+      return { fields: { stride, items: array(Info, { length: 1, stride }) } }
+    })
+    expect(List.encode({ stride: 2, items: [{ id: 1 }] })).toEqual(bytesOf(2, 1, 0))
+    expect(() => List.encode({ items: [{ id: 1 }] })).toThrow(/stride of items must be at least 1/)
+    // A sequence of them could not be read again
+    expect(() => le.sequence(Info).encode([{ id: 1 }])).toThrow(/does not say where it ends/)
+    // Nothing is given that says how large this is
+    const Rest = struct((e) => ({
+      open: true,
+      fields: { data: e.field(le.bytes, { to: e.space }) },
+    }))
+    expect(() => Rest.encode({ data: bytesOf(1) })).toThrow(/a struct does not say where it ends/)
   })
 
   test("must have a place that says where it ends", () => {

@@ -82,7 +82,7 @@ What does not compile out:
 
 **Order.** Most of this is worth doing only once the core has what every packed layout needs:
 
-1. Tagged unions (`switch-on`, `if`, and a calculated endianness), with `optional` rebuilt on them.
+1. Tagged unions (`switch-on`, `if`, and a calculated endianness).
 2. Parameters, for WGSL's and C's generic types and for a byte order known only from the bytes.
 3. Bitfields.
 4. Kaitai import, for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.

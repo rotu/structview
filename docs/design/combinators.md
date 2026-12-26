@@ -41,7 +41,6 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 
 |  | What it says | Of which types |
 | --- | --- | --- |
-| `optional` | that it is there only if it fits | in an open struct, those whose size is always the same |
 | `value` | what it [should hold](#what-fields-should-hold) | basic |
 | `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, an open struct, a list |
 | `length` | how many items it has | arrays and sequences |
@@ -153,16 +152,16 @@ In some formats, the size of a block is all that says which fields it has:
 
 ```ts
 const Profile = struct({
-  open: true,
-  fields: {
-    count: u16.at(6),
-    mounting: f32.at(8, { optional: true }),
-    heading: f32.at(12, { optional: true }),
-  },
+  fields: { count: u16.at(6) },
+  optional: { mounting: f32, heading: f32 },
 })
+Profile.encode({ count: 1, mounting: 0.5 }) // 12 bytes
 ```
 
-- **An optional field is there if all of it fits.** Where a format has a rule that takes more than that, `none` and `e.space` say it. Here the results are at the end, and whether there is a heading before them depends on how many there are:
+- **The struct can end before any of its `optional` fields,** and then those after that are not there either: they read as `undefined`. This is of the struct, and not of a field. If each were there when it fits, a small one could take the place of a large one that does not.
+- **Each always has the same size,** so that it is plain where the struct can end, and nothing else depends on them.
+- **It is as large as what it is made from,** in `encode` and where a field says its size: it ends after the last optional field that is given. Those before that are there, and 0 if they are left out.
+- **`e.space` is for every other rule.** It is the size of the struct, and a type can go by it, with `none` for what is not there. A function cannot be run backwards, so to make one takes a size: `Profile.encode(value, 10)`. Here the results are at the end, and whether there is a heading before them depends on how many there are:
 
   ```ts
   const Profile = struct((e) => {
@@ -329,6 +328,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. `e.space` is for what is counted from the end. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
+| Fields that can be left out | **The struct says which, in `optional`.** It was an option of each field (last in `56fc736`), so each was there if it fit, and one could be read from the bytes of another before it that did not. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |

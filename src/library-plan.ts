@@ -13,13 +13,12 @@ export const TYPE: unique symbol = Symbol("structview.type")
 
 /**
  * @template D What its type is
- * @template P What it says as a field: `at`, `optional`, `value`
+ * @template P What it says as a field: `at`, `value`
  */
 export interface FieldInfo<D, P> {
   readonly plan: Plan
   /** Where it starts in its struct. Without one, where the field before it ends. */
   readonly at?: number | undefined
-  readonly optional?: boolean | undefined
   /** What other fields say of it: its place, or how large something is */
   readonly links?: readonly Link[] | undefined
   /** What its size is a multiple of, when a field that says it is written */
@@ -53,7 +52,7 @@ export interface Params {
   readonly align?: number | undefined
 }
 /** What can be said of a field */
-export interface FieldParams extends Pick<FieldInfo<unknown, unknown>, "align" | "optional"> {
+export interface FieldParams extends Pick<FieldInfo<unknown, unknown>, "align"> {
   readonly value?: unknown
   readonly at?: unknown
   /** Where it ends, which only another field says */
@@ -135,6 +134,8 @@ type Hook = (...args: any[]) => unknown
 export interface Entry extends Omit<FieldInfo<unknown, unknown>, "links"> {
   readonly name: string
   readonly index: number
+  /** Whether the struct can end before it */
+  readonly isOptional: boolean
   /** What it was declared as, which others mean it by */
   readonly info: FieldInfo<unknown, unknown>
   /** What other fields say of it, or of its items: where it is comes first */
@@ -313,7 +314,7 @@ export const sayFields = (
 /** @param options What a field says beside its type */
 export function fieldOf(
   { plan, choose, owner }: FieldInfo<unknown, unknown>,
-  { at, to, size, align, optional, ...others }: FieldParams,
+  { at, to, size, align, ...others }: FieldParams,
 ): FieldInfo<unknown, unknown> {
   const links: Link[] = []
   /** Whatever is another field is a link, and `undefined` in what is given back */
@@ -342,7 +343,6 @@ export function fieldOf(
     choose,
     owner,
     at: place,
-    optional,
     align,
     links: links.length > 0 ? links : undefined,
   }
@@ -435,6 +435,7 @@ export interface FieldsInfo {
 /** What declares a struct */
 export interface StructOptions {
   readonly fields: FieldsInfo
+  readonly optional?: FieldsInfo | undefined
   readonly size?: number | undefined
   readonly open?: boolean | undefined
   readonly finish?: Hook | undefined
@@ -442,15 +443,17 @@ export interface StructOptions {
 
 /** @param owner For one that is given a function: what its fields were made for */
 export function structPlan(
-  { fields, size, open, finish }: StructOptions,
+  { fields, optional, size, open, finish }: StructOptions,
   owner?: object,
 ): StructPlan {
-  const isOpen = open === true
+  const isOpen = open === true || optional !== undefined
   if (isOpen && size !== undefined) throw new TypeError("A struct with a size is not open")
   const id = {}
-  const names = Object.keys(fields)
-  const declared = names.map((name) => ({ name, info: infoOf(name, fields[name]) }))
-  for (const { name, info } of declared) {
+  const declare = (group: FieldsInfo, isOptional: boolean) =>
+    Object.entries(group).map(([name, field]) => ({ name, info: infoOf(name, field), isOptional }))
+  const declared = [...declare(fields, false), ...declare(optional ?? {}, true)]
+  for (const { name, info, isOptional } of declared) {
+    if (isOptional && name in fields) throw new TypeError(`There are two fields ${name}`)
     if (info.owner === undefined) continue
     if (info.owner !== owner || info.isSpace === true) {
       throw new TypeError(`${name} is a field that was made for another struct`)
@@ -460,8 +463,8 @@ export function structPlan(
   }
   /** Where the last field ends, if that is always the same */
   let last: number | undefined = 0
-  const entries = declared.map(({ name, info }, index): Entry => {
-    const { optional, choose, align } = info
+  const entries = declared.map(({ name, info, isOptional }, index): Entry => {
+    const { choose, align } = info
     // JavaScript puts these first, wherever they are written
     if (info.at === undefined && /^(0|[1-9]\d*)$/.test(name)) {
       throw new TypeError(`${name} is a number, so its order is lost`)
@@ -471,16 +474,16 @@ export function structPlan(
     const isFree = choose !== undefined || links.length > 0
     const at: number | undefined = isFree ? undefined : (info.at ?? last)
     const { fixedSize } = info.plan
-    const isKnown = at !== undefined && fixedSize !== undefined && optional !== true
+    const isKnown = at !== undefined && fixedSize !== undefined
     last = isKnown ? at + fixedSize : undefined
     const plan = asField(info.plan, { name, struct: id })
     if (!isOpen && size === undefined && links.some(({ number }) => number === undefined)) {
       throw new TypeError(`${name} depends on the size of its struct, which must be open`)
     }
-    return { name, index, at, optional, choose, align, info, plan, links }
+    return { name, index, isOptional, at, choose, align, info, plan, links }
   })
-  const extents = entries.flatMap(({ at, optional, plan: { fixedSize } }) => {
-    if (at === undefined || fixedSize === undefined || optional === true) return []
+  const extents = entries.flatMap(({ at, plan: { fixedSize } }) => {
+    if (at === undefined || fixedSize === undefined) return []
     return { at, size: fixedSize, end: at + fixedSize }
   })
   const plan: StructPlan = {
@@ -568,13 +571,11 @@ export const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan => 
   field,
 })
 
-function checkField({ plan, at, optional, links, choose }: Entry, struct: StructPlan): void {
+function checkField({ plan, at, isOptional, links, choose }: Entry, struct: StructPlan): void {
   const saysSize = links.some(({ says }) => says === "size" || says === "to")
   if (takesRest(plan) && !saysSize && choose === undefined) throwNoSize(plan)
-  if (optional === true && (!struct.isOpen || plan.fixedSize === undefined)) {
-    throw new TypeError(
-      `${nameOf(plan)} is optional, so its struct must be open, and its size always the same`,
-    )
+  if (isOptional && (links.length > 0 || plan.fixedSize === undefined)) {
+    throw new TypeError(`${nameOf(plan)} is optional, so its size must always be the same`)
   }
   if (at === undefined) return
   sizeOf(at, "offset", plan)

@@ -138,7 +138,7 @@ function memberOf({
   name,
   index,
   at,
-  optional,
+  isOptional,
   choose,
   plan,
 }: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
@@ -155,7 +155,7 @@ function memberOf({
   }
   const { type } = plan
   const isSettable = canSet(plan)
-  if (at !== undefined && optional !== true && plan.fixedSize !== undefined) {
+  if (at !== undefined && !isOptional && plan.fixedSize !== undefined) {
     return fixedMember(type, isSettable, { at, size: plan.fixedSize }, DATAVIEW, OFFSET)
   }
   return {

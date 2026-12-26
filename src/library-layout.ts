@@ -106,9 +106,14 @@ export function frameOf(
   if (plan.kind !== "struct") return listFrame(plan, region, most, filling, given)
   const size = plan.fixedSize ?? given?.size
   if (size === undefined && plan.isOpen) throwNoEnd(plan)
-  if (size !== undefined && most < size) throwTooShort(nameOf(plan), size, most)
+  if (size !== undefined && size !== FITTING && most < size) {
+    throwTooShort(nameOf(plan), size, most)
+  }
   return structFrame(plan, region, size, most, filling)
 }
+
+/** The size of an open struct that is to be as large as what it is made from: see `fitTo` */
+const FITTING = Infinity
 
 function structFrame(
   struct: StructPlan,
@@ -129,10 +134,15 @@ function structFrame(
   const written = filling && new Set<number>()
   const frame: StructFrame = { plan: struct, dataView, byteOffset, byteLength, parts, written }
   let end = 0
+  /** Whether the struct ends before an optional field, and so before those after it */
+  let isCut = false
+  /** One that is to be as large as what it is made from ends after the last that this gives */
+  const last = size === FITTING ? lastGiven(entries, filling!) : Infinity
   for (const e of entries) {
-    const { at, optional, choose, links, plan: field } = e
+    const { at, isOptional, choose, links, plan: field } = e
     const start = at ?? end
-    if (optional === true && byteLength < start + field.fixedSize!) {
+    isCut ||= isOptional && (last < e.index || byteLength < start + field.fixedSize!)
+    if (isCut) {
       parts.push(undefined)
       continue
     }
@@ -149,7 +159,8 @@ function structFrame(
     if (field.said.value !== undefined) written?.add(e.index)
     ;({ end } = parts[e.index]!)
   }
-  frame.byteLength = size ?? end
+  if (size === FITTING) end = Math.max(0, ...parts.map((part) => part?.end ?? 0))
+  frame.byteLength = size === undefined || size === FITTING ? end : size
   if (extents === undefined) {
     for (const { plan: field, index } of entries) {
       const part = parts[index]
@@ -168,6 +179,13 @@ function structFrame(
   return frame
 }
 
+const lastGiven = (entries: readonly Entry[], filling: Filling) =>
+  entries.findLastIndex(({ name }) => fillingFor(filling, name).values !== undefined)
+
+/** The size of a struct, for the fields in it that go by that */
+function spaceOf({ plan, byteLength }: StructFrame): number {
+  return byteLength === FITTING ? throwNoEnd(plan) : byteLength
+}
 const spaceAfter = ({ byteLength }: StructFrame, at: number) => Math.max(byteLength - at, 0)
 
 /** The type of a field that is chosen for each struct */
@@ -175,7 +193,7 @@ function choosePlan(struct: StructFrame, e: Entry, filling: Filling | undefined)
   const { entries } = struct.plan
   const type = e.choose!((field: { readonly [FIELD]: Entry["info"] }) => {
     const info = field[FIELD]
-    if (info.owner === e.info.owner && info.isSpace === true) return struct.byteLength
+    if (info.owner === e.info.owner && info.isSpace === true) return spaceOf(struct)
     const number = entries.find((other) => other.info === info)
     if (number === undefined) {
       throw new TypeError(`${nameOf(e.plan)} depends on a field that is not in its struct`)
@@ -290,12 +308,17 @@ function linkedPart(
         const item = itemPlan(plan, depth + 1)
         const first = firstOf(own!, depth + 1)
         const itemGiven = givenOf(given, depth + 1)
-        from = sizeIn(item, first?.values === undefined ? itemGiven : fitTo(item, first, itemGiven))
+        from = sizeIn(
+          item,
+          first?.values === undefined || item.kind === "struct"
+            ? itemGiven
+            : fitTo(item, first, itemGiven),
+        )
       }
       if (from !== undefined) writeNumber(struct, number, plan, from, own!.path)
     }
     const value = sizeOf(
-      from ?? (number === undefined ? struct.byteLength : numberAt(struct, number)),
+      from ?? (number === undefined ? spaceOf(struct) : numberAt(struct, number)),
       says,
       plan,
     )
@@ -391,7 +414,8 @@ export const placeIn = (
 
 /** What is given of something that is as large as what it is made from, if nothing else says that */
 export function fitTo(plan: Plan, filling: Filling, given?: Given): Given | undefined {
-  if (plan.kind === "struct" || !takesRest(plan, given)) return given
+  if (!takesRest(plan, given)) return given
+  if (plan.kind === "struct") return give(given, "size", FITTING)
   const { values, path } = filling
   if (plan.kind !== "basic") {
     return give(given, "length", itemsIn(filling)?.length ?? 0)
