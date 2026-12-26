@@ -9,9 +9,10 @@ import { namespace } from "#src/library.ts"
 export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) => {
   const Wave = struct(
     (e) => {
-      /** A sample for each channel */
-      const [channels, Frame] = e.counted(u16, array(i16))
-      const [data_size, frames] = e.sized(u32, array(Frame))
+      const channels = e.field(u16)
+      const data_size = e.field(u32)
+      /** Each has a sample for each channel */
+      const frames = e.field(array(array(i16)), { size: data_size, of: { length: channels } })
       return {
         fields: {
           riff: e.field(utf8, { value: "RIFF" }),

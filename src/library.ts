@@ -16,7 +16,6 @@ import {
   FIELD,
   fieldOf,
   fit,
-  linked,
   nameOf,
   nameType,
   NONE,
@@ -31,7 +30,6 @@ import {
   type FieldInfo,
   type FieldParams,
   type FieldsInfo,
-  type Link,
   type Plan,
   type StructOptions,
   type ViewedPlan,
@@ -108,29 +106,31 @@ export type FieldOptions<D> = SizeOptions<D> & {
     : unknown)
 
 /** What can be said of how large something is, if its type does not: by a field, or by a layout */
-export type SizeOptions<D> = {
+export type SizeOptions<D, N = number> = {
   /** Its size in bytes */
-  readonly size?: number
+  readonly size?: N
 } & (D extends PrefixedOf<Field<infer Content, any>>
-  ? SizeOptions<Content>
+  ? SizeOptions<Content, N>
   : D extends ArrayOf<Field<infer Item, any>>
-    ? ListOptions<Item> & Stride
+    ? ListOptions<SizeOptions<Item, N> & Align, N> & Stride
     : D extends SequenceOf<Field<infer Item, any>>
-      ? ListOptions<Item>
+      ? ListOptions<SizeOptions<Item, N>, N>
       : unknown)
-interface Length {
+interface Length<N = number> {
   /** Number of items. Without one, they fill the list's place. */
-  readonly length?: number
+  readonly length?: N
 }
 interface Stride {
   /** Bytes from the start of one item to that of the next. Without one, an item's size. */
   readonly stride?: number
-  /** What the stride is a multiple of: an item's size is rounded up to that */
+}
+interface Align {
+  /** For items of an array, what the stride is a multiple of: their size is rounded up to that */
   readonly align?: number
 }
-interface ListOptions<Item> extends Length {
+interface ListOptions<OfItem, N> extends Length<N> {
   /** The same of each item, for a list of lists */
-  readonly of?: SizeOptions<Item>
+  readonly of?: OfItem
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -530,22 +530,38 @@ type Finish<F> = (
 }
 /** Gives what a field holds that is before the one that asks */
 export type Get = <V>(field: Field<BasicOf<V, any>, any>) => V
-/** A type, or what gives one for each struct, from the fields before it */
-type TypeOrChoice<T> = T | ((get: Get) => T)
-type NumberType = TypeOf<BasicOf<number, true>> | TypeOf<BasicOf<undefined, true>>
-type ListType = TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>
 /** A field, of the type `T` */
 type FieldOfType<T> = T extends Field<infer D, any> ? Field<D, {}> : never
-/** It can be the items of a list too: then what the number says is so of each */
-type LinkedType<T> = T extends Field<infer D, any> ? TypeOf<D> : never
+/** A field that holds a number, before the one that it says something of */
+type NumberField = Field<BasicOf<number | undefined, true>, any>
+
+/** What another field can say of any field, even one whose type depends on others */
+interface LinkOptions {
+  /** Where it starts, from the start of the struct. One that is made starts there if it is given. */
+  readonly at?: NumberField
+  /** Where it ends, from the start of the struct, in place of its size */
+  readonly to?: NumberField
+  /** Its size in bytes */
+  readonly size?: NumberField
+  /** Number of items, of a list */
+  readonly length?: NumberField
+  /**
+   * What the size, or where it ends, is a multiple of. That is rounded up when it is written, for a
+   * list that can have bytes after its last item.
+   */
+  readonly align?: number
+}
+/** What a field says in a struct whose fields are in order: a number, or a field that holds it */
+type RowOptions<D> = Omit<FieldOptions<D>, keyof SizeOptions<D>> &
+  SizeOptions<D, number | NumberField> &
+  Pick<LinkOptions, "to" | "align"> & { readonly at?: number | NumberField }
 
 /**
- * Makes the fields of a struct whose fields are in order. What it gives stands for a field, so that
- * others can depend on it: each is for one field of that struct.
+ * Makes the fields of a struct whose fields are in order. What it gives stands for one field of
+ * that struct, so that others after it can depend on it.
  *
- * `sized`, `counted` and `offset` give two that belong together: a number, and what it says
- * something of. They can have others between them, but the number is first. It is read to find the
- * other, and written from it.
+ * Where a field takes a number, it takes another field that holds one: its size, say. That is read
+ * to find it, and written from it.
  */
 export interface FieldMaker {
   /**
@@ -558,39 +574,24 @@ export interface FieldMaker {
    *
    * @param choose It runs each time a struct is read or made, and can run more than once
    */
-  field<T extends AnyType>(choose: (get: Get) => T): FieldOfType<T>
-  /** A field of a type, and what else there is to say of it. The type alone will do otherwise. */
-  field<T extends AnyType>(type: T): FieldOfType<T>
-  field<D, const O extends FieldOptions<D>>(
-    type: TypeOf<D>,
-    options: O & NoOthers<O, FieldOptions<D>>,
-  ): Field<D, Said<O>>
+  field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
+  /** A field of a type, for others to depend on, or that does. The type alone will do otherwise. */
+  field<T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>>(
+    type: T,
+    options?: LinkOptions,
+  ): FieldOfType<T>
+  field<T extends AnyType>(type: T, options?: Omit<LinkOptions, "length">): FieldOfType<T>
   /**
-   * A size in bytes, and what has that size
+   * A field of a type, and what else there is to say of it
    *
-   * @param options.from `"start"`, if the number counts from the start of the struct: it is where
-   *   `content` ends. Without it, it counts `content` alone.
-   * @param options.align What the number is a multiple of. It is rounded up to that when it is
-   *   written, for a list that can have bytes after its last item.
+   * @example
+   *   const length = e.field(u16)
+   *   const name = e.field(utf8, { size: length })
    */
-  sized<N extends NumberType, T extends AnyType>(
-    size: TypeOrChoice<N>,
-    content: TypeOrChoice<T>,
-    options?: { readonly from?: "start"; readonly align?: number },
-  ): readonly [size: FieldOfType<N>, content: LinkedType<T>]
-  /** A number of items, and the list of them */
-  counted<N extends NumberType, T extends ListType>(
-    count: N,
-    list: T,
-  ): readonly [count: FieldOfType<N>, list: LinkedType<T>]
-  /**
-   * Where something starts, from the start of the struct, and what starts there. When it is
-   * written, that is where the field before it ends, unless the number is given.
-   */
-  offset<N extends NumberType, T extends AnyType>(
-    offset: N,
-    content: T,
-  ): readonly [offset: FieldOfType<N>, content: LinkedType<T>]
+  field<D, const O extends RowOptions<D>>(
+    type: TypeOf<D>,
+    options: O & NoOthers<O, RowOptions<D>>,
+  ): Field<D, Said<O>>
 }
 
 /** What a struct must say of its end */
@@ -617,7 +618,8 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  *     layout: ({ fields: { length, data } }) => data.place({ at: 1, size: length.value }),
  *   })
  *   const Chunk = struct((e) => {
- *     const [length, data] = e.sized(u32, bytes)
+ *     const length = e.field(u32)
+ *     const data = e.field(bytes, { size: length })
  *     return { fields: { length, type: u32, data } }
  *   })
  *
@@ -685,34 +687,24 @@ export function struct(
 export const field = <D, const O extends FieldOptions<D>>(
   type: TypeOf<D>,
   options: O & NoOthers<O, FieldOptions<D>>,
-): Field<D, Said<O>> => ({ [FIELD]: fieldOf(planOf(type), options as FieldParams) }) as never
+): Field<D, Said<O>> =>
+  ({ [FIELD]: fieldOf({ plan: planOf(type) }, options as FieldParams) }) as never
 
-type InfoSource = AnyType | ((get: Get) => AnyType)
-const infoFrom = (type: InfoSource): FieldInfo<unknown, unknown> =>
-  typeof type === "function" && !(TYPE in type)
-    ? chosenInfo(type)
-    : { plan: planOf(type as AnyType) }
-const link = (says: Link["says"], number: InfoSource, content: InfoSource, align = 1): never => {
-  const [first, second] = linked(says, infoFrom(number), infoFrom(content), align)
-  return [{ [FIELD]: first }, { [FIELD]: second, [TYPE]: second.choose === undefined }] as never
-}
-const maker: FieldMaker = Object.freeze({
-  field: (type: InfoSource, options?: FieldParams): never =>
-    (options === undefined
-      ? { [FIELD]: infoFrom(type) }
-      : { [FIELD]: fieldOf(planOf(type as AnyType), options) }) as never,
-  sized: (size, content, { from, align } = {}) =>
-    link(from === "start" ? "end" : "size", size, content, align),
-  counted: (count, list) => link("count", count, list),
-  offset: (offset, content) => link("offset", offset, content),
-} satisfies FieldMaker)
+const maker = Object.freeze({
+  field(type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}): never {
+    const isChosen = typeof type === "function" && !(TYPE in type)
+    return {
+      [FIELD]: fieldOf(isChosen ? chosenInfo(type) : { plan: planOf(type as AnyType) }, options),
+    } as never
+  },
+}) as FieldMaker
 
 /** What every type has, and what a list does by itself */
 function typeOf(plan: Plan): object {
   return {
     [TYPE]: true,
     [FIELD]: { plan },
-    at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf(plan, { ...options, at }) }),
+    at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf({ plan }, { ...options, at }) }),
     ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
     ...(plan.kind === "prefixed" && offersOfPrefixed(plan)),
   }

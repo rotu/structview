@@ -6,6 +6,8 @@ import { field, namespace, type ValueReader, type ValueWriter, type Viewer } fro
 import type {
   AnyField,
   AnyType,
+  BasicOf,
+  Field,
   FieldMaker,
   ArrayView,
   SequenceView,
@@ -503,9 +505,10 @@ describe("packed", () => {
 })
 
 describe("a struct whose fields are in order", () => {
-  const { struct, array, sequence, sized, none, u8, u16, u32, utf8, bytes, i16 } = le
+  const { struct, array, sequence, sized, counted, none, u8, u16, u32, utf8, bytes, i16 } = le
   const Chunk = struct((e) => {
-    const [length, items] = e.sized(u32, utf8)
+    const length = e.field(u32)
+    const items = e.field(utf8, { size: length })
     return { fields: { length, type: e.field(utf8, { size: 4 }), items } }
   })
   const encoded = bytesOf(4, 0, 0, 0, 84, 69, 88, 84, 104, 0xc3, 0xa9, 121)
@@ -533,9 +536,12 @@ describe("a struct whose fields are in order", () => {
 
   test("numbers and what they are of can cross, and be of what has its own size too", () => {
     const S = struct((e) => {
-      const [count, names] = e.counted(u16, sequence(sized(u8, utf8)))
-      const [size, data] = e.sized(u8, array(i16))
-      const [total, points] = e.counted(u8, sized(u8, array(Point)))
+      const count = e.field(u16)
+      const names = e.field(sequence(sized(u8, utf8)), { length: count })
+      const size = e.field(u8)
+      const data = e.field(array(i16), { size: size })
+      const total = e.field(u8)
+      const points = e.field(sized(u8, array(Point)), { length: total })
       return { fields: { size, count, names, total, data, points } }
     })
     const value = { names: ["a", "bc"], data: [1, -1], points: [{ x: 1, y: 2 }] }
@@ -552,7 +558,8 @@ describe("a struct whose fields are in order", () => {
 
   test("a size can be counted from the start of the struct", () => {
     const S = struct((e) => {
-      const [end, data] = e.sized(u8, bytes, { from: "start" })
+      const end = e.field(u8)
+      const data = e.field(bytes, { to: end })
       return { fields: { kind: u8, end, data, tail: u8 } }
     })
     expect(S.encode({ kind: 1, data: bytesOf(5, 6), tail: 9 })).toEqual(bytesOf(1, 4, 5, 6, 9))
@@ -566,7 +573,8 @@ describe("a struct whose fields are in order", () => {
   test("finish sees the fields, and has the last word", () => {
     const S = struct(
       (e) => {
-        const [n, data] = e.sized(u8, bytes)
+        const n = e.field(u8)
+        const data = e.field(bytes, { size: n })
         return { fields: { n, sum: u8, data } }
       },
       {
@@ -595,7 +603,8 @@ describe("a struct whose fields are in order", () => {
     expect(array(Fixed).view(new Uint8Array(6)).length).toBe(2)
     const Of = <T extends AnyType>(Item: T) =>
       struct((e) => {
-        const [n, items] = e.counted(u8, array(Item))
+        const n = e.field(u8)
+        const items = e.field(array(Item), { length: n })
         return { fields: { n, kind: u8, items } }
       })
     const read = Of(u16).read(bytesOf(1, 1, 5, 0))
@@ -682,10 +691,12 @@ describe("a struct whose fields are in order", () => {
 
   test("a number can say the count, or the size, of each item of a list", () => {
     const S = struct((e) => {
-      const [size, Name] = e.sized(u8, utf8)
-      const [count, names] = e.counted(u8, array(Name))
-      const [width, Row] = e.counted(u8, sequence(Text))
-      const [total, rows] = e.sized(u8, sequence(Row))
+      const size = e.field(u8)
+      const count = e.field(u8)
+      const names = e.field(array(utf8), { length: count, of: { size } })
+      const width = e.field(u8)
+      const total = e.field(u8)
+      const rows = e.field(sequence(sequence(Text)), { size: total, of: { length: width } })
       return { fields: { size, count, width, total, names, rows } }
     })
     const names = ["ab", "cd", "ef"]
@@ -707,8 +718,10 @@ describe("a struct whose fields are in order", () => {
 
   test("a number can say where something starts, and be rounded up", () => {
     const S = struct((e) => {
-      const [size, items] = e.sized(u8, sequence(Text, { next: () => undefined }), { align: 4 })
-      const [at, placed] = e.offset(u8, items)
+      const size = e.field(u8)
+      const at = e.field(u8)
+      const next = () => undefined
+      const placed = e.field(sequence(Text, { next }), { size, at, align: 4 })
       return { fields: { at, size, placed, tail: u8 } }
     })
     const placed = [{ n: 1, text: "A" }]
@@ -718,20 +731,20 @@ describe("a struct whose fields are in order", () => {
     expect(() => S.read(bytesOf(9, 4, 0, 1))).toThrow(/only 0 are left/)
     // Both from the start, whichever is said first
     const T = struct((e) => {
-      const [end, data] = e.sized(u8, bytes, { from: "start" })
-      const [at, placed] = e.offset(u8, data)
+      const [at, end] = [e.field(u8), e.field(u8)]
+      const placed = e.field(bytes, { to: end, at })
       return { fields: { at, end, placed } }
     })
     expect(T.read(bytesOf(3, 5, 0, 7, 8))).toEqual({ at: 3, end: 5, placed: bytesOf(7, 8) })
     expect(T.encode({ at: 3, placed: bytesOf(7, 8) })).toEqual(bytesOf(3, 5, 0, 7, 8))
     // What has a size of its own cannot be padded
     const Fixed = struct((e) => {
-      const [n, p] = e.sized(u8, Point, { align: 4 })
+      const n = e.field(u8)
+      const p = e.field(Point, { size: n, align: 4 })
       return { fields: { n, p } }
     })
     expect(() => Fixed.encode({})).toThrow(/p is 2 bytes, but should be 4/)
-    expect(array(u8, { length: 2, align: 4 }).encode([1, 2]).length).toBe(8)
-    expect(() => array(u16, { stride: 6, align: 4 })).toThrow(/not a multiple of 4/)
+    expect(array(array(u8)).at(0, { length: 2, of: { length: 3, align: 4 } })).toBeDefined()
   })
 
   test("a field that others depend on has to be before them", () => {
@@ -747,64 +760,87 @@ describe("a struct whose fields are in order", () => {
     )
     // @ts-expect-error a value, and not a type
     expect(by((e) => ({ a: e.field(() => 1) }))).toThrow(/a was not given a type/)
-    const nested = by((e) => {
-      const [n, Row] = e.counted(u8, array(u8))
-      return { n, a: e.field(() => array(Row)), b: array(Row) }
-    })
-    expect(nested).toThrow(/b does not say where it ends/)
-    const inner = by((e) => {
-      const [n, Row] = e.counted(u8, array(u8))
-      const [m, rows] = e.counted(u8, array(Row))
-      return { n, m, a: e.field(() => array(Row, { length: 1 })), rows }
-    })
-    expect(inner).toThrow(/a is given a type that depends/)
-    // Alone, there is nothing to say how large its items are
-    expect(() => {
-      by((e) => {
-        const [n, Row] = e.counted(u8, array(u8))
-        array(Row, { stride: 4 }).read(bytesOf(1, 1, 1, 1))
-        return { n, Row }
-      })()
-    }).toThrow(/does not say where it ends/)
     const twice = by((e) => {
       const n = e.field(u8)
       return { n, m: n, a: e.field((get) => (get(n) ? u8 : none)) }
     })
-    expect(twice).toThrow(/a depends on n, which is not a field before it/)
+    expect(twice).toThrow(/a depends on something, which is not a field/)
     // A size is written with what has it, so nothing before that can be chosen by it
     const S = struct((e) => {
-      const [n, data] = e.sized(u8, bytes)
+      const n = e.field(u8)
+      const data = e.field(bytes, { size: n })
       return { fields: { n, more: e.field((get) => (get(n) ? u8 : none)), data } }
     })
     expect(S.read(bytesOf(1, 5, 6))).toEqual({ n: 1, more: 5, data: bytesOf(6) })
     expect(() => S.encode({ data: bytesOf(6) })).toThrow(/more depends on n, which is not known/)
   })
 
+  test("a number can be of more than one field, which must agree", () => {
+    const S = struct((e) => {
+      const n = e.field(u8)
+      const xs = e.field(array(u8), { length: n })
+      const grid = e.field(array(array(u8)), { length: n, of: { length: n } })
+      return { fields: { n, xs, grid } }
+    })
+    const value = { n: 2, xs: [1, 2], grid: [[3, 4], [5, 6]] } // prettier-ignore
+    expect(S.encode(value)).toEqual(bytesOf(2, 1, 2, 3, 4, 5, 6))
+    expect(S.read(bytesOf(2, 1, 2, 3, 4, 5, 6))).toEqual(value)
+    // What nothing is given for is room for as many
+    expect(S.encode({ xs: [1, 2] })).toEqual(bytesOf(2, 1, 2, 0, 0, 0, 0))
+    expect(() => S.encode({ xs: [1], grid: value.grid })).toThrow(
+      /grid needs .*n to be 2, but it is 1/,
+    )
+    expect(() => S.encode({ xs: [1, 2], grid: [[1], [2]] })).toThrow(/n to be 1, but it is 2/)
+  })
+
+  test("a field can depend on a number that is written with one before it", () => {
+    const S = struct((e) => {
+      const n = e.field(u8)
+      const xs = e.field(array(u8), { length: n })
+      const more = e.field((get) => (1 < get(n) ? u8 : none))
+      const ys = e.field(array(u8), { length: n })
+      return { fields: { n, xs, more, ys } }
+    })
+    const value = { n: 2, xs: [1, 2], more: 3, ys: [4, 5] }
+    expect(S.encode(value)).toEqual(bytesOf(2, 1, 2, 3, 4, 5))
+    expect(S.read(bytesOf(2, 1, 2, 3, 4, 5))).toEqual(value)
+    // One whose place is always the same, though its size is not
+    const Far = struct((e) => {
+      const n = e.field(u8)
+      return { fields: { n, data: e.field(bytes, { at: 3, size: n }) } }
+    })
+    expect(Far.encode({ data: bytesOf(7, 8) })).toEqual(bytesOf(2, 0, 0, 7, 8))
+    expect(Far.read(bytesOf(1, 0, 0, 7)).data).toEqual(bytesOf(7))
+  })
+
   test("what is wrong with it is found as it is declared", () => {
-    let kept: readonly AnyField[] = []
+    let made!: FieldMaker
+    struct((maker) => ({ fields: { a: (made = maker).field(u8) } }))
+    const e = ((type: any, options: any) => made.field(type, options)) as FieldMaker["field"]
+    let kept: Field<BasicOf<number, true>, {}> | undefined
     for (const [wrong, message] of [
-      [() => struct((e) => ({ fields: { a: e.sized(u8, utf8)[0] } })), /a is one of two/],
-      [() => struct((e) => ({ fields: { a: e.sized(u8, utf8)[1] } })), /a is one of two/],
+      [
+        () => struct((e) => ({ fields: { text: e.field(utf8, { size: (kept = e.field(u8)) }) } })),
+        /The size of text is not one field of its struct/,
+      ],
       [
         () =>
           struct((e) => {
-            const [n, text] = e.sized(u8, utf8)
-            return { fields: { text, n } }
+            const n = e.field(u8)
+            return { fields: { text: e.field(utf8, { size: n }), n } }
           }),
         /text must be after n/,
       ],
       [
         () =>
           struct((e) => {
-            kept = e.sized(u8, utf8)
-            return { fields: { n: kept[0]!, m: kept[0]!, text: kept[1]! } }
+            const n = e.field(u8)
+            return { fields: { n, m: n, text: e.field(utf8, { size: n }) } }
           }),
-        /m is another field too/,
+        /The size of text is not one field/,
       ],
-      [
-        () => struct({ size: 9, fields: { n: kept[0]! } }),
-        /n depends on another field, or one on it/,
-      ],
+      [() => struct((e) => ({ fields: { text: e.field(utf8, { size: u8 }) } })), /or a field that/],
+      [() => struct({ size: 9, fields: { a: e(utf8, { size: kept! }) } }), /a depends on another/],
       [() => struct(() => ({ fields: { text: utf8 } })), /text does not say where it ends/],
       [
         () => struct(() => ({ fields: { t: Text, text: utf8 } })),
@@ -818,45 +854,29 @@ describe("a struct whose fields are in order", () => {
         () => struct((e) => ({ fields: { t: e.field(sized(u8, utf8), { optional: true }) } })),
         /optional/,
       ],
-      // @ts-expect-error text has no count
-      [() => struct((e) => ({ fields: { n: e.counted(u8, utf8)[0] } })), /Only a list/],
-      // @ts-expect-error
-      [() => struct(() => ({ fields: { a: u8 }, size: 4 })), /does not take size/],
+      // @ts-expect-error text has no length
+      [() => e(utf8, { length: kept! }), /utf8 does not take length/],
+      // @ts-expect-error it is a struct, and not a number
+      [() => e(utf8, { size: e(Point) }), /does not hold a number/],
+      [() => e(array(u8, { length: 2 }), { length: kept! }), /length .* something else already/],
+      [() => e(counted(u8, array(u8)), { length: kept! }), /has its count before it/],
+      [() => e(utf8, { size: kept!, to: kept! }), /not both/],
+      [() => e(utf8, { size: 2, to: kept! }), /size of utf8 is something else already/],
+      [() => e(utf8, { size: 2, align: 4 }), /An align is for a size/],
+      [() => e(utf8, { size: kept!, align: 0 }), /multiple of 0/],
+      [() => e(array(array(u8)), { size: kept!, of: { size: kept! } }), /Of the items of a list/],
       [
         () =>
           struct((e) => {
-            const [n, Row] = e.counted(u8, array(u8))
-            const [a, x] = e.sized(u8, array(Row))
-            const [b, y] = e.sized(u8, array(Row))
-            return { fields: { n, a, b, x, y } }
-          }),
-        /n is a number for more than one field/,
-      ],
-      [
-        () =>
-          struct((e) => {
-            const [n, Item] = e.sized(u8, array(u8))
-            const [size, list] = e.sized(u8, array(Item))
-            return { fields: { n, size, list } }
-          }),
-        /Of the items of list, a field can say/,
-      ],
-      [() => struct((e) => ({ fields: { a: e.offset(u8, utf8)[0] } })), /a is one of two/],
-      [() => struct((e) => ({ fields: { a: e.sized(u8, e.sized(u8, utf8)[1])[1] } })), /already/],
-      [
-        () =>
-          struct((e) => {
-            const [n, text] = e.offset(u8, utf8)
-            return { fields: { n, text } }
+            const n = e.field(u8)
+            return { fields: { n, text: e.field(utf8, { at: n }) } }
           }),
         /text does not say where it ends/,
       ],
-      [
-        () => struct({ size: 9, fields: { a: field(array(kept[1] as AnyType), {}) } }),
-        /is for a struct/,
-      ],
-      // @ts-expect-error a number that is linked is a field, and not a type
-      [() => array(kept[0]!), /not a field/],
+      // @ts-expect-error
+      [() => struct(() => ({ fields: { a: u8 }, size: 4 })), /does not take size/],
+      // @ts-expect-error a field is not a type: it has its place in one struct
+      [() => array(kept!), /not a field/],
     ] as const) {
       expect(wrong).toThrow(message)
     }

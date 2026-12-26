@@ -116,7 +116,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
-11. **A number for more than one field,** such as one count for two lists. Now each number is linked to one.
+11. **Whether `sized` and `counted` stay.** A struct with a number and a field that takes it does the same, but its value has the number too. So they are only needed where that is not wanted, such as for a list of texts.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
 14. **Whether `layout` stays.** Only places that are counted from the end of a struct need it: a way to say those in a function would do without it, without `packed`, and without a `field` beside `e.field`.

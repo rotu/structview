@@ -10,8 +10,8 @@ import {
   contentOf,
   FIELD,
   fit,
+  indexOfField,
   isNone,
-  linksOf,
   itemPlan,
   nameOf,
   roundUp,
@@ -46,6 +46,8 @@ export interface StructFrame extends Region {
   byteLength: number
   /** Its fields: `undefined` for one that is not there, or has no place yet */
   readonly parts: readonly (Part | undefined)[]
+  /** Which numbers are written from what they are said of, in one that is being made */
+  readonly written?: Set<number> | undefined
 }
 export interface ListFrame extends Region {
   readonly plan: ListPlan
@@ -116,7 +118,8 @@ function structFrame(
   }
   if (filling !== undefined) checkMembers(plan, filling)
   const parts: (Part | undefined)[] = []
-  const frame: StructFrame = { plan, dataView, byteOffset, byteLength, parts }
+  const written = filling && new Set<number>()
+  const frame: StructFrame = { plan, dataView, byteOffset, byteLength, parts, written }
   for (const e of entries) {
     const { at, optional, plan: field } = e
     const isThere = at !== undefined && !(optional === true && byteLength < at + field.fixedSize!)
@@ -179,46 +182,47 @@ function nextPart(struct: StructFrame, e: Entry, end: number, filling: Filling |
 /** The type of a field that is chosen for each struct */
 function choosePlan(struct: StructFrame, e: Entry, filling: Filling | undefined): Plan {
   const { entries } = struct.plan
-  const type = e.choose!((field: { readonly [FIELD]: unknown }) => {
-    const known = entries.filter(({ info }) => info === field[FIELD])
-    const [one] = known
-    const part = one && struct.parts[one.index]
-    if (known.length !== 1 || part === undefined) {
-      const what = one === undefined ? "something" : nameOf(one.plan)
+  const type = e.choose!((field: { readonly [FIELD]: NonNullable<Entry["info"]> }) => {
+    const index = indexOfField(
+      entries.map(({ info }) => info),
+      field[FIELD],
+    )
+    const part = index === undefined ? undefined : struct.parts[index]
+    if (index === undefined || part === undefined) {
+      const what = index === undefined ? "something" : nameOf(entries[index]!.plan)
       throw new TypeError(`${nameOf(e.plan)} depends on ${what}, which is not a field before it`)
     }
-    // It is written with what it is linked to, so that must be there
-    const isWaiting = ({ index, links }: Entry) =>
-      struct.parts[index] === undefined &&
-      links.some((link) => link.number === one!.index && isMade(struct, filling, index, link))
-    if (entries.some(isWaiting)) {
+    const { plan } = entries[index]!
+    // It is written with what it is said of, so that must be there
+    const isWaiting = (other: Entry) =>
+      struct.parts[other.index] === undefined &&
+      other.links.some(
+        (link) => link.number === index && isMade(struct, filling, other.index, link),
+      )
+    if (!struct.written?.has(index) && entries.some(isWaiting)) {
       throw new TypeError(
-        `${nameOf(e.plan)} depends on ${nameOf(one!.plan)}, which is not known before what it is linked to`,
+        `${nameOf(e.plan)} depends on ${nameOf(plan)}, which is not known before what it is said of`,
       )
     }
-    return valueAt(part.plan ?? one!.plan, struct, part)
+    return valueAt(part.plan ?? plan, struct, part)
   }) as { readonly [TYPE]?: unknown; readonly [FIELD]: { readonly plan: Plan } } | undefined
   if (type?.[TYPE] !== true) throw new TypeError(`${nameOf(e.plan)} was not given a type`)
-  const { plan } = type[FIELD]
-  if (linksOf(plan).length > 0) {
-    throw new TypeError(`${nameOf(e.plan)} is given a type that depends on another field itself`)
-  }
-  return asField(plan, e.plan.field!)
+  return asField(type[FIELD].plan, e.plan.field!)
 }
 
 /**
- * Whether a number is written from what it is linked to: if that is being made from something, or
- * nothing says what the number is. An offset is not known from what is there, so it can be given.
+ * Whether a number is written from what it is said of: if that is being made from something, or
+ * nothing says what the number is. A place is not known from what is there, so it can be given.
  */
 function isMade(
-  { plan }: StructFrame,
+  { plan, written }: StructFrame,
   filling: Filling | undefined,
   index: number,
   { says, number }: EntryLink,
 ): boolean {
   if (filling === undefined) return false
   const isGiven = (i: number) => fillingFor(filling, plan.entries[i]!.name).values !== undefined
-  return !isGiven(number) || (says !== "offset" && isGiven(index))
+  return !(isGiven(number) || written!.has(number)) || (says !== "at" && isGiven(index))
 }
 
 /** A field, with what others say of it: those are read, or if it is being made, written */
@@ -231,15 +235,25 @@ function linkedPart(
 ): Part {
   const { entries } = struct.plan
   const own = filling && fillingFor(filling, e.name)
-  let at = end
+  let at = e.info?.at ?? end
   let size: number | undefined
   let content = plan
   /** A size that is to be written, once it is known */
   let toWrite: EntryLink | undefined
   const planOf = ({ number }: EntryLink) => struct.parts[number]!.plan ?? entries[number]!.plan
   const write = (link: EntryLink, values: number) => {
-    const { at: start, size: most } = struct.parts[link.number]!
-    partAt(planOf(link), struct, start, most, { ...own!, values })
+    const place = struct.parts[link.number]!
+    const { written } = struct
+    if (written!.has(link.number)) {
+      const before = valueAt(planOf(link), struct, place)
+      if (before === values) return
+      const number = nameOf(planOf(link))
+      throw new RangeError(
+        `${nameOf(plan)} needs ${number} to be ${values}, but it is ${String(before)}`,
+      )
+    }
+    partAt(planOf(link), struct, place.at, place.size, { ...own!, values })
+    written!.add(link.number)
   }
   for (const link of e.links) {
     const { says, depth, number } = link
@@ -247,11 +261,11 @@ function linkedPart(
     const read = () => valueAt(planOf(link), struct, struct.parts[number]!)
     let from: number | undefined
     if (isMade(struct, filling, e.index, link)) {
-      if (says === "offset") {
-        write(link, end)
+      if (says === "at") {
+        write(link, at)
         continue
       }
-      if (depth === 0 && says !== "count") {
+      if (depth === 0 && says !== "length") {
         toWrite = link
         continue
       }
@@ -259,31 +273,31 @@ function linkedPart(
       const first = firstOf(own!, depth)
       if (depth === 0 || first?.values !== undefined) {
         from =
-          says === "count"
+          says === "length"
             ? (itemsIn(first!)?.length ?? 0)
             : fitTo(itemPlan(content, depth), first!).fixedSize!
         write(link, from)
       }
     }
     const value = sizeOf(from ?? read(), says, plan)
-    if (says === "offset") {
+    if (says === "at") {
       if (filling !== undefined && value < end) {
         throw new RangeError(
           `${nameOf(plan)} is to start at ${value}, before the last ends at ${end}`,
         )
       }
       at = value
-    } else if (depth > 0 || says === "count") {
-      let said: Params = says === "count" ? { length: value } : { size: value }
+    } else if (depth > 0 || says === "length") {
+      let said: Params = says === "length" ? { length: value } : { size: value }
       for (let i = 0; i < depth; i++) said = { of: said }
       content = say(content, said)
-    } else size = sizeOf(says === "end" ? value - at : value, "size", plan)
+    } else size = sizeOf(says === "to" ? value - at : value, "size", plan)
   }
   const left = Math.max(struct.byteLength - at, 0)
   if (toWrite === undefined) return sizedPart(plan, content, struct, at, left, size, own)
-  const from = toWrite.says === "end" ? 0 : at
+  const from = toWrite.says === "to" ? 0 : at
   let part = partAt(fitTo(content, own!), struct, at, left, own)
-  const whole = roundUp(part.end - from, toWrite.align)
+  const whole = roundUp(part.end - from, e.align ?? 1)
   if (whole !== part.end - from) {
     part = sizedPart(plan, content, struct, at, left, from + whole - at, own)
   }

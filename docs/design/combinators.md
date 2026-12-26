@@ -62,11 +62,10 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`. For 
 | `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, an open struct, a list |
 | `length` | how many items it has | arrays and sequences |
 | `stride` | how far apart its items are | arrays |
-| `align` | what that is a multiple of, if it is an item's size rounded up | arrays |
 
 - **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs. So is saying a thing twice, if they differ: a `length` in a field, and another in the layout.
 - **A list can say its `length` and `stride` itself,** as those make sense without a struct: `array(u16, { length: 4 })`. That is a type, and can be an item of another list.
-- **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [a link](#fields-in-order) to a number, or is for a layout.
+- **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-in-order), or is for a layout.
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
 Types are made of others by functions, the **combinators**. The core has six, and [`packed`](#rules-that-place-fields) is written with them:
@@ -112,7 +111,8 @@ Another combinator is an ordinary function that takes types and gives one.
 
 ```ts
 const Chunk = struct((e) => {
-  const [length, items] = e.sized(u32, utf8)
+  const length = e.field(u32)
+  const items = e.field(utf8, { size: length })
   return { fields: { length, type: e.field(utf8, { size: 4 }), items } }
 })
 
@@ -120,29 +120,33 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 ```
 
 - **What `e` makes stands for one field,** so others can depend on it: the function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(u8, { value: 1 })` says more of it.
-- **Three of them make two fields that belong together:** a number, and what it says something of. They can have other fields between them, and cross others of the same kind. The number has to be first.
+- **Where a field takes a number, it takes a field that holds one,** if that is before it. It can be any number of fields before, and cross others of the same kind. More than one can take the same.
 
-  |                             | What the number says                                 |
-  | --------------------------- | ---------------------------------------------------- |
-  | `e.sized(size, content)`    | how many bytes `content` takes                       |
-  | `e.counted(count, list)`    | how many items `list` has                            |
-  | `e.offset(offset, content)` | where `content` starts, from the start of the struct |
+  |  | What the number says |
+  | --- | --- |
+  | `{ size: length }` | how many bytes it takes |
+  | `{ to: length }` | where it ends, from the start of the struct, such as the total length of a packet |
+  | `{ length: count }` | how many items a list has |
+  | `{ at: offset }` | where it starts, from the start of the struct |
 
-- **They work both ways.** When a struct is read, the number says how large the other is. When one is made, it is written from what the other is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. An offset is the exception: it is not known from what is there, so one that is given is used, and otherwise it is where the field before ends.
-- **The second can be made part of another,** and then the number says it of each item. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
+- **It works both ways.** When a struct is read, the number says how large the other field is. When one is made, it is written from what that is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If two fields take the same number, they have to agree.
+- **A place that is given is used,** as it is not known from what is there. Otherwise it is where the field before ends.
+- **The items of a list can take one too,** with `of`. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
 
   ```ts
-  const [width, Row] = e.counted(i32, array(Bgr))
-  const [height, all] = e.counted(i32, array(Row, { align: 4 }))
-  const [pixel_offset, rows] = e.offset(u32, all)
+  const rows = e.field(array(array(Bgr)), {
+    at: pixel_offset,
+    length: height,
+    of: { length: width, align: 4 },
+  })
   ```
 
-  All of them have to be fields of the same struct. Without a row, there is only the width itself to say what it is, so then one that is given is used.
+  Without a row, there is only the width itself to say what it is, so then one that is given is used.
 
-- **`{ from: "start" }` counts from the start of the struct,** for a number that says where its content ends, such as the total length of a packet. **`{ align: 4 }`** rounds the number up when it is written, for a list that can have bytes after its last item, such as TCP's options.
+- **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
 - **A field with an `at` is there,** and the one after it starts where that ends. So there can be holes, and fields that overlap, such as the two halves of a byte.
-- **What is wrong with it is found when it is declared:** one of the two without the other, or before it, and a field that does not say where it ends.
+- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, and a field that does not say where it ends.
 - **`finish` is a second argument,** `struct((e) => …, { finish })`. TypeScript knows the fields only when it is through with the function, so one that the function gave could not have the type of its view.
 - **It has no layout.** For places that are counted from the end, a struct needs [one](#layouts), and is declared with an object.
 
@@ -160,7 +164,7 @@ const Option = struct((e) => {
 - **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
 - **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. A value for a field that is `none` is an error.
 - **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.
-- **`e.sized` takes such functions too,** for either of the two. If the number is `none`, it says nothing.
+- **It takes `size`, `length`, `to` and `at` too,** which can only be other fields. If one of those is `none`, it says nothing.
 
 ### Rules that place fields
 
@@ -383,7 +387,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Topic | Decision |
 | --- | --- |
 | Declaring types | **In JavaScript, as values** (see [Types](#types)). JSON was tried, with functions that it named (last in commit `ec6301c`), and before that, combinators in a scope (last in `78d100a`), where a field was a function of the ones before it. |
-| Numbers that say a size | **Two fields that are made together,** in a function that is run when the struct is declared. A layout cannot do it: it is given what a number holds, so it goes only from numbers to places. A second hook, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
+| Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A layout cannot do it: it is given what a number holds, so it goes only from numbers to places. A second hook, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | Which fields a layout is for | **As few as can be.** None of the six formats needs one. A layout goes one way, so whoever makes a struct has to give each number that it reads. It is given the fields as an argument, where a function has them in variables, which have their types already. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | Places that a rule gives | **Worked out before `struct`,** and not by a rule given as its `layout`, which would run for every view, and leave the struct without a known size. |

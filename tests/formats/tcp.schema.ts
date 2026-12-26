@@ -11,11 +11,8 @@ export const { Tcp, Options, Option } = namespace(
     const Option = struct((e) => {
       const kind = e.field(u8)
       /** The kinds 0 (the end) and 1 (padding) are a byte alone. The rest say their length. */
-      const [length, data] = e.sized(
-        (get) => (get(kind) <= 1 ? none : u8),
-        (get) => (get(kind) <= 1 ? none : bytes),
-        { from: "start" },
-      )
+      const length = e.field((get) => (get(kind) <= 1 ? none : u8))
+      const data = e.field((get) => (get(kind) <= 1 ? none : bytes), { to: length })
       return { fields: { kind, length, data } }
     })
     const Options = sequence(Option, {
@@ -33,7 +30,8 @@ export const { Tcp, Options, Option } = namespace(
       },
     })
     const Tcp = struct((e) => {
-      const [data_offset, options] = e.sized(dataOffset, Options, { from: "start", align: 4 })
+      const data_offset = e.field(dataOffset)
+      const options = e.field(Options, { to: data_offset, align: 4 })
       return {
         fields: {
           source_port: u16,

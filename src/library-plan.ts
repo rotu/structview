@@ -20,21 +20,22 @@ export interface FieldInfo<D, P> {
   /** Where it starts in its struct. Without one, the layout says. */
   readonly at?: number | undefined
   readonly optional?: boolean | undefined
-  /** Whether it is a number that another field is linked to */
-  readonly isLinked?: boolean | undefined
+  /** What other fields say of it: its place, or how large something is */
+  readonly links?: readonly Link[] | undefined
+  /** What its size is a multiple of, when a field that says it is written */
+  readonly align?: number | undefined
   /** Gives its type, in place of `plan`, from the fields before it */
   readonly choose?: Hook | undefined
   /** For TypeScript alone: it is not there */
   readonly known?: readonly [D, P]
 }
 
-/** What a number that is a field says of something: of another field, or of the items in one */
+/** An option of a field that is another field, whose number it is */
 export interface Link {
-  /** `end` is a size that is counted from the start of the struct, and `offset` a place from there */
-  readonly says: "size" | "count" | "end" | "offset"
+  readonly says: "at" | "to" | "size" | "length"
   readonly number: FieldInfo<unknown, unknown>
-  /** What the number is a multiple of, when it is written */
-  readonly align: number
+  /** What it is said of: 0 for the field, 1 for each of its items, 2 for each of theirs */
+  readonly depth: number
 }
 
 /** What can be said of a type. Each kind takes some of it: see `TAKES`. */
@@ -43,19 +44,23 @@ export interface Params {
   readonly size?: number | undefined
   readonly length?: number | undefined
   readonly stride?: number | undefined
-  /** What the stride is a multiple of */
+  /** Of an item of an array, what its stride is a multiple of */
   readonly align?: number | undefined
   /** The same of each item, if those are lists */
   readonly of?: Params | undefined
 }
 /** What can be said of a field */
-export type FieldParams = Params & Pick<FieldInfo<unknown, unknown>, "at" | "optional">
+export interface FieldParams
+  extends Params, Pick<FieldInfo<unknown, unknown>, "at" | "align" | "optional"> {
+  /** Where it ends, which only another field says */
+  readonly to?: unknown
+}
 const TAKES: { readonly [K in Plan["kind"]]: readonly string[] } = {
   basic: ["size", "value"],
   struct: ["size"],
-  array: ["size", "length", "stride", "align", "of"],
+  array: ["size", "length", "stride", "of"],
   sequence: ["size", "length", "of"],
-  prefixed: ["size", "length", "stride", "align", "of"],
+  prefixed: ["size", "length", "stride", "of"],
 }
 
 interface Base {
@@ -68,8 +73,6 @@ interface Base {
   readonly fixedSize: number | undefined
   /** Whether something in it should hold some value */
   readonly expects: boolean
-  /** What fields of the struct that it is declared in say of it */
-  readonly links?: readonly Link[] | undefined
 }
 /** A type that has a value */
 export interface BasicPlan extends Base {
@@ -121,18 +124,16 @@ export type Plan = BasicPlan | ViewedPlan | PrefixedPlan
 type Hook = (...args: any[]) => unknown
 
 /** A field of a struct */
-export interface Entry extends FieldInfo<unknown, unknown> {
+export interface Entry extends Omit<FieldInfo<unknown, unknown>, "links"> {
   readonly name: string
   readonly index: number
   readonly info?: FieldInfo<unknown, unknown> | undefined
   /** What other fields say of it, or of its items: where it is comes first */
   readonly links: readonly EntryLink[]
 }
-export interface EntryLink extends Pick<Link, "says" | "align"> {
+export interface EntryLink extends Pick<Link, "says" | "depth"> {
   /** The index of the field that says it */
   readonly number: number
-  /** What it is said of: 0 for the field, 1 for each of its items, 2 for each of theirs */
-  readonly depth: number
 }
 /** Where something is, from the start of what it is in */
 export interface Extent {
@@ -216,31 +217,87 @@ export function say(plan: Plan, more: Params): Plan {
     isNews = true
   }
   if (!isNews) return plan
-  // By name, since layouts do this each time they place a field: a spread is several times slower
-  const said: Params = {
-    value: more.value === undefined ? old.value : more.value,
-    size: more.size ?? old.size,
-    length: more.length ?? old.length,
-    stride: more.stride ?? old.stride,
-    align: more.align ?? old.align,
-    of: more.of ?? old.of,
-  }
+  const said = merge(old, more)
   return settle({ ...plan, said })
 }
 
+/** By name, since layouts do this each time they place a field: a spread is several times slower */
+const merge = (old: Params, more: Params): Params => ({
+  value: more.value === undefined ? old.value : more.value,
+  size: more.size ?? old.size,
+  length: more.length ?? old.length,
+  stride: more.stride ?? old.stride,
+  align: more.align ?? old.align,
+  of: more.of && old.of ? merge(old.of, more.of) : (more.of ?? old.of),
+})
+
 /** @param more What a field says beside its type */
-export function fieldOf(plan: Plan, more: FieldParams): FieldInfo<unknown, unknown> {
-  const { at, optional } = more
+export function fieldOf(
+  { plan, choose }: FieldInfo<unknown, unknown>,
+  { at, to, align, optional, ...more }: FieldParams,
+): FieldInfo<unknown, unknown> {
+  const links: Link[] = []
+  /** Whatever is another field is a link, and `undefined` in what is given back */
+  const unlink = (says: Link["says"], value: unknown, depth: number): number | undefined => {
+    if (typeof value !== "object" && typeof value !== "function") return value as number | undefined
+    const type = value as FieldsInfo[string] & { readonly [TYPE]?: unknown }
+    if (type?.[FIELD] === undefined || TYPE in type) {
+      throw new TypeError(`The ${says} of ${nameOf(plan)} is a number, or a field that holds one`)
+    }
+    const number = type[FIELD]
+    if (number.choose === undefined && number.plan.kind !== "basic") {
+      throw new TypeError(`The ${says} of ${nameOf(plan)} is a field that does not hold a number`)
+    }
+    links.push({ says, number, depth })
+    return undefined
+  }
+  const unlinkAll = ({ size, length, of, ...others }: Params, depth: number): Params => ({
+    ...others,
+    size: unlink("size", size, depth),
+    length: unlink("length", length, depth),
+    of: of && unlinkAll(of, depth + 1),
+  })
+  // First, since where it ends says its size only once that is known
+  const place = unlink("at", at, 0)
+  if (unlink("to", to, 0) !== undefined) throw new TypeError("Where a field ends is another field")
+  const said = say(plan, unlinkAll(more, 0))
+  // It is known now whether it can take each, but for one whose type is not known
+  if (choose === undefined) for (const link of links) checkLink(said, link)
+  if (links.filter(({ says, depth }) => depth === 0 && (says === "size" || says === "to"))[1]) {
+    throw new TypeError(`${nameOf(plan)} takes a size or where it ends, and not both`)
+  }
+  if (align !== undefined) {
+    if (!links.some(({ says, depth }) => depth === 0 && (says === "size" || says === "to"))) {
+      throw new TypeError(`An align is for a size that another field says`)
+    }
+    if (sizeOf(align, "align", plan) === 0) throw new RangeError("Nothing is a multiple of 0")
+  }
   return {
-    plan: say(plan, { ...more, at: undefined, optional: undefined } as Params),
-    at,
+    plan: said,
+    choose,
+    at: place,
     optional,
+    align,
+    links: links.length > 0 ? links : undefined,
+  }
+}
+
+function checkLink(plan: Plan, { says, depth }: Link): void {
+  const what = itemPlan(plan, depth)
+  // What takes it takes 0
+  if (says === "length") say(what, { length: 0 })
+  else if (what.said.size !== undefined) {
+    throw new TypeError(`The size of ${nameOf(what)} is something else already`)
+  } else if (depth > 0 && what.kind !== "basic") {
+    throw new TypeError(
+      "Of the items of a list, a field can say the length, or the size of a value",
+    )
   }
 }
 
 /** Work out what follows from what is said */
 function settle(plan: Plan): Plan {
-  const { size, length, stride, align, of } = plan.said
+  const { size, length, stride, of } = plan.said
   if (size !== undefined) sizeOf(size, "size", plan)
   if (length !== undefined) sizeOf(length, "length", plan)
   switch (plan.kind) {
@@ -255,16 +312,17 @@ function settle(plan: Plan): Plan {
       if ((says === "size" ? size : length) !== undefined) {
         throw new TypeError(`${nameOf(plan)} has its ${says} before it: nothing else can say that`)
       }
-      return { ...plan, item: say(plan.item, { length, stride, align, of }), fixedSize: size }
+      return { ...plan, item: say(plan.item, { length, stride, of }), fixedSize: size }
     }
     case "sequence": {
       const item = of === undefined ? plan.item : say(plan.item, of)
       return { ...plan, item, each: item, length, fixedSize: size }
     }
     case "array": {
-      const item = of === undefined ? plan.item : say(plan.item, of)
+      const align = of?.align ?? 1
+      const item = of === undefined ? plan.item : say(plan.item, { ...of, align: undefined })
       const { fixedSize } = item
-      const least = fixedSize === undefined ? undefined : roundUp(fixedSize, align ?? 1)
+      const least = fixedSize === undefined ? undefined : roundUp(fixedSize, align)
       return settleArray({ ...plan, item, stride: stride ?? least })
     }
   }
@@ -294,11 +352,7 @@ function settleArray(plan: ArrayPlan): ArrayPlan {
   if (sizeOf(stride, "stride", plan) < least) {
     throw new RangeError(`The stride of ${nameOf(plan)} must be at least ${least}, not ${stride}`)
   }
-  if (said.align !== undefined && stride % said.align !== 0) {
-    throw new RangeError(`The stride of ${nameOf(plan)} is not a multiple of ${said.align}`)
-  }
-  // Not if a field is to say how large an item is
-  const each = takesRest(item) && !item.links ? say(item, { size: stride }) : item
+  const each = takesRest(item) ? say(item, { size: stride }) : item
   // As many as fill its place, if nothing says how many
   const count = said.length ?? (said.size === undefined ? undefined : said.size / stride)
   if (count === undefined) return { ...plan, each, length: undefined, fixedSize: undefined }
@@ -356,9 +410,7 @@ export function prefixedPlan(says: PrefixedPlan["says"], prefix: Plan, item: Pla
     )
   }
   const { kind, said } = contentOf(item)
-  const isCounted =
-    (item.kind === "prefixed" && item.says === "count") ||
-    item.links?.some((link) => link.says === "count")
+  const isCounted = item.kind === "prefixed" && item.says === "count"
   const isList = kind === "array" || kind === "sequence"
   if (says === "count" && (!isList || isCounted || said.length !== undefined)) {
     throw new TypeError("Only a list that does not say its length can have its count before it")
@@ -396,13 +448,13 @@ export function structPlan(
   const names = Object.keys(fields)
   const infos = names.map((name) => infoOf(name, fields[name]))
   const entries = infos.map((info, index): Entry => {
-    const { optional, choose } = info
+    const { optional, choose, align } = info
     const at = places === undefined ? info.at : places[index]
     const name = names[index]!
     const plan = asField(info.plan, { name, struct: id })
-    if (places === undefined && (info.isLinked || choose || linksOf(plan).length > 0)) {
+    if (places === undefined && (info.links || choose)) {
       throw new TypeError(
-        `${name} depends on another field, or one on it: that is for a struct that is given a function`,
+        `${name} depends on another field, which is for a struct that is given a function`,
       )
     }
     return {
@@ -411,9 +463,10 @@ export function structPlan(
       at,
       optional,
       choose,
+      align,
       info,
       plan,
-      links: linksIn(infos, names, index, plan),
+      links: linksIn(infos, names, index),
     }
   })
   const extents = entries.flatMap(({ at, optional, plan: { fixedSize } }) => {
@@ -443,33 +496,31 @@ function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<
   return field[FIELD]
 }
 
-/** What fields say of something, and of its items. What is in a struct is for that struct. */
-export function linksOf(plan: Plan, depth = 0): readonly (Link & { readonly depth: number })[] {
-  const own = (plan.links ?? []).map((link) => ({ ...link, depth }))
-  if (plan.kind === "prefixed") return [...own, ...linksOf(plan.item, depth)]
-  if (plan.kind === "array" || plan.kind === "sequence") {
-    return [...own, ...linksOf(plan.item, depth + 1)]
-  }
-  return own
+/** The index of the field that others mean: one that has two names is not one field */
+export function indexOfField(
+  infos: readonly (FieldInfo<unknown, unknown> | undefined)[],
+  info: FieldInfo<unknown, unknown>,
+): number | undefined {
+  const index = infos.indexOf(info)
+  return index < 0 || infos.includes(info, index + 1) ? undefined : index
 }
 
-/** The links of a field in order, which must be to fields before it */
+/** The links of a field, which must be to fields before it */
 function linksIn(
   infos: readonly FieldInfo<unknown, unknown>[],
   names: readonly string[],
   index: number,
-  plan: Plan,
 ): readonly EntryLink[] {
-  const links = linksOf(plan).map(({ says, number, align, depth }): EntryLink => {
-    const from = infos.indexOf(number)
-    if (from < 0)
-      throw new TypeError(`${nameOf(plan)} is one of two fields that belong together: use both`)
-    if (index < from) {
-      throw new TypeError(`${nameOf(plan)} must be after ${names[from]}, which is read first`)
+  return (infos[index]!.links ?? []).map(({ says, number, depth }): EntryLink => {
+    const from = indexOfField(infos, number)
+    if (from === undefined) {
+      throw new TypeError(`The ${says} of ${names[index]} is not one field of its struct`)
     }
-    return { says, number: from, align, depth }
+    if (index < from) {
+      throw new TypeError(`${names[index]} must be after ${names[from]}, which is read first`)
+    }
+    return { says, number: from, depth }
   })
-  return links.sort((a, b) => Number(b.says === "offset") - Number(a.says === "offset"))
 }
 
 interface Row {
@@ -488,7 +539,7 @@ function inOrder(fields: FieldsInfo): Row {
       throw new TypeError(`${name} is a number, so its order is lost`)
     const info = infoOf(name, field)
     // What depends on another field is not placed before that is read
-    const isFree = info.choose !== undefined || linksOf(info.plan).length > 0
+    const isFree = info.choose !== undefined || info.links !== undefined
     const at = isFree ? undefined : (info.at ?? size)
     const { fixedSize } = info.plan
     size = at === undefined || fixedSize === undefined ? undefined : at + fixedSize
@@ -505,7 +556,7 @@ export function packedFields(fields: FieldsInfo): {
   const { places, size } = inOrder(fields)
   const placed = Object.entries(fields).map(([name, field], i) => {
     const info = infoOf(name, field)
-    if (info.plan.fixedSize === undefined || linksOf(info.plan).length > 0) {
+    if (info.plan.fixedSize === undefined || info.links !== undefined) {
       throw new TypeError(
         `The size of ${name} is not always the same, so what is after it has no fixed place`,
       )
@@ -525,42 +576,7 @@ export function rowPlan(
     throw new TypeError(`A struct whose fields are in order does not take ${other}`)
   }
   const { size, places } = inOrder(fields)
-  const plan = structPlan({ fields, size, finish }, places)
-  const taken = plan.entries.flatMap(({ links }) => links.map(({ number }) => number))
-  for (const { name, index, info } of plan.entries) {
-    if (!info!.isLinked) continue
-    // The second of two names for it is not what the other field finds
-    const uses = taken.filter((number) => number === index).length
-    if (plan.entries.some((e) => e.index < index && e.info === info)) {
-      throw new TypeError(`${name} is another field too`)
-    }
-    if (uses === 0)
-      throw new TypeError(`${name} is one of two fields that belong together: use both`)
-    if (1 < uses) throw new TypeError(`${name} is a number for more than one field`)
-  }
-  return plan
-}
-
-/** A number that is a field, and something with what that says of it */
-export function linked(
-  says: Link["says"],
-  number: FieldInfo<unknown, unknown>,
-  content: FieldInfo<unknown, unknown>,
-  align: number,
-): readonly [FieldInfo<unknown, unknown>, FieldInfo<unknown, unknown>] {
-  // It checks that they can be, unless that is not known yet
-  if (number.choose === undefined && content.choose === undefined) {
-    prefixedPlan(says === "count" ? says : "size", number.plan, content.plan)
-  }
-  const { plan } = content
-  if (sizeOf(align, "align", plan) === 0) throw new RangeError("Nothing is a multiple of 0")
-  const isSize = (what: Link["says"]) => what === "size" || what === "end"
-  const links = plan.links ?? []
-  if (links.some((link) => link.says === says || (isSize(link.says) && isSize(says)))) {
-    throw new TypeError(`Another field says the ${says} of ${nameOf(plan)} already`)
-  }
-  const info = { ...number, isLinked: true }
-  return [info, { ...content, plan: { ...plan, links: [...links, { says, number: info, align }] } }]
+  return structPlan({ fields, size, finish }, places)
 }
 
 /** A field whose type the fields before it say */
@@ -600,18 +616,10 @@ export const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan =>
     : { ...plan, field }
 
 function checkField({ plan, at, optional, links, choose }: Entry, struct: StructPlan): void {
-  for (const { says, depth } of links) {
-    if (depth === 0 || says === "count") continue
-    const item = itemPlan(plan, depth)
-    if (says === "size" && item.kind === "basic") continue
-    throw new TypeError(
-      `Of the items of ${nameOf(plan)}, a field can say the count, or the size of a value`,
-    )
-  }
   if (at === undefined) {
     if (struct.layout !== undefined) return
     if (struct.isRow) {
-      const saysSize = links.some(({ says, depth }) => depth === 0 && says !== "offset")
+      const saysSize = links.some(({ says, depth }) => depth === 0 && says !== "at")
       if (takesRest(plan) && !saysSize && choose === undefined) throwNoSize(plan)
       if (optional !== true) return
       throw new TypeError(`${nameOf(plan)} is optional, so a layout must say whether it is there`)

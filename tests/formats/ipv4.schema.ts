@@ -23,8 +23,10 @@ export const { Ipv4 } = namespace(be, ({ struct, basic, u8, u16, u32, bytes }) =
   })
   const Ipv4 = struct(
     (e) => {
-      const [header_length, options] = e.sized(headerLength, bytes, { from: "start" })
-      const [total_length, payload] = e.sized(u16, bytes, { from: "start" })
+      const header_length = e.field(headerLength)
+      const options = e.field(bytes, { to: header_length })
+      const total_length = e.field(u16)
+      const payload = e.field(bytes, { to: total_length })
       return {
         fields: {
           header_length,

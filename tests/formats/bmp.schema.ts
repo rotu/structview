@@ -5,11 +5,15 @@ import { namespace } from "#src/library.ts"
 export const { Bitmap, Bgr } = namespace(le, ({ struct, packed, array, u8, u16, u32, i32 }) => {
   const Bgr = struct(packed({ b: u8, g: u8, r: u8 }))
   const Bitmap = struct((e) => {
-    const [width, Row] = e.counted(i32, array(Bgr))
+    const pixel_offset = e.field(u32)
+    const width = e.field(i32)
+    const height = e.field(i32)
     /** Each row is 3 bytes a pixel, padded to a multiple of 4 */
-    const [height, all] = e.counted(i32, array(Row, { align: 4 }))
-    /** Other things can be between the headers and the rows */
-    const [pixel_offset, rows] = e.offset(u32, all)
+    const rows = e.field(array(array(Bgr)), {
+      at: pixel_offset,
+      length: height,
+      of: { length: width, align: 4 },
+    })
     return {
       fields: {
         magic: e.field(u16, { value: 0x4d42 }),
