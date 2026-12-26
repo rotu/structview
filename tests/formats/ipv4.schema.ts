@@ -1,8 +1,8 @@
 /** @file An IPv4 packet (RFC 791) */
 import { be } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 
-export const { Ipv4 } = library(be, ({ struct, u8, u16, u32, bytes }) => ({
+export const { Ipv4 } = namespace(be, ({ struct, u8, u16, u32, bytes }) => ({
   Ipv4: struct({
     fields: {
       /** The low nibble is the header's length in 32-bit words */

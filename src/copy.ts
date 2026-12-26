@@ -50,7 +50,7 @@ export type Assignable<V> = V extends Primitive | ArrayBufferView
     : V extends Sequence<infer Item>
       ? Iterable<Assignable<Item>> & { readonly length: number }
       : V extends Struct
-        ? { readonly [K in keyof V as FieldName<V, K>]?: Assignable<V[K]> }
+        ? { readonly [K in keyof V as FieldName<V, K>]?: Assignable<V[K]> | undefined }
         : V
 
 /**
@@ -98,16 +98,28 @@ export function assign<V extends Struct>(
   return struct
 }
 
+const accessorsOfClasses = new WeakMap<object, ReadonlyMap<string, PropertyDescriptor>>()
+
 /** The accessors of a struct's properties, by name, in the order they were defined */
-function accessorsOf(struct: Struct): Map<string, PropertyDescriptor> {
+function accessorsOf(struct: Struct): ReadonlyMap<string, PropertyDescriptor> {
+  const prototype = Object.getPrototypeOf(struct) as object
+  let accessors = accessorsOfClasses.get(prototype)
+  if (accessors === undefined) {
+    accessors = findAccessors(prototype)
+    accessorsOfClasses.set(prototype, accessors)
+  }
+  return accessors
+}
+
+function findAccessors(prototype: object): Map<string, PropertyDescriptor> {
   // A view's are all on one prototype, but a class that extends one from defineStruct can add its own
   const prototypes: object[] = []
-  let p = Object.getPrototypeOf(struct) as object | null
+  let p: object | null = prototype
   for (; p !== null && p !== Struct.prototype; p = Object.getPrototypeOf(p)) prototypes.unshift(p)
   const accessors = new Map<string, PropertyDescriptor>()
-  for (const prototype of prototypes) {
-    for (const name of Object.getOwnPropertyNames(prototype)) {
-      const descriptor = Object.getOwnPropertyDescriptor(prototype, name)!
+  for (const owner of prototypes) {
+    for (const name of Object.getOwnPropertyNames(owner)) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, name)!
       if ("get" in descriptor) accessors.set(name, descriptor)
     }
   }
@@ -116,6 +128,8 @@ function accessorsOf(struct: Struct): Map<string, PropertyDescriptor> {
 
 /** The members of an object, by name */
 type Named = Record<string, unknown>
+
+const DATA = { enumerable: true, configurable: true, writable: true } as const
 
 function copyOut(value: unknown): unknown {
   if (value instanceof DataView) {
@@ -126,10 +140,14 @@ function copyOut(value: unknown): unknown {
   if (!(value instanceof Struct)) return value
   if (isArrayView(value)) return Array.from(value as Struct & Iterable<unknown>, copyOut)
   const fields = value as unknown as Named
-  // Not assignment, so that a member named __proto__ is one like any other
-  return Object.fromEntries(
-    Array.from(accessorsOf(value).keys(), (name) => [name, copyOut(fields[name])]),
-  )
+  const copy: Named = {}
+  for (const name of accessorsOf(value).keys()) {
+    const member = copyOut(fields[name])
+    // A member like any other, where assignment would set the prototype
+    if (name === "__proto__") Object.defineProperty(copy, name, { ...DATA, value: member })
+    else copy[name] = member
+  }
+  return copy
 }
 
 /**

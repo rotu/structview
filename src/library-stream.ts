@@ -5,10 +5,10 @@
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import { ITEMS, type Viewer, type ItemSource } from "./library-types.ts"
-import { nameOf } from "./library-plan.ts"
-import { START, step } from "./library-step.ts"
-import type { StructSource } from "./library.ts"
+import { partAt, START, step } from "./library-layout.ts"
+import { fit, nameOf, say, TYPE, type ListPlan } from "./library-plan.ts"
+import { itemReader } from "./library-views.ts"
+import type { AnyType, Measurer, SequenceView, StructSource, Viewer } from "./library.ts"
 
 /** The part of a web stream's reader that is used here: this project's `lib` has no streams */
 interface ChunkReader {
@@ -23,12 +23,13 @@ export type ByteSource =
   | AsyncIterable<Uint8Array>
   | Iterable<Uint8Array>
 
-/** The class of a struct type, or one that extends it */
-interface ViewableClass<T> {
-  new (source: StructSource): T
-  measure(source: StructSource): number
-  view(source: StructSource): unknown
-}
+/** The class of a struct type, or one that extends it; or another type that makes views */
+type Viewable = Measurer & { view(source: StructSource): unknown }
+type Viewed<T> = T extends new (source: StructSource) => infer View
+  ? View
+  : T extends Viewer<infer View>
+    ? View
+    : never
 
 /**
  * Reads structs from a stream of bytes, whatever pieces it comes in. They can be of different
@@ -61,9 +62,7 @@ export class StreamReader {
    * @throws {RangeError} If the stream ends in the middle of it, it is larger than `maxSize`, or it
    *   does not say where it ends: see `readRest`
    */
-  read<T>(type: ViewableClass<T>): Promise<T | undefined>
-  read<T>(type: Viewer<T>): Promise<T | undefined>
-  async read(type: ViewableClass<unknown> | Viewer<unknown>): Promise<unknown> {
+  async read<T extends Viewable>(type: T): Promise<Viewed<T> | undefined> {
     let size = 1
     for (;;) {
       await this.#fill(size)
@@ -80,7 +79,7 @@ export class StreamReader {
       if (size <= available) {
         const bytes = this.#bytes.slice(0, size)
         this.#bytes = this.#bytes.subarray(size)
-        return type.view(bytes)
+        return type.view(bytes) as Viewed<T>
       }
     }
   }
@@ -91,13 +90,9 @@ export class StreamReader {
    *
    * @throws {RangeError} As `read` does
    */
-  readAll<T>(type: ViewableClass<T>): AsyncGenerator<T, void, undefined>
-  readAll<T>(type: Viewer<T>): AsyncGenerator<T, void, undefined>
-  async *readAll(
-    type: ViewableClass<unknown> | Viewer<unknown>,
-  ): AsyncGenerator<unknown, void, undefined> {
+  async *readAll<T extends Viewable>(type: T): AsyncGenerator<Viewed<T>, void, undefined> {
     for (;;) {
-      const item = await this.read(type as Viewer<unknown>)
+      const item = await this.read(type)
       if (item === undefined) return
       yield item
     }
@@ -114,15 +109,16 @@ export class StreamReader {
    *   `maxSize`, or the items are not what they should be
    */
   async *readItems<Item>(
-    type: { readonly [ITEMS]: ItemSource<Item> },
+    type: AnyType & Viewer<SequenceView<Item>>,
     { size }: { readonly size?: number } = {},
   ): AsyncGenerator<Item, void, undefined> {
-    const { plan, read } = type[ITEMS]
+    const plan = say(type[TYPE].plan, { size }) as ListPlan
+    const read = itemReader(plan.item)
     let cursor = START
     for (;;) {
       const { buffer, byteOffset, byteLength } = this.#bytes
       const dataView = new DataView(buffer, byteOffset, byteLength)
-      const taken = step(plan, { dataView, origin: -cursor.at, size }, cursor)
+      const taken = step(plan, { dataView, byteOffset: -cursor.at }, cursor)
       if (taken.kind === "done") {
         // Its `next` can end it after some padding
         this.#bytes = this.#bytes.subarray(taken.end - cursor.at)
@@ -135,7 +131,8 @@ export class StreamReader {
         const bytes = this.#bytes.slice(at - cursor.at, next.at - cursor.at)
         this.#bytes = this.#bytes.subarray(next.at - cursor.at)
         cursor = next
-        yield read(bytes)
+        const own = { dataView: new DataView(bytes.buffer), byteOffset: 0 }
+        yield read(own, partAt(fit(plan.item, bytes.length), own, 0, bytes.length)) as Item
         continue
       }
       this.#checkSize(taken.end - cursor.at)
@@ -152,16 +149,14 @@ export class StreamReader {
    *
    * @throws {RangeError} If the rest is not exactly one, or is larger than `maxSize`
    */
-  readRest<T>(type: ViewableClass<T>): Promise<T>
-  readRest<T>(type: Viewer<T>): Promise<T>
-  async readRest(type: ViewableClass<unknown> | Viewer<unknown>): Promise<unknown> {
+  async readRest<T extends Viewable>(type: T): Promise<Viewed<T>> {
     await this.#fill(this.#maxSize + 1)
     if (this.#maxSize < this.#bytes.length) {
       throw new RangeError(`The rest is more than the ${this.#maxSize} bytes that are read at most`)
     }
     const bytes = this.#bytes.slice()
     this.#bytes = new Uint8Array(0)
-    return type.view(bytes)
+    return type.view(bytes) as Viewed<T>
   }
 
   /** Tell the source that no more is wanted */

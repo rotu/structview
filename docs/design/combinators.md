@@ -17,7 +17,7 @@ So making a view of a struct over bytes has three stages:
 ## Types
 
 ```ts
-export const { Point, Text, Shape } = library(le, ({ struct, array, u8, u16, f32, utf8 }) => {
+export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f32, utf8 }) => {
   const Point = struct({ size: 8, fields: { x: f32({ at: 0 }), y: f32({ at: 4 }) } })
   const Text = struct({
     fields: { length: u16({ at: 0 }), data: utf8 },
@@ -51,7 +51,7 @@ export const { Point, Text, Shape } = library(le, ({ struct, array, u8, u16, f32
 | `length` | how many items it has | arrays and sequences |
 | `stride` | how far apart its items are | arrays |
 
-- **What a type does not take is an error,** in TypeScript too.
+- **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs.
 - **There is one way to say something of a type.** A `type` key in each field (`{ at: 2, type: u16 }`) is longer, and a method for each thing (`u16.at(2)`) puts the names of the methods beside those that a type has already, such as `read`, and makes what can be said something that the core has to list. An object can take a new key later, such as a `description` for documentation, which is wanted, and not in the draft.
 - **Positions and sizes are numbers.** Where a field's place depends on what the bytes hold, it has no `at`, and the struct's [`layout`](#layouts) places it. So data gets into a layout in one way only.
 
@@ -68,13 +68,13 @@ Types are made of others by functions, the **combinators**. The core has six:
 
 Another combinator is an ordinary function that takes types and gives one.
 
-### Libraries
+### Namespaces
 
-**`library(tools, declare)` gives the types that `declare` returns,** which have their names in errors: `Shape.points needs 24 bytes, but only 3 are left`. One that is not returned is named by where it is used.
+**`namespace(tools, declare)` gives the types that `declare` returns,** which have their names in errors: `Shape.points needs 24 bytes, but only 3 are left`. One that is not returned is named by where it is used.
 
 - **The tools are what a format is written with:** the combinators, and the numbers and text. `le` and `be` are two sets, whose `u16` and so on have that byte order. So a format does not repeat it, a format that has either order is declared once and made with both, and one that has both uses the other's by name (`be.u16`). A program can give its own tools, such as a set whose `u64` reads as a `number`.
 - **It is not needed.** `le.struct({ … })` makes a type by itself.
-- **A schema file is a module that exports what `library` gives.** [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts), [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) and [`tls.schema.ts`](../../tests/formats/tls.schema.ts) are complete examples.
+- **A schema file is a module that exports what `namespace` gives.** [`ipv4.schema.ts`](../../tests/formats/ipv4.schema.ts), [`bmp.schema.ts`](../../tests/formats/bmp.schema.ts) and [`tls.schema.ts`](../../tests/formats/tls.schema.ts) are complete examples.
 
 ### Structs
 
@@ -97,7 +97,7 @@ Another combinator is an ordinary function that takes types and gives one.
 A struct's `layout` places the fields that do not say where they are.
 
 - **It is given the struct's fields,** by name. One that has its place has `at` and `end`, from the start of the struct. One that is a value has that as its `value`, and one that is a struct has its `fields`. An optional field that is not there is `undefined`.
-- **`place` takes what the type does not say:** `at`; the `size`, or `to`, where it ends; and a list's `length` and `stride`. What the type says already is a type error. It gives the field with its place, so parts that each give their own size are placed one after another.
+- **`place` takes what the type does not say:** `at`; the `size`, or `to`, where it ends; and a list's `length` and `stride`. These are what calling the type takes, and work the same way. It gives the field with its place, so parts that each give their own size are placed one after another.
 - **It lays out the items of nested arrays too,** with `of`, so that a row of an image need not be told its width:
 
   ```ts
@@ -155,7 +155,7 @@ const Profile = struct({
 - **Without a `length`, both take as many items as fill their size.** One that does not divide evenly is an error, and so is an item that is cut off.
 - **A list of bytes is usually better as `bytes`,** which reads as a `Uint8Array`.
 - **An array is a sequence that can do more,** so code that takes a sequence takes an array too.
-- **Whether items can be set is apart from both.** `setItem` and `set` are there only for values that can be written and are not fixed, on the view and in its type. Structs, lists, and bytes are changed in place, through what the iterator gives.
+- **Whether items can be set is apart from both.** `setItem` and `set` are there only for values that can be written and are not fixed, on the view and in its type. Structs and lists are changed in place, through what the iterator gives.
 
 A sequence is defined by its steps, and an array is one whose steps are all its stride. From a place in it, and the bytes that there are, a step gives one of these:
 
@@ -180,7 +180,7 @@ Two things can be said of how long a list is: its size in bytes, and how many it
 | How many items | `counted(u16, list)` | `place({ at, length })`        |
 
 - **They can be mixed.** `sized(u16, counted(u8, list))` has its size, its count, and its items, and its size counts the count. `counted(u8, sized(u16, list))` has the count first. `sized(u16, list)`, placed with a `length`, has its size before it, and its count in a header, perhaps.
-- **What a type has before it is not for the layout to say,** which is a type error. A layout can say the stride of an array with something before it, as of any other.
+- **What a type has before it is not for the layout to say,** which is an error. A layout can say the stride of an array with something before it, as of any other.
 - **A field of either is what it holds:** `hello.cipher_suites` is a list of numbers, and not a struct with a `size` and a `data`. In a layout its `at` and `end` count what is before it, and so do a `size` and a `to` that the layout gives.
 - **What is before it is written from what it holds,** by `alloc` and `encode`. So there is no number to give, and none to get wrong. What is written in place later keeps its size, and its count. This is the only place where the library works a length out. One in any other place has to be given, as a layout does not run backwards.
 - **`sized` takes any type:** `sized(u8, utf8)` is text after its size. `counted` takes a list, or one that is `sized`.
@@ -191,17 +191,17 @@ Two things can be said of how long a list is: its size in bytes, and how many it
 ```ts
 const u24 = basic({
   size: 3,
-  get: (dv: DataView, at: number) => dv.getUint8(at) * 0x10000 + dv.getUint16(at + 1),
-  set(dv: DataView, at: number, value: number) {
+  get: (dv, at) => dv.getUint8(at) * 0x10000 + dv.getUint16(at + 1),
+  set(dv, at, value: number) {
     dv.setUint8(at, value >>> 16)
     dv.setUint16(at + 1, value)
   },
 })
 ```
 
-- **`get` and `set` are what a field's getter and setter do.** Without a `set`, a field cannot be set, nor with one that takes something else than `get` gives, in TypeScript.
+- **`get` and `set` are what a field's getter and setter do.** `set` takes what `get` gives. Without one, a field cannot be set.
 - **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for `sized`.
-- **`read` and `write` are for one whose `get` gives something live.** A field of `bytes` gives a `Uint8Array` to change in place, and `read` a copy of it.
+- **`get` can give something live.** A field of `bytes` gives a `Uint8Array` to change in place. Setting it copies as many bytes in. A value that is read has a copy.
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
 
@@ -232,9 +232,10 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
 | `Packet.encode(value)` | a value | new bytes | as `write` does |
 
-- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`, but a fixed value needs no `set`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
+- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, whose layout stays. `write` takes the layout from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
 - **Fixed values and those of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
+- **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since a layout can run more than once.
 - **What no field covers is not in a value.** Holes, and bytes after the last item of a sequence, are 0 when it is written.
 - **`toObject(view)` and `assign(view, values)` are ordinary functions,** which use a struct's properties and know nothing of layouts, so they work on a struct from `defineStruct` too.
 
@@ -283,7 +284,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 
 What a type reads as follows from its declaration, with nothing written twice: `u16` reads as a number, so a struct with a field of it has a number there, and so does its `layout`, its `finish`, and what `encode` takes.
 
-- **What was said of a type is part of its type.** So `place` takes only what is left to say, and requires what is needed.
+- **What was said of a type is part of its type.** So a layout can place only the fields that have no place. That it gives a size to one that needs it is checked when it runs.
 - **TypeScript cannot see that a layout forgets a field,** which is a `TypeError` when a struct is read or made.
 - **A schema file that a package publishes** has to write out the types of its exports if `isolatedDeclarations` is on, as this package's build has. These are too long to write by hand, so for now such a package needs that off.
 

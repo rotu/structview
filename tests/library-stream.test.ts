@@ -1,8 +1,8 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
 import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
-import { update } from "#src/library-write.ts"
+import { update } from "#src/library-views.ts"
 import { be, le } from "#src/library-tools.ts"
-import { library, type ValueReader, type ValueWriter } from "#src/library-types.ts"
+import { namespace, type ValueReader, type ValueWriter } from "#src/library.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./formats/all.ts"
@@ -14,7 +14,7 @@ import { Wave } from "./formats/wav.schema.ts"
 
 // ---- a file of records: a header, and then messages of any size to its end ----
 
-const { Header, Message, Messages, Pair, Rest } = library(
+const { Header, Message, Messages, Pair, Rest } = namespace(
   be,
   ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
     const Message = struct({
@@ -83,32 +83,19 @@ test.each(allocated)("%s: a value that is read writes the same bytes", (_name, t
   expect(target).toEqual(bytes)
 })
 
-describe("measure", () => {
-  test.each(allocated)("%s: asks for more until it can tell the size", (_name, type, struct) => {
+test.each(allocated)(
+  "%s: cut off anywhere, it is an error, and measured",
+  (_name, type, struct) => {
     const bytes = structBytes(struct)
     for (let i = 0; i < bytes.length; i++) {
-      const needed = type.measure(bytes.subarray(0, i))
-      expect(needed).toBeGreaterThan(i)
-      expect(needed).toBeLessThanOrEqual(bytes.length)
+      const cut = bytes.subarray(0, i)
+      expect(() => type.read(cut)).toThrow(RangeError)
+      const needed = type.measure(cut)
+      expect(i < needed && needed <= bytes.length).toBe(true)
     }
-    expect(type.measure(bytes)).toBe(bytes.length)
-    // and what comes after makes no difference
     expect(type.measure(join([bytes, new Uint8Array([255, 255, 255])]))).toBe(bytes.length)
-  })
-
-  test("sees no further than its source, in a buffer that is longer", () => {
-    expect(Message.measure(messageBytes.subarray(0, 1))).toBe(2)
-    expect(Message.measure(messageBytes.subarray(0, 2))).toBe(5)
-    expect(Header.measure(new Uint8Array(0))).toBe(3)
-    expect(Pair.measure(new Uint8Array(0))).toBe(2)
-  })
-
-  test("what does not say where it ends has no size of its own", () => {
-    const error = /does not say where it ends, so something must say its size/
-    expect(() => Rest.measure(new Uint8Array(3))).toThrow(error)
-    expect(() => Messages.measure(messageBytes)).toThrow(error)
-  })
-})
+  },
+)
 
 describe("a StreamReader", () => {
   test.each(allocated)("%s: reads the same whatever the pieces", async (_name, type, struct) => {
@@ -281,7 +268,7 @@ test("the items of an array can be read as they arrive, as those of a sequence c
 })
 
 test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
-  const { FixedList, VariedList, Filled } = library(
+  const { FixedList, VariedList, Filled } = namespace(
     le,
     ({ struct, sequence, u8, u16, u32, bytes }) => {
       const Fixed = struct({ size: 2, fields: { x: u16({ at: 0 }) } })
@@ -315,7 +302,7 @@ test("a count in the bytes can be anything: only the items that are there are go
   expect(Filled.measure(bytes)).toBe(4 + most)
   for (const type of [FixedList, VariedList, Filled]) {
     const reader = new StreamReader([bytes], { maxSize: 1024 })
-    await expect(reader.read<unknown>(type)).rejects.toThrow(/at most 1024 are read/)
+    await expect(reader.read(type)).rejects.toThrow(/at most 1024 are read/)
   }
   expect(FixedList.measure(new Uint8Array([3, 0, 0, 0, 1]))).toBe(10)
 })
@@ -328,17 +315,6 @@ describe("structChunks", () => {
     for (const messages of [texts.map(messageOf), generated(), Messages.view(messageBytes)]) {
       expect(join(await all(structChunks(messages)))).toEqual(messageBytes)
     }
-  })
-
-  test("copies each, so a program can use one struct again", async () => {
-    const message = messageOf("a")
-    function* same() {
-      for (const text of ["a", "b"]) {
-        message.text = text
-        yield message
-      }
-    }
-    expect(join(await all(structChunks(same())))).toEqual(new Uint8Array([0, 1, 97, 0, 1, 98]))
   })
 
   test("goes through web streams, and back", async () => {

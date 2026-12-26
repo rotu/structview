@@ -4,9 +4,9 @@
  *   which this does not read.
  */
 import { le } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 
-export const { Wave } = library(le, ({ struct, array, u16, i16, u32, utf8 }) => {
+export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) => {
   const Format = struct({
     size: 24,
     fields: {

@@ -26,8 +26,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { array, basic, counted, sequence, sized, struct } from "./library-types.ts"
-import type { BasicOf, Type } from "./library.ts"
+import { array, basic, counted, sequence, sized, struct, type Basic } from "./library.ts"
 import type { ScalarType } from "./types.ts"
 
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
@@ -38,62 +37,26 @@ declare const TextEncoder: new () => { encode(value: string): Uint8Array }
 const textDecoder = new TextDecoder()
 const textEncoder = new TextEncoder()
 
-/** A basic type of a fixed size */
-export interface Scalar<T, Size extends number> {
-  readonly size: Size
-  get(dataView: DataView, byteOffset: number): T
-  set(dataView: DataView, byteOffset: number, value: T): void
-}
-/** Text, of the size its place gives it */
-export interface Text {
-  readonly size?: undefined
-  get(dataView: DataView, byteOffset: number, byteLength: number): string
-  set(dataView: DataView, byteOffset: number, value: string, byteLength: number): void
-  sizeOf(value: string): number
-}
-/** Bytes, of the size their place gives them */
-export interface Bytes {
-  readonly size?: undefined
-  /** The bytes themselves, to change in place */
-  get(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
-  /** A copy of them */
-  read(dataView: DataView, byteOffset: number, byteLength: number): Uint8Array
-  write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number): void
-  sizeOf(value: Uint8Array): number
-}
-
-function scalar<T, const Size extends number>(type: ScalarType<T>, size: Size): Scalar<T, Size> {
-  // The field factories' functions, which take no `this`
-  // oxlint-disable-next-line typescript/unbound-method
-  return Object.freeze({ size, get: type.decode, set: type.encode })
-}
-
-/** An integer of up to 32 bits. Another number is an error, where a DataView would wrap it. */
-function int<const Size extends number>(
-  name: string,
-  type: ScalarType<number>,
-  size: Size,
-): Scalar<number, Size> {
-  const count = 2 ** (8 * size)
-  const min = name.startsWith("i") ? -count / 2 : 0
-  const max = min + count - 1
-  return Object.freeze({
-    ...scalar(type, size),
-    set(dataView: DataView, byteOffset: number, value: number) {
-      if (!(Number.isInteger(value) && min <= value && value <= max)) throwCannotHold(name, value)
-      type.encode(dataView, byteOffset, value)
-    },
+/** A number, or another value of a fixed size, as a field from `defineStruct` reads and writes it */
+const scalar = <T>(type: ScalarType<T>): Basic<T> =>
+  basic<T>({
+    size: type.BYTE_LENGTH,
+    get: (dataView, byteOffset) => type.decode(dataView, byteOffset),
+    set: (dataView, byteOffset, value) => type.encode(dataView, byteOffset, value),
   })
-}
 
-/** An integer of 64 bits */
-function int64(name: string, type: ScalarType<bigint>): Scalar<bigint, 8> {
-  const isSigned = name.startsWith("i")
-  return Object.freeze({
-    ...scalar(type, 8),
-    set(dataView: DataView, byteOffset: number, value: bigint) {
-      const wrapped = isSigned ? BigInt.asIntN(64, value) : BigInt.asUintN(64, value)
-      if (wrapped !== value) throwCannotHold(name, value)
+/** An integer. Another number is an error, where a DataView would wrap it. */
+function int<T extends number | bigint>(name: string, type: ScalarType<T>): Basic<T> {
+  const bits = 8 * type.BYTE_LENGTH
+  const min = name.startsWith("i") ? -(2n ** BigInt(bits - 1)) : 0n
+  const max = min + 2n ** BigInt(bits) - 1n
+  const isBig = bits === 64
+  return basic<T>({
+    size: type.BYTE_LENGTH,
+    get: (dataView, byteOffset) => type.decode(dataView, byteOffset),
+    set(dataView, byteOffset, value) {
+      const isInteger = isBig ? typeof value === "bigint" : Number.isInteger(value)
+      if (!(isInteger && min <= value && value <= max)) throwCannotHold(name, value)
       type.encode(dataView, byteOffset, value)
     },
   })
@@ -112,8 +75,8 @@ function encoded(value: unknown): Uint8Array {
 }
 
 /** @param endOf Where the text ends in its bytes */
-function text(name: string, endOf: (bytes: Uint8Array) => number): Text {
-  return Object.freeze({
+function text(name: string, endOf: (bytes: Uint8Array) => number): Basic<string> {
+  return basic({
     sizeOf: (value: string) => encoded(value).length,
     get(dataView: DataView, byteOffset: number, byteLength: number) {
       const bytes = region(dataView, byteOffset, byteLength)
@@ -145,11 +108,10 @@ function endOfCString(bytes: Uint8Array): number {
   return end < 0 ? bytes.length : end
 }
 
-const bytes: Bytes = Object.freeze({
+const bytes = basic<Uint8Array>({
+  /** The bytes themselves, to change in place */
   get: region,
-  read: (dataView: DataView, byteOffset: number, byteLength: number) =>
-    region(dataView, byteOffset, byteLength).slice(),
-  write(dataView: DataView, byteOffset: number, value: Uint8Array, byteLength: number) {
+  set(dataView, byteOffset, value, byteLength) {
     if (byteLength !== lengthOf(value)) {
       throw new RangeError(`It is ${byteLength} bytes, but its value is ${value.length}`)
     }
@@ -162,9 +124,6 @@ function lengthOf(value: unknown): number {
   return value.length
 }
 
-/** A basic type, as a tool */
-export type Basic<B> = Type<BasicOf<B>, {}> & B
-
 /**
  * What a format is declared with. 64-bit integers read as `bigint`. Writing an integer that its
  * type cannot hold is a `RangeError`; a number is rounded to what its float can hold.
@@ -176,65 +135,66 @@ export interface Tools {
   readonly sized: typeof sized
   readonly counted: typeof counted
   readonly basic: typeof basic
-  readonly u8: Basic<Scalar<number, 1>>
-  readonly i8: Basic<Scalar<number, 1>>
-  readonly bool: Basic<Scalar<boolean, 1>>
-  readonly u16: Basic<Scalar<number, 2>>
-  readonly i16: Basic<Scalar<number, 2>>
-  readonly u32: Basic<Scalar<number, 4>>
-  readonly i32: Basic<Scalar<number, 4>>
-  readonly u64: Basic<Scalar<bigint, 8>>
-  readonly i64: Basic<Scalar<bigint, 8>>
-  readonly f16: Basic<Scalar<number, 2>>
-  readonly f32: Basic<Scalar<number, 4>>
-  readonly f64: Basic<Scalar<number, 8>>
-  readonly bytes: Basic<Bytes>
+  readonly u8: Basic<number>
+  readonly i8: Basic<number>
+  readonly bool: Basic<boolean>
+  readonly u16: Basic<number>
+  readonly i16: Basic<number>
+  readonly u32: Basic<number>
+  readonly i32: Basic<number>
+  readonly u64: Basic<bigint>
+  readonly i64: Basic<bigint>
+  readonly f16: Basic<number>
+  readonly f32: Basic<number>
+  readonly f64: Basic<number>
+  readonly bytes: Basic<Uint8Array>
   /** Text without the zeros that pad it */
-  readonly utf8: Basic<Text>
+  readonly utf8: Basic<string>
   /** Text up to its first zero */
-  readonly cstring: Basic<Text>
+  readonly cstring: Basic<string>
 }
 
-/** The tools that are the same in either byte order */
-const common = {
-  struct,
-  array,
-  sequence,
-  sized,
-  counted,
-  basic,
-  u8: basic(int("u8", u8, 1)),
-  i8: basic(int("i8", i8, 1)),
-  bool: basic(scalar(bool, 1)),
-  bytes: basic(bytes),
-  utf8: basic(text("utf8", endOfPadded)),
-  cstring: basic(text("cstring", endOfCString)),
-}
+/** The types whose bytes have an order, as fields */
+type Numbers = {
+  readonly [K in "u16" | "i16" | "u32" | "i32" | "f16" | "f32" | "f64"]: ScalarType<number>
+} & { readonly [K in "u64" | "i64"]: ScalarType<bigint> }
+
+const toolsOf = (numbers: Numbers): Tools =>
+  Object.freeze({
+    struct,
+    array,
+    sequence,
+    sized,
+    counted,
+    basic,
+    u8: int("u8", u8),
+    i8: int("i8", i8),
+    bool: scalar(bool),
+    u16: int("u16", numbers.u16),
+    i16: int("i16", numbers.i16),
+    u32: int("u32", numbers.u32),
+    i32: int("i32", numbers.i32),
+    u64: int("u64", numbers.u64),
+    i64: int("i64", numbers.i64),
+    f16: scalar(numbers.f16),
+    f32: scalar(numbers.f32),
+    f64: scalar(numbers.f64),
+    bytes,
+    utf8: text("utf8", endOfPadded),
+    cstring: text("cstring", endOfCString),
+  })
 
 /** The tools for a little-endian format */
-export const le: Tools = Object.freeze({
-  ...common,
-  u16: basic(int("u16", u16, 2)),
-  i16: basic(int("i16", i16, 2)),
-  u32: basic(int("u32", u32, 4)),
-  i32: basic(int("i32", i32, 4)),
-  u64: basic(int64("u64", u64)),
-  i64: basic(int64("i64", i64)),
-  f16: basic(scalar(f16, 2)),
-  f32: basic(scalar(f32, 4)),
-  f64: basic(scalar(f64, 8)),
-})
-
+export const le: Tools = toolsOf({ u16, i16, u32, i32, u64, i64, f16, f32, f64 })
 /** The tools for a big-endian format */
-export const be: Tools = Object.freeze({
-  ...common,
-  u16: basic(int("u16", u16be, 2)),
-  i16: basic(int("i16", i16be, 2)),
-  u32: basic(int("u32", u32be, 4)),
-  i32: basic(int("i32", i32be, 4)),
-  u64: basic(int64("u64", u64be)),
-  i64: basic(int64("i64", i64be)),
-  f16: basic(scalar(f16be, 2)),
-  f32: basic(scalar(f32be, 4)),
-  f64: basic(scalar(f64be, 8)),
+export const be: Tools = toolsOf({
+  u16: u16be,
+  i16: i16be,
+  u32: u32be,
+  i32: i32be,
+  u64: u64be,
+  i64: i64be,
+  f16: f16be,
+  f32: f32be,
+  f64: f64be,
 })

@@ -3,9 +3,9 @@
  *   first of which holds the buffer that the JSON describes, if there is one
  */
 import { le } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 
-export const { Glb, JsonChunk, Chunk } = library(
+export const { Glb, JsonChunk, Chunk } = namespace(
   le,
   ({ struct, sequence, basic, u32, utf8, bytes }) => {
     /** JSON as text. It is padded with spaces, where other text is padded with zeros. */

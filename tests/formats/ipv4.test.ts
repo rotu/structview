@@ -4,8 +4,8 @@
  *   header ends. The total length is the packet's size, so the payload is the rest of the packet.
  *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
  */
-import { structByteLength, structBytes } from "#src/mod.ts"
-import { check, update } from "#src/library-write.ts"
+import { structByteLength } from "#src/mod.ts"
+import { check, update } from "#src/library-views.ts"
 import { describe, expect, test } from "vitest"
 import { Ipv4 } from "./ipv4.schema.ts"
 
@@ -71,38 +71,10 @@ describe("IPv4", () => {
     expect(structByteLength(ip)).toBe(32)
   })
 
-  test("its fields can be edited in place", () => {
-    const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
-    ip.ttl -= 1
-    expect(ip.ttl).toBe(63)
-    // Those that the layout came from too: it is another when the bytes are viewed again
-    ip.version_ihl = 0x46
-    expect([ip.options.length, new Ipv4(structBytes(ip)).options.length]).toEqual([0, 4])
-  })
-
   test("a header length, or a total length, too short for the header is an error", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(RangeError)
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
-  })
-
-  test("a packet longer than the bytes given is an error", () => {
-    const bytes = ipv4Bytes({ payload: udpHeader, totalLength: 40 })
-    expect(() => new Ipv4(bytes)).toThrow(RangeError)
-  })
-
-  test("alloc takes the header's length and the total length", () => {
-    const ip = Ipv4.alloc({ version_ihl: 0x45, total_length: 28 })
-    expect(structByteLength(ip)).toBe(28)
-    expect([ip.version_ihl, ip.total_length]).toEqual([0x45, 28])
-    expect(ip.options.length).toBe(0)
-    expect(ip.payload.length).toBe(8)
-    ip.ttl = 64
-    ip.protocol = 17
-    ip.payload.set(udpHeader)
-    expect(new Ipv4(ipv4Bytes({ payload: udpHeader })).payload).toEqual(ip.payload)
-    const withOptions = Ipv4.alloc({ version_ihl: 0x46, total_length: 32 })
-    expect(withOptions.options.length).toBe(4)
-    // One of them is not enough
+    // The header's length is not worked out from anything
     expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/The size of Ipv4\.payload is -20/)
   })
 

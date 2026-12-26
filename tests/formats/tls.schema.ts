@@ -2,10 +2,10 @@
  * @file A TLS 1.3 ClientHello (RFC 8446, 4.1.2), with the header of the handshake message that it
  *   is. It ends with four parts in a row that each start with their own size.
  */
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 import { be } from "#src/library-tools.ts"
 
-export const { ClientHello, Extension } = library(
+export const { ClientHello, Extension } = namespace(
   be,
   ({ struct, basic, array, sequence, sized, u8, u16, bytes }) => {
     const u24 = basic({

@@ -25,10 +25,10 @@ export const LENGTH: typeof lengthKey = lengthKey
 /** An array's number of items, on arrays from an `array` field, whose count each struct gives */
 export const COUNT: unique symbol = Symbol("structview.count")
 
-/** On the prototype of a view of a library's sequence, whose items are found by going through them */
+/** On the prototype of a view of a `sequence`, whose items are found by going through them */
 export const IS_SEQUENCE: unique symbol = Symbol("structview.isSequence")
 
-/** The prototypes of array classes: those `defineArray` makes, and those in library-shapes.ts */
+/** The prototypes of array classes: those `defineArray` makes, and those in library-views.ts */
 const arrayPrototypes = new WeakSet<object>()
 
 /** Have the instances of a class count as arrays, for `isArrayView` */

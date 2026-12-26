@@ -24,7 +24,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 ## Types with parameters, and their context
 
-A type with a parameter is a function that gives a type: `const mat3 = (T) => struct({ … })`. And a library made with other tools has other types, all through. Each call makes a type of its own, so one that is used in several places is best called once. What follows is for parameters that the context gives, which may not be needed.
+A type with a parameter is a function that gives a type: `const mat3 = (T) => struct({ … })`. And a namespace made with other tools has other types, all through. Each call makes a type of its own, so one that is used in several places is best called once. What follows is for parameters that the context gives, which may not be needed.
 
 WGSL writes `mat3x3<T>`, and a struct written once should serve for `f32` and for `f16`, with `T` given by where the struct is used. Kaitai's `meta` is the same idea. So a type may have **parameters**, and the **context** it is used in binds them. What should hold, however it is spelled:
 
@@ -37,9 +37,9 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 
 ## Kaitai import
 
-**Kaitai is not a layout.** With layouts, positions, struct sizes, fixed values, and tagged unions in the core, a .ksy spec's `seq` places its members exactly as a packed struct does, so the importer (`fromKaitai`) makes a library:
+**Kaitai is not a layout.** With layouts, positions, struct sizes, fixed values, and tagged unions in the core, a .ksy spec's `seq` places its members exactly as a packed struct does, so the importer (`fromKaitai`) makes a namespace:
 
-| Kaitai | Library |
+| Kaitai | Here |
 | --- | --- |
 | `seq` | `fields`, each with its offset worked out if it is fixed, and else placed by the layout |
 | `size`, `repeat: expr`, `repeat: eos` | a region: the `size` or `length` that the layout gives, or the rest |
@@ -68,7 +68,7 @@ In Kaitai's own generated code, `_parent` and `_root` are pointers held by every
 
 **`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. No view then holds a link to its parent:
 
-- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The layout of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 16](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, and a view keeps the layout it was made with.
+- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The layout of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 17](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, and a view keeps the layout it was made with.
 - **`_io.size`, `_io.pos` and `_io.eof`** in sizes, counts and conditions: the size of the region being resolved and the offset in it.
 - **`_root._io`, for absolute positions:** every view already holds the DataView of the whole buffer, so this is a base offset, a number.
 - **A calculated endianness:** each nested type that sets none reads the parent's resolved endianness the same way.
@@ -119,7 +119,8 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 11. **Less to write:** a way to work a length out from what it is the length of, where that is not right before it, as `sized` and `counted` do where it is.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-14. **Names:** `library`, `sized`, `counted`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
-15. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
-16. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.
-17. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.
+14. **Whether calling a type is the way to say more of it,** and `place` the way for a layout to. Both do the same thing now, with one implementation.
+15. **Names:** `namespace`, `sized`, `counted`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
+16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
+17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.
+18. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.

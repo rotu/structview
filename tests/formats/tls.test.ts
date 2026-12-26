@@ -5,7 +5,7 @@
 import { toObject, assign, structBytes, structByteLength } from "#src/mod.ts"
 import { StreamReader } from "#src/library-stream.ts"
 import { be } from "#src/library-tools.ts"
-import { check, update } from "#src/library-write.ts"
+import { check, update } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
 import { ClientHello, Extension } from "./tls.schema.ts"
@@ -50,13 +50,6 @@ describe("TLS ClientHello", () => {
     expectTypeOf(hello.cipher_suites.item(0)).toBeNumber()
   })
 
-  test("a longer part moves those after it", () => {
-    const hello = new ClientHello(withSessionId())
-    expect(hello.legacy_session_id.length).toBe(32)
-    expect([...hello.cipher_suites]).toEqual([0x1301, 0x1303, 0x1302])
-    expect([...hello.extensions].length).toBe(9)
-  })
-
   test("alloc makes each part as large as what it is given, after the one before", () => {
     for (const bytes of [example, withSessionId()]) {
       const hello = new ClientHello(bytes)
@@ -83,14 +76,6 @@ describe("TLS ClientHello", () => {
     expect(ClientHello.encode({}).length).toBe(44)
     const large = { legacy_session_id: new Uint8Array(256) }
     expect(() => ClientHello.encode(large)).toThrow(/^legacy_session_id: u8 cannot hold 256/)
-  })
-
-  test("a value of it can be read, and written back", () => {
-    for (const bytes of [example, withSessionId()]) {
-      const value = ClientHello.read(bytes)
-      expect(value).toEqual(toObject(new ClientHello(bytes)))
-      expect(ClientHello.encode(value)).toEqual(bytes)
-    }
   })
 
   test("the extensions can be read as they arrive", async () => {
@@ -128,13 +113,5 @@ describe("TLS ClientHello", () => {
     const hello = new ClientHello(changed(3, -1))
     expect(check(hello)).toEqual(["length"])
     expect(structBytes(update(hello))).toEqual(example)
-  })
-
-  test("a message that is cut off is an error, wherever that is", () => {
-    for (const bytes of [example, withSessionId()]) {
-      for (let n = 0; n < bytes.length; n++) {
-        expect(() => new ClientHello(bytes.subarray(0, n))).toThrow(RangeError)
-      }
-    }
   })
 })

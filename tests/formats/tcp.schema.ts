@@ -3,9 +3,9 @@
  *   does: an option of the kind 0 is the last, and what follows it is padding.
  */
 import { be } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 
-export const { Tcp, Options } = library(be, ({ struct, sequence, u8, u16, u32, bytes }) => {
+export const { Tcp, Options } = namespace(be, ({ struct, sequence, u8, u16, u32, bytes }) => {
   /** The kinds 0 (the end) and 1 (padding) are a byte alone. The rest say their length. */
   const Option = struct({
     fields: {

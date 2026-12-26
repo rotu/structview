@@ -1,8 +1,8 @@
 /** @file A 24-bit, uncompressed BMP image */
 import { le } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 
-export const { Bitmap, Bgr } = library(le, ({ struct, array, u8, u16, u32, i32 }) => {
+export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32 }) => {
   const Bgr = struct({ size: 3, fields: { b: u8({ at: 0 }), g: u8({ at: 1 }), r: u8({ at: 2 }) } })
   const FileHeader = struct({
     size: 14,

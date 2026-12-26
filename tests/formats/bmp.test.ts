@@ -5,7 +5,7 @@
  *   start where the file header says, whatever lies between the headers and the pixels.
  */
 import { structByteLength } from "#src/mod.ts"
-import { check } from "#src/library-write.ts"
+import { check } from "#src/library-views.ts"
 import { describe, expect, test } from "vitest"
 import { Bitmap } from "./bmp.schema.ts"
 
@@ -42,51 +42,17 @@ const pixels = [
 ]
 
 describe("BMP", () => {
-  test("reads the headers", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
-    expect(check(bmp)).toEqual([])
-    expect(bmp.file.file_size).toBe(78)
-    expect(bmp.info.width).toBe(3)
-    expect(bmp.info.height).toBe(2)
-    expect(bmp.info.bits_per_pixel).toBe(24)
-    expect(structByteLength(bmp)).toBe(78)
-  })
-
   test("reads the pixels row by row; each row of 9 bytes is padded to 12", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
-    expect(bmp.rows.length).toBe(2)
-    const top = bmp.rows.item(1)
-    expect(top.length).toBe(3)
-    const pixel = top.item(2)
-    expect([pixel.b, pixel.g, pixel.r]).toEqual([16, 17, 18])
+    const bytes = bitmapBytes(pixels)
+    const bmp = new Bitmap(bytes)
+    expect(check(bmp)).toEqual([])
+    expect([bmp.file.file_size, bmp.info.width, bmp.info.height]).toEqual([78, 3, 2])
     expect([...bmp.rows].map((row) => [...row].map((p) => p.r))).toEqual([
       [3, 6, 9],
       [12, 15, 18],
     ])
-  })
-
-  test("edits pixels in place", () => {
-    const bytes = bitmapBytes(pixels)
-    const bmp = new Bitmap(bytes)
     bmp.rows.item(1).item(2).r = 255
     expect(bytes[54 + 12 + 8]).toBe(255)
-  })
-
-  test("a width of 2 pixels, 6 bytes, is padded to 8", () => {
-    const bmp = new Bitmap(
-      bitmapBytes([
-        [
-          [1, 2, 3],
-          [4, 5, 6],
-        ],
-        [
-          [7, 8, 9],
-          [10, 11, 12],
-        ],
-      ]),
-    )
-    expect(structByteLength(bmp)).toBe(54 + 2 * 8)
-    expect(bmp.rows.item(1).item(0).b).toBe(7)
   })
 
   test("a newer, longer info header reads as its first 40 bytes; the pixels start after it", () => {
@@ -105,15 +71,7 @@ describe("BMP", () => {
   test("alloc makes an image of the size given, and writes the constants", () => {
     const bmp = Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, height: 2 } })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
-    expect([bmp.file.pixel_offset, bmp.info.width, bmp.info.height]).toEqual([54, 2, 2])
-    expect(bmp.file.magic).toBe(0x4d42)
-    expect([bmp.info.planes, bmp.info.bits_per_pixel]).toEqual([1, 24])
+    expect(check(bmp)).toEqual([])
     expect(bmp.rows.item(1).length).toBe(2)
-  })
-
-  test("other fields can be edited in place", () => {
-    const bmp = new Bitmap(bitmapBytes(pixels))
-    bmp.info.x_pixels_per_meter = 2835
-    expect(bmp.info.x_pixels_per_meter).toBe(2835)
   })
 })

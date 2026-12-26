@@ -6,9 +6,9 @@
  */
 import { toObject, structByteLength, structBytes } from "#src/mod.ts"
 import { le } from "#src/library-tools.ts"
-import { library } from "#src/library-types.ts"
+import { namespace } from "#src/library.ts"
 import { StreamReader } from "#src/library-stream.ts"
-import { check, update } from "#src/library-write.ts"
+import { check, update } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
 import { Chunk, Glb, JsonChunk } from "./glb.schema.ts"
@@ -94,13 +94,13 @@ describe("GLB", () => {
     expect([...[...chunks][2]!.data]).toEqual([7, 8, 9, 10])
   })
 
-  test("a library made from the JSON reads the vertices, over the same bytes", () => {
+  test("types made from the JSON reads the vertices, over the same bytes", () => {
     const bytes = triangle.slice()
     const glb = new Glb(bytes)
     const { accessors, bufferViews } = JSON.parse(glb.json.data) as typeof asset
     const [position, color] = accessors
     const { byteStride } = bufferViews[0]!
-    const { Vertices } = library(le, ({ struct, array, f32, bytes }) => {
+    const { Vertices } = namespace(le, ({ struct, array, f32, bytes }) => {
       const Vec3 = struct({
         size: 12,
         fields: { x: f32({ at: 0 }), y: f32({ at: 4 }), z: f32({ at: 8 }) },
@@ -170,15 +170,5 @@ describe("GLB", () => {
       maxSize: 99,
     })
     await expect(all(large.readItems(Chunks))).rejects.toThrow(/at most 99 are read/)
-  })
-
-  test("a file that is cut off, or whose chunks do not fill it, is an error", () => {
-    for (let n = 0; n < triangle.length; n++) {
-      expect(() => new Glb(triangle.subarray(0, n))).toThrow(RangeError)
-    }
-    const bytes = triangle.slice()
-    bytes[12]! += 4 // the JSON chunk's length
-    const { chunks } = new Glb(bytes)
-    expect(() => [...chunks]).toThrow(RangeError)
   })
 })

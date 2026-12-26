@@ -3,10 +3,10 @@
  *   so, or where their place does, so there can be bytes after them that are not options.
  */
 import { toObject, structBytes, structByteLength } from "#src/mod.ts"
-import { remainder } from "#src/library-shapes.ts"
+import { remainder } from "#src/library-views.ts"
 import { StreamReader } from "#src/library-stream.ts"
 import { be } from "#src/library-tools.ts"
-import { check } from "#src/library-write.ts"
+import { check } from "#src/library-views.ts"
 import { describe, expect, test } from "vitest"
 import { all } from "./all.ts"
 import { Options, Tcp } from "./tcp.schema.ts"
