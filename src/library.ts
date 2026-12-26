@@ -7,7 +7,7 @@
 import { toObject, type Assignable, type Plain } from "./copy.ts"
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
-import { frameOf, NeedsBytes, type Frame } from "./library-layout.ts"
+import { frameOf, NeedsBytes, type Frame, type Part } from "./library-layout.ts"
 import {
   arrayPlan,
   basicPlan,
@@ -19,20 +19,18 @@ import {
   nameOf,
   nameType,
   NONE,
-  packedFields,
-  rowPlan,
   say,
   sequencePlan,
+  spaceInfo,
   structPlan,
   TYPE,
   type FieldInfo,
   type FieldParams,
-  type FieldsInfo,
   type Plan,
   type StructOptions,
   type ViewedPlan,
 } from "./library-plan.ts"
-import { allocate, initialize, viewsOf } from "./library-views.ts"
+import { allocate, initialize, itemReader, viewsOf } from "./library-views.ts"
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -87,10 +85,7 @@ export interface SequenceOf<Item> {
 }
 /** What a field can say beside its type and its place */
 export type FieldOptions<D> = SizeOptions<D> & {
-  /**
-   * Whether it can be left out. With an `at`, in an open struct, it is there if all of it fits.
-   * Without, it is if the layout places it.
-   */
+  /** Whether it can be left out, at the end of an open struct: it is there if all of it fits */
   readonly optional?: boolean
 } & (D extends BasicOf<infer Value, true>
     ? {
@@ -99,7 +94,10 @@ export type FieldOptions<D> = SizeOptions<D> & {
       }
     : unknown)
 
-/** What can be said of how large something is, if its type does not: by a field, or by a layout */
+/**
+ * What can be said of how large something is, if its type does not: by a field, or by another that
+ * is before it
+ */
 export type SizeOptions<D, N = number> = {
   /** Its size in bytes */
   readonly size?: N
@@ -294,8 +292,8 @@ export interface StructClass<View> extends Measurer {
    * A view of a new struct, with what `values` has and fixed values written, and the rest 0. Fill
    * that in on the view, and then `update` it.
    *
-   * @param values What its fields hold, by name, as `write` takes them. Those that the layout
-   *   depends on are to be here: a view keeps the layout it is made with.
+   * @param values What its fields hold, by name, as `write` takes them. Numbers that say where
+   *   others are should be here: a view does not look at them again.
    * @param size Its size, for one that does not say where it ends
    * @throws {TypeError} If `values` has a field that there is not
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
@@ -390,94 +388,38 @@ export const array = <T extends AnyType>(item: T, options: Length & Stride = {})
 /**
  * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
  * one takes going through those before it. As many as fill its place, unless its `length` says, or
- * `next`.
+ * `until`.
  *
- * @param options.next Says where the item after another starts, from the start of the sequence: not
- *   before that one ends. `undefined`, if that was the last. It is the same for reading a sequence
- *   and for making one, and can run more than once.
+ * @param options.until Whether an item is the last. It can run more than once.
  */
 export const sequence = <T extends AnyType>(
   item: T,
   {
-    next,
+    until,
     ...options
   }: Length & {
-    readonly next?: (previous: Placed<NoInfer<T>>) => { readonly at: number } | undefined
+    readonly until?: (item: Reads<NoInfer<T>>) => boolean
   } = {},
-): SequenceType<T> => typeOf(say(sequencePlan(planOf(item), next), options)) as never
+): SequenceType<T> => {
+  const plan = planOf(item)
+  const read = until && itemReader(plan)
+  const isLast = read && ((list: Frame, part: Part) => until(read(list, part) as never))
+  return typeOf(say(sequencePlan(plan, isLast), options)) as never
+}
 
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
 
-/** A field, or an item of a sequence, that has its place */
-export type Placed<T> = {
-  /** Where it starts, from the start of the struct or sequence it is in */
-  readonly at: number
-  /** Where it ends */
-  readonly end: number
-} & Held<T>
-type Held<T> =
-  T extends Field<infer D, any>
-    ? D extends BasicOf<infer Value, any>
-      ? {
-          /** What it holds. If that changes later, the layout of a view that is there does not. */
-          readonly value: Value
-        }
-      : D extends StructOf<infer F>
-        ? {
-            /** The fields in it, whose positions are from its own start */
-            readonly fields: { readonly [K in keyof F]: PlacedField<F[K]> }
-          }
-        : unknown
-    : never
-/** `undefined` is for an optional one that is not there */
-type PlacedField<T> = Placed<T> | IfOptional<T, undefined>
-
-/** What a `layout` is given for the fields `F`: those that have an `at`, and those it is to place */
-export type LayoutFields<F> = {
-  readonly [K in keyof F]: F[K] extends Field<infer D, infer P>
-    ? P extends { readonly at: number }
-      ? PlacedField<F[K]>
-      : {
-          /**
-           * Say where it is, and whatever else its type leaves to say. When a struct is read, it is
-           * read there; when one is made, what it is made from goes there.
-           *
-           * @param options.to Where it ends, in place of its `size`
-           * @throws {RangeError} If it does not fit there
-           */
-          place(
-            options: { readonly at: number; readonly to?: number } & SizeOptions<D>,
-          ): Placed<F[K]>
-        }
-    : never
-}
-
-/** What the `layout` of a struct that is not open gives */
-export interface LayoutEnd {
-  /** Where the struct ends, from its start: its size */
-  readonly end: number
-}
-
 /** What declares a struct */
-interface StructDeclaration<F, Size, IsOpen> {
+interface StructDeclaration<F> {
   /**
-   * Its fields, by name: a type alone, or without an `at`, is one for the layout to place. They can
-   * overlap, and bytes that are in none are left alone.
+   * Its fields, by name: each starts where the one written before it ends, unless it has an `at`.
+   * They can overlap, and bytes that are in none are left alone.
    */
   readonly fields: F
-  /** Its size in bytes, if it is always that. Its fields need not fill it. */
-  readonly size?: Size
+  /** Its size in bytes, if that is not where the last field ends */
+  readonly size?: number
   /** Whether it ends where its place does, and can hold more than its fields */
-  readonly open?: IsOpen
-  /**
-   * Places the fields without an `at`, and gives where the struct ends, if nothing else says that.
-   * If something does, `space` is its size.
-   */
-  readonly layout?: (
-    given: { readonly fields: LayoutFields<NoInfer<F>> } & (NoInfer<Size | IsOpen> extends undefined
-      ? unknown
-      : { readonly space: number }),
-  ) => LayoutEnd | void
+  readonly open?: boolean
   readonly finish?: Finish<F>
 }
 /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
@@ -518,13 +460,20 @@ type RowOptions<D> = Omit<FieldOptions<D>, keyof SizeOptions<D>> &
   Pick<LinkOptions, "to" | "align"> & { readonly at?: number | NumberField }
 
 /**
- * Makes the fields of a struct whose fields are in order. What it gives stands for one field of
- * that struct, so that others after it can depend on it.
+ * Makes the fields of one struct, which others after them can depend on. Each is a field of that
+ * struct and of no other: to use one in another struct is an error, as it is to give it two names.
  *
  * Where a field takes a number, it takes another field that holds one: its size, say. That is read
  * to find it, and written from it.
  */
 export interface FieldMaker {
+  /**
+   * The size of the struct, for one that is open, or has a `size`: it is known before any field is
+   *
+   * @example
+   *   const rest = e.field(bytes, { to: e.space })
+   */
+  readonly space: Field<BasicOf<number, true>, {}>
   /**
    * A field whose type depends on fields before it. For one that is not always there, the other
    * type is `none`.
@@ -552,62 +501,46 @@ export interface FieldMaker {
   ): Field<D, Said<O>>
 }
 
-/** What a struct must say of its end */
-type SaysEnd<Size, IsOpen> = IsOpen extends true
-  ? { readonly size?: never }
-  : Size extends number
-    ? unknown
-    : { readonly layout: (given: never) => LayoutEnd }
-
 /**
- * A struct. Something must say where it ends: its `size`; its `layout`; or, if it is `open`, its
- * place. A layout runs each time a struct is read or made, and can run more than once, so it must
- * do the same for the same values.
+ * A struct, given its fields, or a function that gives them. Each starts where the one written
+ * before it ends, unless it has an `at`, and the struct ends where the last one does, unless it has
+ * a `size`, or is `open`.
  *
- * Or it is given a function, that gives fields in order: each starts where the one written before
- * it ends, unless it has an `at`, and the struct ends where the last one does. The function is run
- * once, and is given what makes fields that others depend on.
+ * The function is run once. It is given what makes fields that others depend on, such as the size
+ * of one that is not always the same.
  *
  * It gives a class, which can be extended.
  *
  * @example
- *   const Text = struct({
- *     fields: { length: u8.at(0), data: utf8 },
- *     layout: ({ fields: { length, data } }) => data.place({ at: 1, size: length.value }),
- *   })
+ *   const Point = struct({ fields: { x: f32, y: f32 } })
  *   const Chunk = struct((e) => {
  *     const length = e.field(u32)
  *     const data = e.field(bytes, { size: length })
  *     return { fields: { length, type: u32, data } }
  *   })
  *
- * @throws {TypeError} If a field does not say where it is, and there is no layout to
+ * @throws {TypeError} If nothing says the size of a field
  * @throws {RangeError} If a field goes past the end of the struct
  */
 export function struct<const F extends { readonly [name: string]: AnyField }>(
-  declare: (e: FieldMaker) => { readonly fields: F } & {
-    readonly [K in "size" | "open" | "layout" | "finish"]?: never
-  },
+  declare: (e: FieldMaker) => Omit<StructDeclaration<F>, "finish"> & { readonly finish?: never },
   // Apart, since TypeScript knows the fields only once it is through with `declare`
   options?: {
     // Of any fields, for a function that is declared elsewhere: TypeScript looks at that first
     readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F>
   },
 ): StructType<F>
-export function struct<
-  const F extends { readonly [name: string]: AnyField },
-  const Size extends number | undefined = undefined,
-  const IsOpen extends true | undefined = undefined,
->(
-  declaration: StructDeclaration<F, Size, IsOpen> & SaysEnd<NoInfer<Size>, NoInfer<IsOpen>>,
+export function struct<const F extends { readonly [name: string]: AnyField }>(
+  declaration: StructDeclaration<F>,
 ): StructType<F>
 export function struct(
   declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,
 ): unknown {
+  const owner = {}
   const plan =
     typeof declaration === "function"
-      ? rowPlan(declaration(maker), options?.finish)
+      ? structPlan({ ...declaration(makerOf(owner)), ...options }, owner)
       : structPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
@@ -638,24 +571,16 @@ export function struct(
   return View
 }
 
-/**
- * A field without a place, of which there is more to say than its type, for a struct whose `layout`
- * places it. In a function that is given `e`, that is `e.field`.
- */
-export const field = <D, const O extends FieldOptions<D>>(
-  type: TypeOf<D>,
-  options: O & NoOthers<O, FieldOptions<D>>,
-): Field<D, Said<O>> =>
-  ({ [FIELD]: fieldOf({ plan: planOf(type) }, options as FieldParams) }) as never
-
-const maker = Object.freeze({
-  field(type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}): never {
-    const isChosen = typeof type === "function" && !(TYPE in type)
-    return {
-      [FIELD]: fieldOf(isChosen ? chosenInfo(type) : { plan: planOf(type as AnyType) }, options),
-    } as never
-  },
-}) as FieldMaker
+/** What makes the fields of one struct */
+const makerOf = (owner: object): FieldMaker =>
+  ({
+    space: { [FIELD]: spaceInfo(owner) },
+    field(type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}) {
+      const isChosen = typeof type === "function" && !(TYPE in type)
+      const info = isChosen ? chosenInfo(type, owner) : { plan: planOf(type as AnyType), owner }
+      return { [FIELD]: fieldOf(info, options) }
+    },
+  }) as unknown as FieldMaker
 
 /** What every type has, and what a list does by itself */
 function typeOf(plan: Plan): object {
@@ -672,36 +597,6 @@ function planOf(type: AnyType): Plan {
   if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field")
   return type[FIELD].plan
 }
-
-/** Fields that have a place, and the size of them all: what `struct` takes */
-export interface Packed<F> {
-  readonly size: number
-  readonly fields: {
-    readonly [K in keyof F]: F[K] extends Field<infer D, infer P>
-      ? Field<D, P & { readonly at: number }>
-      : never
-  }
-}
-
-/**
- * Give fields their places: each where the one before it ends, in the order they are written, but
- * for those that have an `at`. It takes those whose size is always the same, and gives what
- * `struct` takes. For one that has others after them, use its `fields` and its `size`.
- *
- * @example
- *   const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 bytes
- *
- *   const head = packed({ kind: u8, length: u16 })
- *   const Message = struct({
- *     fields: { ...head.fields, data: bytes },
- *     layout: ({ fields: { length, data } }) => data.place({ at: head.size, size: length.value }),
- *   })
- *
- * @throws {TypeError} If the size of a field is not always the same
- */
-export const packed = <const F extends { readonly [name: string]: AnyField }>(
-  fields: F,
-): Packed<F> => packedFields(fields as FieldsInfo) as never
 
 /**
  * The types of a format. It gives those that `declare` does, which have their names in errors. The

@@ -2,7 +2,7 @@
 import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
 import { update } from "#src/library-views.ts"
 import { be, le } from "#src/library-tools.ts"
-import { namespace, type ValueReader, type ValueWriter } from "#src/library.ts"
+import { namespace, type AnyType, type ValueReader, type ValueWriter } from "#src/library.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./formats/all.ts"
@@ -17,9 +17,9 @@ import { Wave } from "./formats/wav.schema.ts"
 const { Header, Message, Messages, Pair, Rest } = namespace(
   be,
   ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
-    const Message = struct({
-      fields: { length: u16.at(0), text: utf8 },
-      layout: ({ fields: { length, text } }) => text.place({ at: length.end, size: length.value }),
+    const Message = struct((e) => {
+      const length = e.field(u16)
+      return { fields: { length, text: e.field(utf8, { size: length }) } }
     })
     return {
       Header: struct({
@@ -29,11 +29,7 @@ const { Header, Message, Messages, Pair, Rest } = namespace(
       Message,
       Messages: sequence(Message),
       Pair: array(u8, { length: 2 }),
-      Rest: struct({
-        open: true,
-        fields: { all: bytes },
-        layout: ({ fields: { all }, space }) => all.place({ at: 0, to: space }),
-      }),
+      Rest: struct((e) => ({ open: true, fields: { all: e.field(bytes, { to: e.space }) } })),
     }
   },
 )
@@ -267,29 +263,36 @@ test("the items of an array can be read as they arrive, as those of a sequence c
   await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of an array/)
 })
 
+test("a sequence whose items say which is the last ends there, whatever they are", async () => {
+  const bytes = new Uint8Array([5, 0, 9, 0, 0, 0, 7])
+  for (let size = 1; size <= bytes.length; size++) {
+    const input = new StreamReader(split(bytes, size))
+    const Ended = le.sequence(le.u16, { until: (n) => n === 0 })
+    expect(await all(input.readItems(Ended))).toEqual([5, 9, 0])
+    expect(await all(input.readItems(le.array(le.u8)))).toEqual([7])
+  }
+})
+
 test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
   const { FixedList, VariedList, Filled } = namespace(
     le,
     ({ struct, sequence, u8, u16, u32, bytes }) => {
       const Fixed = struct({ size: 2, fields: { x: u16.at(0) } })
-      const Varied = struct({
-        fields: { n: u8.at(0, { value: 1 }), data: bytes },
-        layout: ({ fields: { n, data } }) => data.place({ at: n.end, size: n.value }),
+      const Varied = struct((e) => {
+        const n = e.field(u8, { value: 1 })
+        return { fields: { n, data: e.field(bytes, { size: n }) } }
       })
+      const Counted = <T extends AnyType>(Item: T) =>
+        struct((e) => {
+          const count = e.field(u32)
+          return { fields: { count, items: e.field(sequence(Item), { length: count }) } }
+        })
       return {
-        FixedList: struct({
-          fields: { count: u32.at(0), items: sequence(Fixed) },
-          layout: ({ fields: { count, items } }) =>
-            items.place({ at: count.end, length: count.value }),
-        }),
-        VariedList: struct({
-          fields: { count: u32.at(0), items: sequence(Varied) },
-          layout: ({ fields: { count, items } }) =>
-            items.place({ at: count.end, length: count.value }),
-        }),
-        Filled: struct({
-          fields: { size: u32.at(0), items: sequence(Fixed) },
-          layout: ({ fields: { size, items } }) => items.place({ at: size.end, size: size.value }),
+        FixedList: Counted(Fixed),
+        VariedList: Counted(Varied),
+        Filled: struct((e) => {
+          const size = e.field(u32)
+          return { fields: { size, items: e.field(sequence(Fixed), { size }) } }
         }),
       }
     },

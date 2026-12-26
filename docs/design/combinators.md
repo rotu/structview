@@ -4,7 +4,7 @@ Status: draft, from design discussions (2026-12-20 to 2026-12-25). Nothing here 
 
 ## Why
 
-Positions stay explicit: no layout depends on a language's assumed alignment unless the type says which language's rules it follows. Today a struct class's fields are property descriptors at fixed offsets, so a field whose position depends on the data (after a length-prefixed payload, say) cannot be declared.
+No place depends on a language's assumed alignment unless the type says which language's rules it follows. Today a struct class's fields are property descriptors at fixed offsets, so a field whose position depends on the data (after a length-prefixed payload, say) cannot be declared.
 
 So making a view of a struct over bytes has three stages:
 
@@ -18,23 +18,16 @@ So making a view of a struct over bytes has three stages:
 
 ```ts
 export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f32, utf8 }) => {
-  const Point = struct({ size: 8, fields: { x: f32.at(0), y: f32.at(4) } })
-  const Text = struct({
-    fields: { length: u16.at(0), data: utf8 },
-    layout: ({ fields: { length, data } }) => data.place({ at: length.end, size: length.value }),
+  const Point = struct({ fields: { x: f32, y: f32 } })
+  const Text = struct((e) => {
+    const length = e.field(u16)
+    return { fields: { length, data: e.field(utf8, { size: length }) } }
   })
-  const Shape = struct({
-    fields: {
-      magic: u16.at(0, { value: 0x5348 }),
-      count: u8.at(2),
-      origin: Point.at(4),
-      points: array(Point),
-      name: Text,
-    },
-    layout({ fields: { count, origin, points, name } }) {
-      const { end } = points.place({ at: origin.end, length: count.value })
-      return name.place({ at: end })
-    },
+  const Shape = struct((e) => {
+    const magic = e.field(u16, { value: 0x5348 })
+    const count = e.field(u8)
+    const points = e.field(array(Point), { length: count })
+    return { fields: { magic, count, origin: Point.at(4), points, name: Text } }
   })
   return { Point, Text, Shape }
 })
@@ -42,40 +35,31 @@ export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
-A field's place comes from one of these:
+**Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. It is known when the struct is declared, unless something before it has a size that its bytes say.
 
-| What says it | How | When it is known |
-| --- | --- | --- |
-| you | `u16.at(2)` | when the struct is declared |
-| the order | [`struct((e) => ({ fields: { … } }))`](#fields-in-order) | when the struct is declared, or a view is made |
-| a rule | [`packed({ kind: u8, length: u16 })`](#rules-that-place-fields) | when the struct is declared |
-| what other fields hold | a type alone, that the struct's [`layout`](#layouts) places | when a view is made |
-
-So a field either has a place or does not. One that does not is for the layout, or comes after the one before it if the struct is given a function. A rule fills in the places before the struct is given them.
-
-A field can say more than its place, as options: `utf8.at(8, { size: 4 })`. For one that is placed by the order of the fields, that is `e.field(utf8, { size: 4 })`, where `e` is what [the function](#fields-in-order) is given; and for one that a layout places, `field(utf8, { size: 4 })`.
+A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others).
 
 |  | What it says | Of which types |
 | --- | --- | --- |
-| `optional` | that it may not be there | any |
+| `optional` | that it is there only if it fits | in an open struct, those whose size is always the same |
 | `value` | what it [should hold](#what-fields-should-hold) | basic |
 | `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, an open struct, a list |
 | `length` | how many items it has | arrays and sequences |
 | `stride` | how far apart its items are | arrays |
 
-- **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs. So is saying a thing twice, if they differ: a `length` in a field, and another in the layout.
+- **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs. So is saying a thing twice, if they differ: a `length` in a type, and another in its field.
 - **A list can say its `length` and `stride` itself,** as those make sense without a struct: `array(u16, { length: 4 })`. That is a type, and can be an item of another list.
-- **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-in-order), or is for a layout.
+- **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
-Types are made of others by functions, the **combinators**. The core has four, and [`packed`](#rules-that-place-fields) is written with them:
+Types are made of others by functions, the **combinators**. The core has four:
 
-|                                | What it makes                                         |
-| ------------------------------ | ----------------------------------------------------- |
-| `struct({ fields, … })`        | fields by name, each where it says or its struct does |
-| `array(item, options?)`        | items at equal distances                              |
-| `sequence(item, { next }?)`    | items that each start where the one before ends       |
-| `basic({ size, get, set, … })` | a type from functions that read and write its values  |
+|                                | What it makes                                        |
+| ------------------------------ | ---------------------------------------------------- |
+| `struct({ fields, … })`        | fields by name, one after another, or where they say |
+| `array(item, options?)`        | items at equal distances                             |
+| `sequence(item, { until }?)`   | items that each start where the one before ends      |
+| `basic({ size, get, set, … })` | a type from functions that read and write its values |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -89,23 +73,23 @@ Another combinator is an ordinary function that takes types and gives one.
 
 ### Structs
 
-- **A struct says where it ends,** in one of three ways. It is an error to say none: it is never worked out from the fields. In a struct with a `size`, or an open one, what the layout gives is not used, so a layout can be one expression there too.
+- **A struct ends where the last of its fields does,** unless it says something else:
 
   |  | Where it ends | What it is for |
   | --- | --- | --- |
-  | `size: 8` | always there | a header |
-  | a `layout` that gives `{ end }` | where its bytes say | a message with a length in it |
+  | nothing | where the last field written does | most structs |
+  | `size: 8` | always there | one with a hole at the end, or whose fields overlap |
   | `open: true` | where its place does | a block whose size is all that says which fields it has |
 
-- **The first two are closed:** bytes after the end are not the struct's, and are an error if its place is larger. **An open one can hold more than its fields,** such as those of a later version.
+- **All but an open one are closed:** bytes after the end are not the struct's, and are an error if its place is larger. **An open one can hold more than its fields,** such as those of a later version.
 - **Fields can overlap, and there can be holes, at the end too.** Nothing needs a field for padding, and a format of which only a part is known can be written down as it is. So a field that should have moved when another grew, and did not, is not caught. Where fields overlap, writing one changes the others.
-- **A field without a place is for the layout.** It never means "after the one before", and the order of the fields means nothing, but where the declaration says so: in [a function](#fields-in-order), and in `packed`.
+- **The order in which the fields are written counts.** JavaScript puts a name that is a number first, wherever it is written, so that is an error for a field without an `at`.
 - **A struct type is a class.** `new Point(bytes)` is a view, `class Vector extends Point { … }` adds members to it, and it is a type like any other, `Point.at(4)`. It is not called without `new`. A struct nested in another is a plain view, not an instance of a class that extends its type's.
 - **It needs no name.** One used once can be written where it is used.
 
-### Fields in order
+### Fields that depend on others
 
-**A struct that is given a function has its fields in order:** each starts where the one written before it ends, and the struct ends where the last one does. The function is run once, when the struct is declared.
+**A struct can be given a function, whose `e` makes fields that others can depend on.** The rest is as in any struct. The function is run once, when the struct is declared.
 
 ```ts
 const Chunk = struct((e) => {
@@ -117,7 +101,8 @@ const Chunk = struct((e) => {
 Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 ```
 
-- **What `e` makes stands for one field,** so others can depend on it: the function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(u8, { value: 1 })` says more of it.
+- **What `e` makes is one field, of that struct.** The function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(u8, { value: 1 })` says more of it.
+- **It is of no other struct.** Each has its own `e`, so where one is declared inside another, it is plain whose field each one is. To put a field in a struct that it was not made for is an error, and so is to depend on one there, or to give one two names. That is what `e.field` is for: a `field` that belonged to nothing could be put in two structs, and would then say nothing of which one is meant.
 - **Where a field takes a number, it takes a field that holds one,** if that is before it. It can be any number of fields before, and cross others of the same kind. More than one can take the same.
 
   |  | What the number says |
@@ -143,10 +128,9 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 
 - **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
-- **A field with an `at` is there,** and the one after it starts where that ends. So there can be holes, and fields that overlap, such as the two halves of a byte.
-- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, and a field that does not say where it ends.
+- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, and a field that nothing says the size of.
+- **`e.space` is the size of the struct,** for one that is open or has a `size`. It is known before any field is. `e.field(bytes, { to: e.space })` takes the rest.
 - **`finish` is a second argument,** `struct((e) => …, { finish })`. TypeScript knows the fields only when it is through with the function, so one that the function gave could not have the type of its view.
-- **It has no layout.** For places that are counted from the end, a struct needs [one](#layouts), and is declared with an object.
 
 **A field's type can depend on the fields before it.** Then `e.field` is given a function, in place of a type:
 
@@ -160,51 +144,9 @@ const Option = struct((e) => {
 
 - **`get` gives what a field holds.** The function runs for each struct, and `kind` is the same in all of them, so it is not a value.
 - **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
-- **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. A value for a field that is `none` is an error.
+- **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. If it is a number that something else is said by, it has to be right, since the type went by it. A value for a field that is `none` is an error.
 - **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.
 - **It takes `size`, `length`, `to` and `at` too,** which can only be other fields. If one of those is `none`, it says nothing.
-
-### Rules that place fields
-
-**A rule is a function that takes fields, and gives them with their places, and the size of them all.** That is what an object for `struct` has, so `struct` knows no rules. `packed` is the only one so far: each field starts where the one before it ends.
-
-```ts
-const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 bytes
-```
-
-- **What it gives is plain data,** so the places can be looked at, and the struct has a known size, and can be the item of an array.
-- **It can be the start of a struct,** whose layout places the rest:
-
-  ```ts
-  const head = packed({ kind: u8, length: u16 })
-  const Message = struct({
-    fields: { ...head.fields, data: bytes },
-    layout: ({ fields: { length, data } }) => data.place({ at: head.size, size: length.value }),
-  })
-  ```
-
-- **It takes fields whose size is always the same.** For others, give `struct` [a function](#fields-in-order). It goes on from a field with an `at`, as that does.
-- **The order in which the fields are written counts here.** JavaScript puts a name that is a number first, wherever it is written, so that is an error.
-- **C's rules, and WGSL's,** can be functions like it, once a type says its alignment: see [later](later.md#the-layouts-of-c-and-wgsl).
-
-### Layouts
-
-A struct's `layout` places the fields that do not say where they are.
-
-- **It is given the struct's fields,** by name. One that has a place has `at` and `end`, from the start of the struct. One that is a value has that as its `value`, and one that is a struct has its `fields`. An optional field that is not there is `undefined`.
-- **`place` takes what the type does not say:** `at`; the `size`, or `to`, where it ends; and a list's `length` and `stride`. These are what a field's options take, and work the same way. It gives the field with its place, so parts that each give their own size are placed one after another.
-- **It lays out the items of nested arrays too,** with `of`:
-
-  ```ts
-  layout: ({ fields: { width, height, rows } }) =>
-    rows.place({ at: 8, length: height.value, of: { length: width.value } }),
-  ```
-
-- **It gives where the struct ends,** unless the struct is open or has a `size`: anything with an `end`, such as the last field. Then it is given `space` too, the struct's size.
-- **It must place every field that is left to it,** but for an optional one, which is there if it does.
-- **It reads fields, and no other bytes,** so there is nothing to read before it has a place.
-- **`alloc` runs the same layout.** Making a struct is reading one from bytes that are 0, where each value that is given is written as soon as its field has a place. So making a struct cannot disagree with reading it. A layout can run more than once, and must do the same each time for the same values.
-- **A view keeps the layout it is made with,** whatever is written later. Write a count of 3 where there were 2, and the view has 2 items still, inside the same bounds. View the bytes again for the new layout. So fields that a layout depends on can be written like any other.
 
 ### Open structs
 
@@ -221,14 +163,15 @@ const Profile = struct({
 })
 ```
 
-- **An optional field that says where it is is there if all of it fits.** One without a place is there if the layout places it, for a rule that takes more than that. When the results are at the end, and what is before them depends on how many there are:
+- **An optional field is there if all of it fits.** Where a format has a rule that takes more than that, `none` and `e.space` say it. Here the results are at the end, and whether there is a heading before them depends on how many there are:
 
   ```ts
-  layout({ fields: { count, mounting, results }, space }) {
-    const at = space - 2 * count.value
-    if (12 <= at) mounting.place.at(8)
-    results.place({ at, length: count.value })
-  }
+  const Profile = struct((e) => {
+    const count = e.field(u16)
+    const heading = e.field((get) => (get(e.space) - 2 * get(count) < 6 ? none : f32))
+    const results = e.field(array(u16), { length: count })
+    return { open: true, fields: { count, heading, results } }
+  })
   ```
 
 - **Something must say its size:** its place, an array's stride, a field that says it, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
@@ -256,19 +199,14 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 | `done` | there are no more, and where they end  |
 | `more` | how many bytes it takes to tell        |
 
-- **A step keeps nothing.** A cursor is a position, a count, and the item before. So a step can be taken again from the same cursor once there are more bytes, and a stream need not keep the items it has given. What `more` means is for its caller to say: a loop throws, and a stream waits.
+- **A step keeps nothing.** A cursor is a position, a count, and whether the item before was the last. So a step can be taken again from the same cursor once there are more bytes, and a stream need not keep the items it has given. What `more` means is for its caller to say: a loop throws, and a stream waits.
 - **What is wrong with an item is an error when it is reached,** and not when the view is made, if the sequence has a size. Without one, making the view goes through the items to find where they end. `check` goes through them all.
-- **`next` says where the item after another starts,** or `undefined`, if that was the last: `({ end, fields: { kind } }) => (kind.value === 0 ? undefined : { at: end })`. It is told of the item before, and of nothing else. It cannot go back, so a sequence always ends, and can be read from a stream.
-- **Bytes after the last item are not an error, and not part of the sequence.** There are some if it ends before its place does, and `remainder(view.options)` gives them. If `next` ends it, the format allows that, as TCP's options do, which are padded. If a `length` does, the format has said two things that do not agree, so `check` reports it.
+- **`until` says whether an item is the last:** `({ kind }) => kind === 0`. It is given what going through the sequence gives, a view or a value, and nothing of the items before.
+- **Bytes after the last item are not an error, and not part of the sequence.** There are some if it ends before its place does, and `remainder(view.options)` gives them. If `until` ends it, the format allows that, as TCP's options do, which are padded. If a `length` does, the format has said two things that do not agree, so `check` reports it.
 
 ### How many bytes, and how many items
 
-Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is:
-
-|                | From another field                  | From a layout                  |
-| -------------- | ----------------------------------- | ------------------------------ |
-| Its size       | `{ size: bytes }`, or `{ to: end }` | `place({ at, size })`, or `to` |
-| How many items | `{ length: count }`                 | `place({ at, length })`        |
+Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is: `{ size: bytes }`, or `{ to: end }`, says the first, and `{ length: count }` the second.
 
 - **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
 - **There is no type for something with its size before it.** The size is a field like any other, so it can be read, and it is in the value: a list of texts reads as `[{ size: 1, text: "a" }]`, and not as `["a"]`. A format that has many of them can have a function that makes such a struct of any type:
@@ -328,11 +266,11 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.encode(value)` | a value | new bytes | as `write` does |
 
 - **A type offers what all that is in it does.** Structs and lists can be viewed. A struct with a field that cannot be written has no `write` or `encode`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
-- **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, whose layout stays. `write` takes the layout from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
+- **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
 - **Fixed values and those of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
-- **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since a layout can run more than once.
+- **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since it can take more than one try to find how many bytes that is.
 - **What no field covers is not in a value.** Holes, and bytes after the last item of a sequence, are 0 when it is written.
-- **`toObject(view)` and `assign(view, values)` are ordinary functions,** which use a struct's properties and know nothing of layouts, so they work on a struct from `defineStruct` too.
+- **`toObject(view)` and `assign(view, values)` are ordinary functions,** which use a struct's properties and know nothing of types, so they work on a struct from `defineStruct` too.
 
 ### Making and checking structs
 
@@ -344,10 +282,12 @@ update(p) // writes the checksum
 check(p) // [], or the paths of the fields that do not hold what they should: ["version", "sum"]
 ```
 
-- **`alloc` takes any of the values that `encode` does,** and gives a view. Those that the layout depends on have to be there, since the view keeps its layout: one that is left out is 0. So a count without its items is a struct to fill in, and items without their count are an error.
+- **Making a struct is reading one from bytes that are 0,** where each value that is given is written as soon as its field has a place. So making one cannot disagree with reading it.
+- **`alloc` takes any of the values that `encode` does,** and gives a view. A count without its items is a struct to fill in, with room for as many.
+- **A view keeps its fields where they were when it was made,** whatever is written later. Write a count of 3 where there were 2, and the view has 2 items still, inside the same bounds. View the bytes again to see what they say now. So a number that others depend on can be written like any other.
 - **An open struct needs a size,** which is the second argument: `Profile.alloc({ count: 3 }, 22)`.
 - **`update` writes what is in nested structs first,** and then what the struct's own `finish` gives, which sees the struct as it is before that. So if one of the values it gives depends on another, it has to work out both. `check` reports it if it does not.
-- **`update` can write a field that the layout depends on.** The view keeps its layout then too, so what it wrote may not be one that can be read: `Packet.view(structBytes(p))` tells.
+- **`update` can write a number that others depend on.** The view keeps its fields where they are then too, so what it wrote may not be one that can be read: `Packet.view(structBytes(p))` tells.
 
 ### Exact, or by prefix
 
@@ -364,7 +304,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 ```
 
 - **It is a layer on top,** and uses two functions of a type: `read`, and `measure`.
-- **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first value a layout reads that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
+- **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first number that something depends on and that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
 - **`input.readItems(Options)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
 - **An open struct cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Profile)` waits for the end.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
@@ -377,10 +317,9 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 
 ## Types in TypeScript
 
-What a type reads as follows from its declaration, with nothing written twice: `u16` reads as a number, so a struct with a field of it has a number there, and so does its `layout`, its `finish`, and what `encode` takes.
+What a type reads as follows from its declaration, with nothing written twice: `u16` reads as a number, so a struct with a field of it has a number there, and so does its `finish`, and what `encode` takes.
 
-- **What a field says is part of its type.** So a layout can place only the fields that have no place. That it gives a size to one that needs it is checked when it runs.
-- **TypeScript cannot see that a layout forgets a field,** which is a `TypeError` when a struct is read or made.
+- **Whose field each one is, TypeScript does not know.** Using one in another struct is an error when that is declared. So is a field that nothing says the size of.
 - **A schema file that a package publishes** has to write out the types of its exports if `isolatedDeclarations` is on, as this package's build has. These are too long to write by hand, so for now such a package needs that off.
 
 ## Decisions
@@ -388,23 +327,22 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Topic | Decision |
 | --- | --- |
 | Declaring types | **In JavaScript, as values** (see [Types](#types)). JSON was tried, with functions that it named (last in commit `ec6301c`), and before that, combinators in a scope (last in `78d100a`), where a field was a function of the ones before it. |
-| Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A layout cannot do it: it is given what a number holds, so it goes only from numbers to places. A second hook, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
+| Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
-| Which fields a layout is for | **As few as can be.** None of the six formats needs one. A layout goes one way, so whoever makes a struct has to give each number that it reads. It is given the fields as an argument, where a function has them in variables, which have their types already. |
+| What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. `e.space` is for what is counted from the end. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
+| Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
-| Places that a rule gives | **Worked out before `struct`,** and not by a rule given as its `layout`, which would run for every view, and leave the struct without a known size. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
-| Who places a field | **Its struct,** in one function for all of them. A function for each field and one for the struct's size were tried on IPv4, TCP and TLS: a layout was spread over many small functions, and the library had to sort them and find circles. |
-| Where a struct ends | **It says so,** or is open. Working it out from the furthest field would hide a hole at the end. |
-| Fields that set the layout | **Like any other,** and a view keeps the layout it was made with. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
+| Where a struct ends | **Where its last field does,** or it says so, or is open. A hole at the end is there only if a `size` says so. |
+| Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |
-| Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its layout reads its own fields, and those of the structs in it. |
+| Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its fields depend on each other, and not on what is in the structs among them. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring` with a `size` of 16 is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
-| Conditional members | **The member is always there, and its type depends on a value read earlier** (Kaitai's `switch-on`, and its `if`): [`e.field`](#fields-in-order) is given a function, and `none` is the type of one that is absent. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried, and took too much to declare. |
+| Conditional members | **The member is always there, and its type depends on a value read earlier** (Kaitai's `switch-on`, and its `if`): [`e.field`](#fields-that-depend-on-others) is given a function, and `none` is the type of one that is absent. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried, and took too much to declare. |
 | Checks when a view is made | **Bounds only.** What to do about a wrong checksum or magic number is the caller's decision. |
 | `defineStruct` | **Kept as it is, beside this.** Whether it should one day be built on this is open ([question 9](later.md#not-decided-yet)). |
 | Recursion | A type that contains itself is not supported yet: reading one needs a limit on its depth for data that is not trusted. |
-| Order of work | The packed layout first. Then C and WGSL layout rules. Kaitai import last: it needs bitfields and parameters. |
+| Order of work | Fields one after another first. Then C and WGSL layout rules. Kaitai import last: it needs bitfields and parameters. |
 
 ## The draft
 

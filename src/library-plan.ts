@@ -17,13 +17,17 @@ export const TYPE: unique symbol = Symbol("structview.type")
  */
 export interface FieldInfo<D, P> {
   readonly plan: Plan
-  /** Where it starts in its struct. Without one, the layout says. */
+  /** Where it starts in its struct. Without one, where the field before it ends. */
   readonly at?: number | undefined
   readonly optional?: boolean | undefined
   /** What other fields say of it: its place, or how large something is */
   readonly links?: readonly Link[] | undefined
   /** What its size is a multiple of, when a field that says it is written */
   readonly align?: number | undefined
+  /** What stands for the struct that it was made for, and is only for: a type's `at` gives none */
+  readonly owner?: object | undefined
+  /** Whether it stands for the size of that struct */
+  readonly isSpace?: boolean | undefined
   /** Gives its type, in place of `plan`, from the fields before it */
   readonly choose?: Hook | undefined
   /** For TypeScript alone: it is not there */
@@ -85,9 +89,6 @@ export interface StructPlan extends Base {
   readonly extents: readonly Extent[] | undefined
   /** Whether it ends where its place does, whatever its fields take of that */
   readonly isOpen: boolean
-  /** Whether a field without an `at` starts where the one before it ends, as the struct does */
-  readonly isRow: boolean
-  readonly layout: Hook | undefined
   readonly finish: Hook | undefined
 }
 /** Items at equal distances, so that where each one is follows from its index */
@@ -105,14 +106,16 @@ export interface SequencePlan extends Base {
   readonly item: Plan
   readonly each: Plan
   readonly length: number | undefined
-  /** Says where the item after another starts, or that there is none */
-  readonly next: Hook | undefined
+  /** Whether an item is the last */
+  readonly until: Until | undefined
 }
 export type ListPlan = ArrayPlan | SequencePlan
 /** What there is a view of */
 export type ViewedPlan = StructPlan | ListPlan
 export type Plan = BasicPlan | ViewedPlan
 
+/** Given where the list is, and the item in it */
+export type Until = (list: never, item: never) => boolean
 type Hook = (...args: any[]) => unknown
 
 /** A field of a struct */
@@ -125,8 +128,8 @@ export interface Entry extends Omit<FieldInfo<unknown, unknown>, "links"> {
   readonly links: readonly EntryLink[]
 }
 export interface EntryLink extends Pick<Link, "says" | "depth"> {
-  /** The index of the field that says it */
-  readonly number: number
+  /** The index of the field that says it: `undefined` for the size of the struct */
+  readonly number: number | undefined
 }
 /** Where something is, from the start of what it is in */
 export interface Extent {
@@ -149,7 +152,7 @@ export function takesRest(plan: Plan): boolean {
   if (plan.fixedSize !== undefined) return false
   if (plan.kind === "basic") return true
   if (plan.kind === "struct") return plan.isOpen
-  return plan.length === undefined && !(plan.kind === "sequence" && plan.next !== undefined)
+  return plan.length === undefined && !(plan.kind === "sequence" && plan.until !== undefined)
 }
 
 /** The items of a list, or of those in them */
@@ -203,7 +206,10 @@ export function say(plan: Plan, more: Params): Plan {
   return settle({ ...plan, said })
 }
 
-/** By name, since layouts do this each time they place a field: a spread is several times slower */
+/**
+ * By name, since this is done each time that another field says a size: a spread is several times
+ * slower
+ */
 const merge = (old: Params, more: Params): Params => ({
   value: more.value === undefined ? old.value : more.value,
   size: more.size ?? old.size,
@@ -215,7 +221,7 @@ const merge = (old: Params, more: Params): Params => ({
 
 /** @param more What a field says beside its type */
 export function fieldOf(
-  { plan, choose }: FieldInfo<unknown, unknown>,
+  { plan, choose, owner }: FieldInfo<unknown, unknown>,
   { at, to, align, optional, ...more }: FieldParams,
 ): FieldInfo<unknown, unknown> {
   const links: Link[] = []
@@ -229,6 +235,11 @@ export function fieldOf(
     const number = type[FIELD]
     if (number.choose === undefined && number.plan.kind !== "basic") {
       throw new TypeError(`The ${says} of ${nameOf(plan)} is a field that does not hold a number`)
+    }
+    if (number.owner === undefined || number.owner !== owner) {
+      throw new TypeError(
+        `The ${says} of ${nameOf(plan)} is a field that was not made by the "e" of the same struct`,
+      )
     }
     links.push({ says, number, depth })
     return undefined
@@ -257,6 +268,7 @@ export function fieldOf(
   return {
     plan: said,
     choose,
+    owner,
     at: place,
     optional,
     align,
@@ -372,9 +384,9 @@ export function arrayPlan(item: Plan): Plan {
   return settle({ ...nothingSaid(), ...list, kind: "array", expects })
 }
 
-export function sequencePlan(item: Plan, next: Hook | undefined): Plan {
+export function sequencePlan(item: Plan, until: Until | undefined): Plan {
   // That its items fill its place is something to expect too, if both say how long it is
-  const list = { length: undefined, item, each: item, next }
+  const list = { length: undefined, item, each: item, until }
   return { ...nothingSaid(), ...list, kind: "sequence", expects: true }
 }
 
@@ -387,46 +399,49 @@ export interface StructOptions {
   readonly fields: FieldsInfo
   readonly size?: number | undefined
   readonly open?: boolean | undefined
-  readonly layout?: Hook | undefined
   readonly finish?: Hook | undefined
 }
 
-/** @param places For fields in order: where each one is, if that is always the same */
+/** @param owner For one that is given a function: what its fields were made for */
 export function structPlan(
-  { fields, size, open, layout, finish }: StructOptions,
-  places?: readonly (number | undefined)[],
+  { fields, size, open, finish }: StructOptions,
+  owner?: object,
 ): StructPlan {
   const isOpen = open === true
-  const isRow = places !== undefined && size === undefined
-  if (!isRow && ((isOpen && size !== undefined) || (!isOpen && (size ?? layout) === undefined))) {
-    throw new TypeError(
-      'Something must say where a struct ends: its "size", its "layout", or its place, if it is "open"',
-    )
-  }
+  if (isOpen && size !== undefined) throw new TypeError("A struct with a size is not open")
   const id = {}
   const names = Object.keys(fields)
   const infos = names.map((name) => infoOf(name, fields[name]))
+  for (const [i, info] of infos.entries()) {
+    if (info.owner === undefined) continue
+    if (info.owner !== owner || info.isSpace === true) {
+      throw new TypeError(`${names[i]} is a field that was made for another struct`)
+    }
+    if (infos.indexOf(info) !== i) {
+      throw new TypeError(`${names[i]} is the same field as ${names[infos.indexOf(info)]}`)
+    }
+  }
+  /** Where the last field ends, if that is always the same */
+  let last: number | undefined = 0
   const entries = infos.map((info, index): Entry => {
     const { optional, choose, align } = info
-    const at = places === undefined ? info.at : places[index]
     const name = names[index]!
+    // JavaScript puts these first, wherever they are written
+    if (info.at === undefined && /^(0|[1-9]\d*)$/.test(name)) {
+      throw new TypeError(`${name} is a number, so its order is lost`)
+    }
+    // What depends on another field is not placed before that is read
+    const isFree = choose !== undefined || info.links !== undefined
+    const at: number | undefined = isFree ? undefined : (info.at ?? last)
+    const { fixedSize } = info.plan
+    const isKnown = at !== undefined && fixedSize !== undefined && optional !== true
+    last = isKnown ? at + fixedSize : undefined
     const plan = asField(info.plan, { name, struct: id })
-    if (places === undefined && (info.links || choose)) {
-      throw new TypeError(
-        `${name} depends on another field, which is for a struct that is given a function`,
-      )
+    const links = linksIn(infos, names, index)
+    if (!isOpen && size === undefined && links.some(({ number }) => number === undefined)) {
+      throw new TypeError(`${name} depends on the size of its struct, which must be open`)
     }
-    return {
-      name,
-      index,
-      at,
-      optional,
-      choose,
-      align,
-      info,
-      plan,
-      links: linksIn(infos, names, index),
-    }
+    return { name, index, at, optional, choose, align, info, plan, links }
   })
   const extents = entries.flatMap(({ at, optional, plan: { fixedSize } }) => {
     if (at === undefined || fixedSize === undefined || optional === true) return []
@@ -438,10 +453,8 @@ export function structPlan(
     said: {},
     entries,
     extents: extents.length === entries.length ? extents : undefined,
-    fixedSize: size,
+    fixedSize: isOpen ? undefined : (size ?? last),
     isOpen,
-    isRow,
-    layout,
     finish,
     expects: finish !== undefined || entries.some((e) => e.plan.expects),
   }
@@ -455,15 +468,6 @@ function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<
   return field[FIELD]
 }
 
-/** The index of the field that others mean: one that has two names is not one field */
-export function indexOfField(
-  infos: readonly (FieldInfo<unknown, unknown> | undefined)[],
-  info: FieldInfo<unknown, unknown>,
-): number | undefined {
-  const index = infos.indexOf(info)
-  return index < 0 || infos.includes(info, index + 1) ? undefined : index
-}
-
 /** The links of a field, which must be to fields before it */
 function linksIn(
   infos: readonly FieldInfo<unknown, unknown>[],
@@ -471,10 +475,10 @@ function linksIn(
   index: number,
 ): readonly EntryLink[] {
   return (infos[index]!.links ?? []).map(({ says, number, depth }): EntryLink => {
-    const from = indexOfField(infos, number)
-    if (from === undefined) {
-      throw new TypeError(`The ${says} of ${names[index]} is not one field of its struct`)
-    }
+    if (number.isSpace === true) return { says, number: undefined, depth }
+    const from = infos.indexOf(number)
+    if (from < 0)
+      throw new TypeError(`The ${says} of ${names[index]} is a field that is not in its struct`)
     if (index < from) {
       throw new TypeError(`${names[index]} must be after ${names[from]}, which is read first`)
     }
@@ -482,67 +486,19 @@ function linksIn(
   })
 }
 
-interface Row {
-  /** Where each field is, if that is always the same */
-  readonly places: readonly (number | undefined)[]
-  /** Where the last one ends, if that is */
-  readonly size: number | undefined
-}
-
-/** Where fields are that each start where the one before them ends, unless they have an `at` */
-function inOrder(fields: FieldsInfo): Row {
-  let size: number | undefined = 0
-  const places = Object.entries(fields).map(([name, field]) => {
-    // JavaScript puts these first, wherever they are written
-    if (/^(0|[1-9]\d*)$/.test(name))
-      throw new TypeError(`${name} is a number, so its order is lost`)
-    const info = infoOf(name, field)
-    // What depends on another field is not placed before that is read
-    const isFree = info.choose !== undefined || info.links !== undefined
-    const at = isFree ? undefined : (info.at ?? size)
-    const { fixedSize } = info.plan
-    size = at === undefined || fixedSize === undefined ? undefined : at + fixedSize
-    return at
-  })
-  return { places, size }
-}
-
-/** Fields one after another, and where the last one ends */
-export function packedFields(fields: FieldsInfo): {
-  readonly size: number | undefined
-  readonly fields: FieldsInfo
-} {
-  const { places, size } = inOrder(fields)
-  const placed = Object.entries(fields).map(([name, field], i) => {
-    const info = infoOf(name, field)
-    if (info.plan.fixedSize === undefined || info.links !== undefined) {
-      throw new TypeError(
-        `The size of ${name} is not always the same, so what is after it has no fixed place`,
-      )
-    }
-    return [name, { [FIELD]: { ...info, at: places[i] } }] as const
-  })
-  return { size, fields: Object.fromEntries(placed) }
-}
-
-/** A struct whose fields are one after another */
-export function rowPlan(
-  { fields, ...others }: StructOptions,
-  finish: Hook | undefined,
-): StructPlan {
-  const [other] = Object.keys(others)
-  if (other !== undefined) {
-    throw new TypeError(`A struct whose fields are in order does not take ${other}`)
-  }
-  const { size, places } = inOrder(fields)
-  return structPlan({ fields, size, finish }, places)
-}
+/** Stands for the size of a struct, where a field of it can */
+export const spaceInfo = (owner: object): FieldInfo<number, {}> => ({
+  plan: basicPlan(NONE),
+  owner,
+  isSpace: true,
+})
 
 /** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook): FieldInfo<unknown, unknown> => ({
+export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown, unknown> => ({
   // In place of that type: nothing is known of it
   plan: { ...basicPlan(NONE), fixedSize: undefined, expects: true },
   choose,
+  owner,
 })
 
 export function nameType(plan: Plan, name: string): void {
@@ -555,25 +511,17 @@ export const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan => 
 })
 
 function checkField({ plan, at, optional, links, choose }: Entry, struct: StructPlan): void {
-  if (at === undefined) {
-    if (struct.layout !== undefined) return
-    if (struct.isRow) {
-      const saysSize = links.some(({ says, depth }) => depth === 0 && says !== "at")
-      if (takesRest(plan) && !saysSize && choose === undefined) throwNoSize(plan)
-      if (optional !== true) return
-      throw new TypeError(`${nameOf(plan)} is optional, so a layout must say whether it is there`)
-    }
-    throw new TypeError(
-      `${nameOf(plan)} does not say where it is: use "at", or have a layout place it`,
-    )
-  }
-  sizeOf(at, "offset", plan)
-  if (takesRest(plan)) throwNoSize(plan)
+  const saysSize = links.some(({ says, depth }) => depth === 0 && says !== "at")
+  // One whose items say no size, until another field does
+  const isLinked = links.length > 0 && plan.said.length !== undefined
+  if (takesRest(plan) && !saysSize && !isLinked && choose === undefined) throwNoSize(plan)
   if (optional === true && (!struct.isOpen || plan.fixedSize === undefined)) {
     throw new TypeError(
-      `${nameOf(plan)} is optional, so its struct must be open, and its size always the same; or have it placed`,
+      `${nameOf(plan)} is optional, so its struct must be open, and its size always the same`,
     )
   }
+  if (at === undefined) return
+  sizeOf(at, "offset", plan)
   const end = at + (plan.fixedSize ?? 0)
   if (struct.fixedSize !== undefined && struct.fixedSize < end) {
     throw new RangeError(`${nameOf(plan)} ends at ${end}, but its struct at ${struct.fixedSize}`)
@@ -581,9 +529,7 @@ function checkField({ plan, at, optional, links, choose }: Entry, struct: Struct
 }
 
 export function throwNoSize(plan: Plan): never {
-  throw new TypeError(
-    `${nameOf(plan)} does not say where it ends: give it a size, or have it placed with one`,
-  )
+  throw new TypeError(`${nameOf(plan)} does not say where it ends: give it a size`)
 }
 
 // ---------------------------------------------------------------------------------------------

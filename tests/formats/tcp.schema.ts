@@ -16,7 +16,7 @@ export const { Tcp, Options, Option } = namespace(
       return { fields: { kind, length, data } }
     })
     const Options = sequence(Option, {
-      next: ({ end, fields: { kind } }) => (kind.value === 0 ? undefined : { at: end }),
+      until: ({ kind }) => kind === 0,
     })
     /** In bytes, though it is stored as a number of 32-bit words, in the high half of a byte */
     const dataOffset = basic({

@@ -26,7 +26,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { array, basic, none, packed, sequence, struct, type Basic } from "./library.ts"
+import { array, basic, none, sequence, struct, type Basic } from "./library.ts"
 import { FIELD, nameType } from "./library-plan.ts"
 import type { ScalarType } from "./types.ts"
 
@@ -131,7 +131,6 @@ function lengthOf(value: unknown): number {
  */
 export interface Tools {
   readonly struct: typeof struct
-  readonly packed: typeof packed
   readonly array: typeof array
   readonly sequence: typeof sequence
   readonly basic: typeof basic
@@ -180,7 +179,7 @@ const toolsOf = (numbers: Numbers): Tools => {
   }
   // Now, or a namespace that has one of them under another name would name it for everyone
   for (const [name, type] of Object.entries(types)) nameType(type[FIELD].plan, name)
-  return Object.freeze({ struct, packed, array, sequence, basic, none, ...types })
+  return Object.freeze({ struct, array, sequence, basic, none, ...types })
 }
 
 /** The tools for a little-endian format */

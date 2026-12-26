@@ -16,7 +16,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 | Topic | Decision |
 | --- | --- |
-| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which a function can work out, as [`packed`](combinators.md#rules-that-place-fields) does: it takes fields, and gives them with the `at` of each and a `size`. So the core knows no language's rules. How is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to ordinary types (see [Kaitai import](#kaitai-import)). |
+| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which a function can work out: it takes fields, and gives them with the `at` of each and a `size`. So the core knows no language's rules. How is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to ordinary types (see [Kaitai import](#kaitai-import)). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
 | C layout | C's own rules, with GCC and Clang's `packed` and C's `alignas`, for members and for whole structs. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | WGSL's own rules, with `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
@@ -41,16 +41,16 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 
 | Kaitai | Here |
 | --- | --- |
-| `seq` | `fields`, each with its offset worked out if it is fixed, and else placed by the layout |
-| `size`, `repeat: expr`, `repeat: eos` | a region: the `size` or `length` that the layout gives, or the rest |
+| `seq` | `fields`, each with its offset worked out if it is fixed, and else after the one before it |
+| `size`, `repeat: expr`, `repeat: eos` | a region: a field that says its `size` or `length`, or the rest |
 | `size` with `type` (a substream) | a field with a `size` whose type is a struct; `_io` is the region |
-| `pos` instances | fields that the layout places |
+| `pos` instances | fields with an `at`, which can be another field |
 | the size of a type given by its parent | the region holding it |
 | `contents` | a fixed `value` |
 | `valid` | a fixed `value`, or `finish` |
-| value instances | worked out in the layout, if it reads them; else a getter on a class |
+| value instances | worked out in the function that chooses a type, if that reads them; else a getter on a class |
 | `switch-on`, `if` | tagged unions |
-| `_parent`, `_root` | the layout of the outer struct, which places what depends on them; [not all of them](#not-decided-yet) |
+| `_parent`, `_root` | the outer struct, where a field can depend on them; [not all of them](#not-decided-yet) |
 | `strz`, `str` with `encoding` | basic types without a size, one for each encoding |
 | expressions | functions, compiled by the importer with Kaitai's semantics (`/` and `%` round toward negative infinity) |
 
@@ -99,7 +99,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 ## Not decided yet
 
 1. **Tagged unions, when no case matches:** the view fails when it is made, the member is absent, or a default case reads it. A case for any other tag overlaps the literal cases, so where one exists, checking the tag cannot narrow the member to one case.
-2. **How `finish` finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again, though the layout has. It could be given the fields as the layout is, with their places.
+2. **How `finish` finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again. It could be given the places of the fields too.
 3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. Proposed: a function of a basic type that finds how many bytes its value takes. That could be for numbers of a variable size too, and for a text whose size is right before it, which would make a list of those read as `["a", "bc"]`.
 5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
@@ -112,15 +112,16 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.
 
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a packed struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
-7. **How the layout rules of a language are given,** such as C's or WGSL's. Each is a function that gives what `struct` takes, as `packed` does. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
+7. **How the layout rules of a language are given,** such as C's or WGSL's. Each is a function that gives what `struct` takes: a `size`, and fields that have an `at`. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
 11. **Numbers that nobody wants to see.** The size of something is in its value, as a field. One could be left out of what `read` gives, since `encode` does not need it.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-14. **Whether `layout` stays.** Only places that are counted from the end of a struct need it: a way to say those in a function would do without it, without `packed`, and without a `field` beside `e.field`.
-15. **Names:** `namespace`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
+14. **Fields counted from the end.** `{ to: e.space }` takes the rest, but a checksum after it, whose place is 4 bytes before the end, takes a function: `e.field((get) => array(u8, { length: get(e.space) - 5 }))`.
+15. **Names:** `namespace`, `value`, `finish`, `open`, `space`, `until`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
-17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.
+17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be an option of its field.
 18. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.
+19. **Numbers in a nested struct that others depend on,** such as the length in a header that many messages start with. Fields that are `static`, and so are part of what a struct shows to the one it is in, could say which of them can be used. It is not needed yet: until then, the header's fields can be written in the struct itself, or the program that uses the types can check that the two agree.

@@ -19,7 +19,7 @@ import {
   type Plain,
 } from "#src/mod.ts"
 import { le } from "#src/library-tools.ts"
-import { field, namespace } from "#src/library.ts"
+import { namespace } from "#src/library.ts"
 import { check, update } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
@@ -29,26 +29,21 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
     const Point = struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } })
     const Points = array(Point, { length: 2 })
     const Wide = struct({ size: 16, fields: { y: f64.at(0), x: f64.at(8) } })
-    const Shape = struct({
-      open: true,
-      fields: {
-        count: u8.at(0),
-        origin: Point.at(1),
-        points: array(Point),
-        big: u64,
-        tags: array(u16, { length: 2 }),
-        name: cstring,
-        raw: bytes,
-        more: field(u8, { optional: true }),
-      },
-      layout({ fields: { count, origin, points, big, tags, name, raw, more }, space }) {
-        const f1 = points.place({ at: origin.end, length: count.value })
-        const f2 = big.place({ at: f1.end })
-        const f3 = tags.place({ at: f2.end })
-        const f4 = name.place({ at: f3.end, size: 4 })
-        const { end } = raw.place({ at: f4.end, size: 2 })
-        if (end < space) more.place({ at: end })
-      },
+    const Shape = struct((e) => {
+      const count = e.field(u8)
+      return {
+        open: true,
+        fields: {
+          count,
+          origin: Point,
+          points: e.field(array(Point), { length: count }),
+          big: u64,
+          tags: array(u16, { length: 2 }),
+          name: e.field(cstring, { size: 4 }),
+          raw: e.field(bytes, { size: 2 }),
+          more: e.field(u8, { optional: true }),
+        },
+      }
     })
     const Packet = struct({
       size: 3,

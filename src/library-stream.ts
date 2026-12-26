@@ -119,11 +119,7 @@ export class StreamReader {
       const { buffer, byteOffset, byteLength } = this.#bytes
       const dataView = new DataView(buffer, byteOffset, byteLength)
       const taken = step(plan, { dataView, byteOffset: -cursor.at }, cursor)
-      if (taken.kind === "done") {
-        // Its `next` can end it after some padding
-        this.#bytes = this.#bytes.subarray(taken.end - cursor.at)
-        return
-      }
+      if (taken.kind === "done") return
       if (taken.kind === "item") {
         const { next } = taken
         const { at } = taken.part

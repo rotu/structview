@@ -297,7 +297,7 @@ function endOf(list: ListFrame): number {
 
 /**
  * The bytes that a sequence was given and that are not part of it: those after its last item, if
- * its length or its `next` ends it before its place does. It goes through the items to find out.
+ * its length or its `until` ends it before its place does. It goes through the items to find out.
  *
  * @throws {RangeError} If the items are not what they should be
  */
@@ -364,9 +364,9 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
   if (!plan.expects) return
   if (plan.kind !== "struct") {
     const list = frame as ListFrame
-    // How many items a sequence has, and its size, if both are said. One that `next` ends says
+    // How many items a sequence has, and its size, if both are said. One that `until` ends says
     // itself what is not part of it.
-    if (plan.kind === "sequence" && plan.length !== undefined && plan.next === undefined) {
+    if (plan.kind === "sequence" && plan.length !== undefined && plan.until === undefined) {
       const isMet = () => endOf(list) === list.byteLength
       yield { path: prefix.slice(0, -1), isMet, write() {} }
     }
@@ -443,7 +443,8 @@ export function check(view: Struct): string[] {
 /**
  * Write every field whose value is fixed, or given by the `finish` of the struct it is in: that of
  * a struct in another first. It sees the struct as it is before anything it gives is written. If
- * what it writes changes the layout, that of `view` stays: view the bytes again.
+ * what it writes says where other fields are, `view` still has them where they were: view the bytes
+ * again.
  *
  * @returns `view`
  * @throws {TypeError} As `check` does, or if `finish` gives what is not a field

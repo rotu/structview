@@ -2,8 +2,8 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Bitmap, Bgr } = namespace(le, ({ struct, packed, array, u8, u16, u32, i32 }) => {
-  const Bgr = struct(packed({ b: u8, g: u8, r: u8 }))
+export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32 }) => {
+  const Bgr = struct({ fields: { b: u8, g: u8, r: u8 } })
   const Bitmap = struct((e) => {
     const pixel_offset = e.field(u32)
     const width = e.field(i32)
