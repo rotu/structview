@@ -4,6 +4,7 @@
  *   (`check` and `update`)
  */
 
+import { assign } from "./copy.ts"
 import { Struct, structBytes } from "./core.ts"
 import {
   DATAVIEW as importedDATAVIEW,
@@ -30,6 +31,7 @@ import {
 import {
   contentOf,
   fit,
+  isNone,
   nameOf,
   writeValue,
   type ArrayPlan,
@@ -138,8 +140,10 @@ function memberOf({
   index,
   at,
   optional,
+  choose,
   plan,
 }: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
+  if (choose !== undefined) return chosenMember(name, index)
   const content = contentOf(plan)
   if (content.kind !== "basic") {
     const { make } = viewsOf(content)
@@ -170,6 +174,32 @@ function memberOf({
         type.set!(dataView, byteOffset + part.at, value, part.size)
       },
     }),
+  }
+}
+
+/** A member whose type is not the same in every struct */
+function chosenMember(
+  name: string,
+  index: number,
+): PropertyDescriptor & ThisType<Framed<StructFrame>> {
+  const read = (frame: StructFrame) => {
+    const part = frame.parts[index]!
+    return itemReader(part.plan!)(frame, part)
+  }
+  return {
+    get() {
+      return read(this[FRAME])
+    },
+    set(value: unknown) {
+      const frame = this[FRAME]
+      const { plan, at, size } = frame.parts[index]!
+      const content = contentOf(plan!)
+      // Others are changed in place, as `assign` does for those that cannot be set
+      if (content.kind !== "basic") assign(read(frame) as Struct, value as object)
+      else if (canSet(content)) {
+        content.type.set!(frame.dataView, frame.byteOffset + at, value, size)
+      } else throw new TypeError(`${name} cannot be set`)
+    },
   }
 }
 
@@ -353,7 +383,7 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
   const { parts } = frame as StructFrame
   for (const { name, index, plan: field } of plan.entries) {
     const part = parts[index]
-    if (part !== undefined) yield* expectedIn(field, frame, part, prefix + name)
+    if (part !== undefined) yield* expectedIn(part.plan ?? field, frame, part, prefix + name)
   }
   if (plan.finish === undefined) return
   const view = viewsOf(plan).make(frame)
@@ -363,13 +393,15 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
   }
   for (const [name, value] of Object.entries(values)) {
     const e = plan.entries.find((entry) => entry.name === name)
-    if (e?.plan.kind !== "basic") {
+    const part = e && parts[e.index]
+    const own = part?.plan ?? e?.plan
+    if (own?.kind !== "basic") {
       throw new TypeError(
         `The finish of ${nameOf(plan)} gives ${name}, which is not a field with a value`,
       )
     }
-    const part = parts[e.index]
-    if (part !== undefined) yield expectedValue(e.plan, placeIn(frame, part), prefix + name, value)
+    if (part !== undefined && !isNone(own))
+      yield expectedValue(own, placeIn(frame, part), prefix + name, value)
   }
 }
 

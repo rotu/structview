@@ -20,12 +20,12 @@ export const { ClientHello, Extension } = namespace(
     const opaque = sized(u8, bytes)
     const Extension = struct(() => ({ fields: { type: u16, data: sized(u16, bytes) } }))
     const ClientHello = struct(
-      () => ({
+      (e) => ({
         fields: {
-          type: u8.field({ value: 1 }),
+          type: e.field(u8, { value: 1 }),
           length: u24,
-          legacy_version: u16.field({ value: 0x0303 }),
-          random: bytes.field({ size: 32 }),
+          legacy_version: e.field(u16, { value: 0x0303 }),
+          random: e.field(bytes, { size: 32 }),
           legacy_session_id: opaque,
           cipher_suites: sized(u16, array(u16)),
           legacy_compression_methods: opaque,

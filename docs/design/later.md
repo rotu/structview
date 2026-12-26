@@ -116,10 +116,10 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
-11. **Less to write:** a way to work a length out from what it is the length of, where that is not right before it, as `sized` and `counted` do where it is.
+11. **A number for more than one field,** such as one count for two lists. Now each number is linked to one.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-14. **A layout for a struct whose fields are in order.** Now a struct is given a function, or an object with a `layout`. The function could be given a way to register one, `e.onLayout(…)`, for the few fields whose place, stride or presence depends on a value. It is not settled which fields that would place, and TypeScript does not know the fields while the function runs, so the hook could use only those that are in variables.
+14. **Whether `layout` stays.** Only places that are counted from the end of a struct need it: a way to say those in a function would do without it, without `packed`, and without a `field` beside `e.field`.
 15. **Names:** `namespace`, `sized`, `counted`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
 17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.

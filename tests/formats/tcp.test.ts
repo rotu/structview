@@ -2,14 +2,14 @@
  * @file A TCP header, read and written through its schema file. Its options end at one that says
  *   so, or where their place does, so there can be bytes after them that are not options.
  */
-import { toObject, structBytes, structByteLength } from "#src/mod.ts"
+import { assign, toObject, structBytes, structByteLength } from "#src/mod.ts"
 import { remainder } from "#src/library-views.ts"
 import { StreamReader } from "#src/library-stream.ts"
 import { be } from "#src/library-tools.ts"
 import { check } from "#src/library-views.ts"
-import { describe, expect, test } from "vitest"
+import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
-import { Options, Tcp } from "./tcp.schema.ts"
+import { Option, Options, Tcp } from "./tcp.schema.ts"
 
 /** A header with these bytes in the place of its options, which must be whole 32-bit words */
 function header(options: readonly number[]): Uint8Array<ArrayBuffer> {
@@ -60,16 +60,30 @@ describe("TCP", () => {
 
   test("alloc makes them with padding after the last", () => {
     const options = [{ kind: 3, length: 3 }, { kind: 0 }]
-    const made = Tcp.alloc({ data_offset: 0x70, options })
-    expect(structBytes(made)).toEqual(header([3, 3, 0, 0, 0, 0, 0, 0]))
-    expect(remainder(made.options).length).toBe(4)
-    expect(toObject(made).options.length).toBe(2)
-    expect(() => Tcp.alloc({ data_offset: 0x50, options })).toThrow(RangeError)
+    expect(structBytes(Tcp.alloc({ options }))).toEqual(header([3, 3, 0, 0]))
+    const made = Tcp.alloc({ options: [...options.slice(0, 1), ...options] })
+    expect(structBytes(made)).toEqual(header([3, 3, 0, 3, 3, 0, 0, 0]))
+    expect([made.data_offset, remainder(made.options).length]).toEqual([28, 1])
+    expect(toObject(made).options.length).toBe(3)
+  })
+
+  test("an option of a kind without data has its members, and they are undefined", () => {
+    const pad = Option.view(new Uint8Array([1]))
+    expect(toObject(pad)).toEqual({ kind: 1, length: undefined, data: undefined })
+    expect(Object.keys(toObject(pad))).toEqual(["kind", "length", "data"])
+    expectTypeOf(pad.length).toEqualTypeOf<number | undefined>()
+    expect(() => assign(pad, { length: 2 })).toThrow(/not in this struct/)
+    expect(() => Option.encode({ kind: 1, data: new Uint8Array(1) })).toThrow(
+      /^data: .*not in this/,
+    )
+    const scale = Option.view(new Uint8Array([3, 3, 7]))
+    assign(scale, { data: new Uint8Array([8]) })
+    expect(structBytes(scale)).toEqual(new Uint8Array([3, 3, 8]))
   })
 
   test("encode takes the header as a value", () => {
     const options = [{ kind: 3, length: 3, data: new Uint8Array([7]) }, { kind: 0 }]
-    const bytes = Tcp.encode({ source_port: 443, data_offset: 0x60, options })
+    const bytes = Tcp.encode({ source_port: 443, options })
     expect([...bytes.subarray(0, 2), ...bytes.subarray(20)]).toEqual([1, 187, 3, 3, 7, 0])
     expect(Tcp.encode(Tcp.read(bytes))).toEqual(bytes)
   })

@@ -46,7 +46,7 @@ describe("BMP", () => {
     const bytes = bitmapBytes(pixels)
     const bmp = new Bitmap(bytes)
     expect(check(bmp)).toEqual([])
-    expect([bmp.file.file_size, bmp.info.width, bmp.info.height]).toEqual([78, 3, 2])
+    expect([bmp.file_size, bmp.width, bmp.height]).toEqual([78, 3, 2])
     expect([...bmp.rows].map((row) => [...row].map((p) => p.r))).toEqual([
       [3, 6, 9],
       [12, 15, 18],
@@ -57,7 +57,7 @@ describe("BMP", () => {
 
   test("a newer, longer info header reads as its first 40 bytes; the pixels start after it", () => {
     const bmp = new Bitmap(bitmapBytes(pixels, { headerSize: 124 })) // BITMAPV5HEADER
-    expect(bmp.info.header_size).toBe(124)
+    expect(bmp.header_size).toBe(124)
     expect(bmp.rows.item(0).item(0).b).toBe(1)
     expect(structByteLength(bmp)).toBe(14 + 124 + 2 * 12)
   })
@@ -65,13 +65,31 @@ describe("BMP", () => {
   test("an image of another depth is reported", () => {
     const bytes = bitmapBytes(pixels)
     bytes[28] = 32
-    expect(check(new Bitmap(bytes))).toEqual(["info.bits_per_pixel"])
+    expect(check(new Bitmap(bytes))).toEqual(["bits_per_pixel"])
   })
 
   test("alloc makes an image of the size given, and writes the constants", () => {
-    const bmp = Bitmap.alloc({ file: { pixel_offset: 54 }, info: { width: 2, height: 2 } })
+    const bmp = Bitmap.alloc({ width: 2, height: 2 })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect(check(bmp)).toEqual([])
+    expect(bmp.pixel_offset).toBe(54)
     expect(bmp.rows.item(1).length).toBe(2)
+  })
+
+  test("encode works out the size of the image, and where it is unless that is given", () => {
+    const rows = pixels.map((row) => row.map(([b, g, r]) => ({ b, g, r })))
+    const made = Bitmap.encode({ file_size: 78, header_size: 40, rows })
+    expect(made).toEqual(bitmapBytes(pixels))
+    // What it is written from comes first, but it can have any place after the headers
+    const further = Bitmap.read(Bitmap.encode({ width: 9, pixel_offset: 60, rows }))
+    expect([further.width, further.height, further.pixel_offset]).toEqual([3, 2, 60])
+    expect(further.rows).toEqual(rows)
+    expect(() => Bitmap.encode({ pixel_offset: 50, rows })).toThrow(
+      /rows is to start at 50, before/,
+    )
+    expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/rows.1 has 0 items/)
+    // Without a row, there is only the number to say how large one is
+    expect(Bitmap.read(Bitmap.encode({ width: 9, rows: [] })).width).toBe(9)
+    expect(Bitmap.read(Bitmap.encode({})).rows).toEqual([])
   })
 })

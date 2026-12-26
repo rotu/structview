@@ -66,8 +66,8 @@ const allocated = (() => {
   return [
     ["IPv4", Ipv4, Ipv4.alloc({ header_length: 24, total_length: 28 })],
     ["TLS", ClientHello, hello],
-    ["BMP", Bitmap, Bitmap.alloc({ file: { pixel_offset: 56 }, info: { width: 3, height: 2 } })],
-    ["WAV", Wave, Wave.alloc({ format: { channels: 2, block_align: 4 }, data_size: 8 })],
+    ["BMP", Bitmap, Bitmap.alloc({ pixel_offset: 56, width: 3, height: 2 })],
+    ["WAV", Wave, Wave.alloc({ channels: 2, data_size: 8 })],
     ["GLB", Glb, Glb.alloc({ length: 12 + 12 + 16, json: { length: 4 }, chunks: [{ length: 8 }] })],
   ] as const
 })()

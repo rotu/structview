@@ -34,7 +34,7 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     const JsonChunk = struct(
       (e) => {
         const [length, data] = e.sized(u32, json)
-        return { fields: { length, type: utf8.field({ value: "JSON" }), data } }
+        return { fields: { length, type: e.field(utf8, { value: "JSON" }), data } }
       },
       { finish: padded },
     )
@@ -42,7 +42,7 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     const Chunk = struct(
       (e) => {
         const [length, data] = e.sized(u32, bytes)
-        return { fields: { length, type: utf8.field({ size: 4 }), data } }
+        return { fields: { length, type: e.field(utf8, { size: 4 }), data } }
       },
       { finish: padded },
     )
@@ -51,8 +51,8 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       const [length, chunks] = e.sized(u32, sequence(Chunk), { from: "start" })
       return {
         fields: {
-          magic: utf8.field({ value: "glTF" }),
-          version: u32.field({ value: 2 }),
+          magic: e.field(utf8, { value: "glTF" }),
+          version: e.field(u32, { value: 2 }),
           length,
           json: JsonChunk,
           chunks,

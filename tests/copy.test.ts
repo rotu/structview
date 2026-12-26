@@ -19,7 +19,7 @@ import {
   type Plain,
 } from "#src/mod.ts"
 import { le } from "#src/library-tools.ts"
-import { namespace } from "#src/library.ts"
+import { field, namespace } from "#src/library.ts"
 import { check, update } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
@@ -37,16 +37,16 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
         points: array(Point),
         big: u64,
         tags: array(u16, { length: 2 }),
-        name: cstring.field({ size: 4 }),
-        raw: bytes.field({ size: 2 }),
-        more: u8.field({ optional: true }),
+        name: cstring,
+        raw: bytes,
+        more: field(u8, { optional: true }),
       },
       layout({ fields: { count, origin, points, big, tags, name, raw, more }, space }) {
         const f1 = points.place({ at: origin.end, length: count.value })
         const f2 = big.place({ at: f1.end })
         const f3 = tags.place({ at: f2.end })
-        const f4 = name.place({ at: f3.end })
-        const { end } = raw.place({ at: f4.end })
+        const f4 = name.place({ at: f3.end, size: 4 })
+        const { end } = raw.place({ at: f4.end, size: 2 })
         if (end < space) more.place({ at: end })
       },
     })

@@ -6,20 +6,27 @@
  */
 
 import {
+  asField,
   contentOf,
+  FIELD,
   fit,
+  isNone,
+  linksOf,
+  itemPlan,
   nameOf,
+  roundUp,
   say,
   sizeOf,
   sizeOfValue,
   takesRest,
   throwNoSize,
+  TYPE,
   writeValue,
   type Entry,
+  type EntryLink,
   type Extent,
   type ListPlan,
   type Params,
-  type Pair,
   type Plan,
   type PrefixedPlan,
   type StructPlan,
@@ -49,6 +56,8 @@ export interface ListFrame extends Region {
 export interface Part extends Extent {
   /** Of a struct or a list, unless where it is is the same in every struct: see `partFrame` */
   readonly frame?: Frame | undefined
+  /** What it is, if that is not the same in every struct */
+  readonly plan?: Plan | undefined
 }
 
 /** What something is being made from */
@@ -160,22 +169,158 @@ function endGiven(plan: StructPlan, given: unknown): number {
   )
 }
 
-/** A field that starts where the one before it ends, and may have another that says its size */
-function nextPart(struct: StructFrame, e: Entry, at: number, filling: Filling | undefined): Part {
-  if (e.number === undefined) return fieldPart(struct, e, e.plan, at, filling)
-  const number = struct.plan.entries[e.number]!
-  const place = struct.parts[e.number]!
+/** A field that starts where the one before it ends, or where another field says */
+function nextPart(struct: StructFrame, e: Entry, end: number, filling: Filling | undefined): Part {
+  if (e.choose === undefined) return linkedPart(struct, e, e.plan, end, filling)
+  const plan = choosePlan(struct, e, filling)
+  return { ...linkedPart(struct, e, plan, end, filling), plan }
+}
+
+/** The type of a field that is chosen for each struct */
+function choosePlan(struct: StructFrame, e: Entry, filling: Filling | undefined): Plan {
+  const { entries } = struct.plan
+  const type = e.choose!((field: { readonly [FIELD]: unknown }) => {
+    const known = entries.filter(({ info }) => info === field[FIELD])
+    const [one] = known
+    const part = one && struct.parts[one.index]
+    if (known.length !== 1 || part === undefined) {
+      const what = one === undefined ? "something" : nameOf(one.plan)
+      throw new TypeError(`${nameOf(e.plan)} depends on ${what}, which is not a field before it`)
+    }
+    // It is written with what it is linked to, so that must be there
+    const isWaiting = ({ index, links }: Entry) =>
+      struct.parts[index] === undefined &&
+      links.some((link) => link.number === one!.index && isMade(struct, filling, index, link))
+    if (entries.some(isWaiting)) {
+      throw new TypeError(
+        `${nameOf(e.plan)} depends on ${nameOf(one!.plan)}, which is not known before what it is linked to`,
+      )
+    }
+    return valueAt(part.plan ?? one!.plan, struct, part)
+  }) as { readonly [TYPE]?: unknown; readonly [FIELD]: { readonly plan: Plan } } | undefined
+  if (type?.[TYPE] !== true) throw new TypeError(`${nameOf(e.plan)} was not given a type`)
+  const { plan } = type[FIELD]
+  if (linksOf(plan).length > 0) {
+    throw new TypeError(`${nameOf(e.plan)} is given a type that depends on another field itself`)
+  }
+  return asField(plan, e.plan.field!)
+}
+
+/**
+ * Whether a number is written from what it is linked to: if that is being made from something, or
+ * nothing says what the number is. An offset is not known from what is there, so it can be given.
+ */
+function isMade(
+  { plan }: StructFrame,
+  filling: Filling | undefined,
+  index: number,
+  { says, number }: EntryLink,
+): boolean {
+  if (filling === undefined) return false
+  const isGiven = (i: number) => fillingFor(filling, plan.entries[i]!.name).values !== undefined
+  return !isGiven(number) || (says !== "offset" && isGiven(index))
+}
+
+/** A field, with what others say of it: those are read, or if it is being made, written */
+function linkedPart(
+  struct: StructFrame,
+  e: Entry,
+  plan: Plan,
+  end: number,
+  filling: Filling | undefined,
+): Part {
+  const { entries } = struct.plan
   const own = filling && fillingFor(filling, e.name)
-  // What it is made from says how large it is, whatever the number is given as. Without that, the
-  // number does, for something to fill in.
-  const isMade =
-    filling !== undefined &&
-    (own!.values !== undefined || fillingFor(filling, number.name).values === undefined)
-  return measuredPart(e.pair!.says, e.plan, e.plan, struct, at, struct.byteLength - at, own, {
-    isMade,
-    read: () => valueAt(number.plan, struct, place),
-    write: (values) => partAt(number.plan, struct, place.at, place.size, { ...own!, values }),
-  })
+  let at = end
+  let size: number | undefined
+  let content = plan
+  /** A size that is to be written, once it is known */
+  let toWrite: EntryLink | undefined
+  const planOf = ({ number }: EntryLink) => struct.parts[number]!.plan ?? entries[number]!.plan
+  const write = (link: EntryLink, values: number) => {
+    const { at: start, size: most } = struct.parts[link.number]!
+    partAt(planOf(link), struct, start, most, { ...own!, values })
+  }
+  for (const link of e.links) {
+    const { says, depth, number } = link
+    if (isNone(planOf(link))) continue
+    const read = () => valueAt(planOf(link), struct, struct.parts[number]!)
+    let from: number | undefined
+    if (isMade(struct, filling, e.index, link)) {
+      if (says === "offset") {
+        write(link, end)
+        continue
+      }
+      if (depth === 0 && says !== "count") {
+        toWrite = link
+        continue
+      }
+      // Of the items, the first says how large each is. Without one, the number does, if it is given.
+      const first = firstOf(own!, depth)
+      if (depth === 0 || first?.values !== undefined) {
+        from =
+          says === "count"
+            ? (itemsIn(first!)?.length ?? 0)
+            : fitTo(itemPlan(content, depth), first!).fixedSize!
+        write(link, from)
+      }
+    }
+    const value = sizeOf(from ?? read(), says, plan)
+    if (says === "offset") {
+      if (filling !== undefined && value < end) {
+        throw new RangeError(
+          `${nameOf(plan)} is to start at ${value}, before the last ends at ${end}`,
+        )
+      }
+      at = value
+    } else if (depth > 0 || says === "count") {
+      let said: Params = says === "count" ? { length: value } : { size: value }
+      for (let i = 0; i < depth; i++) said = { of: said }
+      content = say(content, said)
+    } else size = sizeOf(says === "end" ? value - at : value, "size", plan)
+  }
+  const left = Math.max(struct.byteLength - at, 0)
+  if (toWrite === undefined) return sizedPart(plan, content, struct, at, left, size, own)
+  const from = toWrite.says === "end" ? 0 : at
+  let part = partAt(fitTo(content, own!), struct, at, left, own)
+  const whole = roundUp(part.end - from, toWrite.align)
+  if (whole !== part.end - from) {
+    part = sizedPart(plan, content, struct, at, left, from + whole - at, own)
+  }
+  write(toWrite, whole)
+  return part
+}
+
+/** What the first of the items in something is made from, or of those in that */
+function firstOf(filling: Filling, depth: number): Filling | undefined {
+  if (depth === 0) return filling
+  const items = itemsIn(filling)
+  return items?.length
+    ? firstOf(fillingFor({ ...filling, values: items }, 0), depth - 1)
+    : undefined
+}
+
+/**
+ * Something that is to take `size` bytes, if that is said
+ *
+ * @param plan What it is called in errors
+ */
+function sizedPart(
+  plan: Plan,
+  content: Plan,
+  region: Region,
+  at: number,
+  left: number,
+  size: number | undefined,
+  filling: Filling | undefined,
+): Part {
+  if (size !== undefined && left < size) throwTooShort(nameOf(plan), size, left)
+  const whole = size === undefined ? content : fit(content, size)
+  if (takesRest(whole)) throwNoSize(whole)
+  const part = partAt(whole, region, at, left, filling)
+  const taken = part.end - at
+  if (taken === (size ?? taken)) return part
+  throw new RangeError(`${nameOf(plan)} is ${taken} bytes, but should be ${size}`)
 }
 
 /** @param plan That of the field, with what a layout says of it */
@@ -241,63 +386,23 @@ function prefixedPart(
   const { says, prefix, item, fixedSize } = plan
   const number = partAt(prefix, region, start, most)
   const left = (fixedSize ?? most) - number.size
-  const size = fixedSize === undefined ? undefined : left
-  const part = measuredPart(says, plan, item, region, number.end, left, filling, {
-    isMade: filling !== undefined,
-    size,
-    read: () => valueAt(prefix, region, number),
-    write: (values) => partAt(prefix, region, start, most, { ...filling!, values }),
-  })
-  return { ...part, start }
-}
-
-/**
- * Something whose size or count is a number that is somewhere before it: that is read, or if the
- * thing is being made, written
- *
- * @param plan What it is called in errors
- * @param number.isMade Whether it is as large as what it is made from
- * @param number.size How many bytes it must take, if something else says
- */
-function measuredPart(
-  says: Pair["says"],
-  plan: Plan,
-  item: Plan,
-  region: Region,
-  at: number,
-  left: number,
-  filling: Filling | undefined,
-  number: {
-    readonly isMade: boolean
-    readonly size?: number | undefined
-    readonly read: () => unknown
-    readonly write: (value: number | undefined) => void
-  },
-): Part {
-  let { size } = number
+  let size = fixedSize === undefined ? undefined : left
   let content = item
-  if (number.isMade) {
-    if (says === "count") content = say(item, { length: itemsIn(filling!)?.length ?? 0 })
-    else content = fitTo(item, filling!)
+  if (filling !== undefined) {
+    const length = says === "count" ? (itemsIn(filling)?.length ?? 0) : undefined
+    content = fitTo(say(item, { length }), filling)
   } else {
-    const value = number.read()
-    if (says === "count") content = say(item, { length: sizeOf(value, "count", plan) })
-    else size = sizeOf(says === "end" ? sizeOf(value, "end", plan) - at : value, "size", plan)
+    const value = sizeOf(valueAt(prefix, region, number), says, plan)
+    if (says === "count") content = say(item, { length: value })
+    else size = value
   }
-  if (size !== undefined) {
-    if (left < size) throwTooShort(nameOf(plan), size, left)
-    content = fit(content, size)
-  }
-  const part = partAt(content, region, at, left, filling)
-  const taken = part.end - at
-  if (taken !== (size ?? taken)) {
-    throw new RangeError(`${nameOf(plan)} is ${taken} bytes, but should be ${size}`)
-  }
-  if (number.isMade) {
+  const part = sizedPart(plan, content, region, number.end, left, size, filling)
+  if (filling !== undefined) {
     const { length } = contentOf(content) as ListPlan
-    number.write(says === "count" ? length : says === "end" ? part.end : taken)
+    const values = says === "count" ? length : part.end - number.end
+    partAt(prefix, region, start, most, { ...filling, values })
   }
-  return part
+  return { ...part, start }
 }
 
 /** Something that is as large as what it is made from, if nothing else says its size */
@@ -498,7 +603,8 @@ function fieldsOf(
     const part = struct.parts[e.index]
     const isToPlace = put !== undefined && e.at === undefined
     const own = isToPlace ? (options: PlaceOptions) => put(e, options) : undefined
-    fields[e.name] = part || isToPlace ? new Place(struct, e.plan, part, own) : undefined
+    fields[e.name] =
+      part || isToPlace ? new Place(struct, part?.plan ?? e.plan, part, own) : undefined
   }
   return fields
 }

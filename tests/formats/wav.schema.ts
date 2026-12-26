@@ -6,45 +6,41 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Wave } = namespace(le, ({ struct, packed, array, u16, i16, u32, utf8 }) => {
-  const Format = struct(
-    packed({
-      id: utf8.field({ value: "fmt " }),
-      size: u32.field({ value: 16 }),
-      audio_format: u16.field({ value: 1 }),
-      channels: u16,
-      sample_rate: u32,
-      byte_rate: u32,
-      block_align: u16,
-      bits_per_sample: u16,
-    }),
+export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) => {
+  const Wave = struct(
+    (e) => {
+      /** A sample for each channel */
+      const [channels, Frame] = e.counted(u16, array(i16))
+      const [data_size, frames] = e.sized(u32, array(Frame))
+      return {
+        fields: {
+          riff: e.field(utf8, { value: "RIFF" }),
+          riff_size: u32,
+          wave: e.field(utf8, { value: "WAVE" }),
+
+          format_id: e.field(utf8, { value: "fmt " }),
+          format_size: e.field(u32, { value: 16 }),
+          audio_format: e.field(u16, { value: 1 }),
+          channels,
+          sample_rate: u32,
+          byte_rate: u32,
+          block_align: u16,
+          bits_per_sample: e.field(u16, { value: 16 }),
+
+          data_id: e.field(utf8, { value: "data" }),
+          data_size,
+          frames,
+        },
+      }
+    },
+    {
+      finish: ({ channels, sample_rate, data_size }) => ({
+        /** The size of the rest of the file: 36 bytes of headers, and the data */
+        riff_size: data_size + 36,
+        block_align: channels * 2,
+        byte_rate: sample_rate * channels * 2,
+      }),
+    },
   )
-  const header = packed({
-    riff: utf8.field({ value: "RIFF" }),
-    riff_size: u32,
-    wave: utf8.field({ value: "WAVE" }),
-    format: Format,
-    data_id: utf8.field({ value: "data" }),
-    data_size: u32,
-  })
-  const Wave = struct({
-    fields: {
-      ...header.fields,
-      /** Each is an array with a sample for each channel */
-      frames: array(array(i16)),
-    },
-    /** As many frames as fill the data chunk */
-    layout({ fields: { format, data_size, frames } }) {
-      const { channels, block_align } = format.fields
-      return frames.place({
-        at: header.size,
-        size: data_size.value,
-        stride: block_align.value,
-        of: { length: channels.value },
-      })
-    },
-    /** The size of the rest of the file: 36 bytes of headers, and the data */
-    finish: ({ data_size }) => ({ riff_size: data_size + 36 }),
-  })
-  return { Wave, Format }
+  return { Wave }
 })

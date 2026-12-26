@@ -12,13 +12,15 @@ import {
   arrayPlan,
   basicPlan,
   canWrite,
+  chosenInfo,
   FIELD,
   fieldOf,
   fit,
+  linked,
   nameOf,
   nameType,
+  NONE,
   packedFields,
-  pairOf,
   prefixedPlan,
   rowPlan,
   say,
@@ -29,7 +31,7 @@ import {
   type FieldInfo,
   type FieldParams,
   type FieldsInfo,
-  type Pair,
+  type Link,
   type Plan,
   type StructOptions,
   type ViewedPlan,
@@ -68,13 +70,6 @@ export interface Type<D> extends Field<D, {}> {
     offset: number,
     options: O & NoOthers<O, FieldOptions<D>>,
   ): Field<D, { readonly at: number } & Said<O>>
-  /**
-   * A field of this type that something else gives a place: the struct's layout, or `packed`. It is
-   * for one of which there is more to say. Otherwise, the type itself will do.
-   */
-  field<const O extends FieldOptions<D>>(
-    options: O & NoOthers<O, FieldOptions<D>>,
-  ): Field<D, Said<O>>
 }
 type Said<O> = Pick<O, keyof O & ("optional" | "value")>
 type NoOthers<O, Known> = { readonly [K in Exclude<keyof O, keyof Known>]: never }
@@ -130,6 +125,8 @@ interface Length {
 interface Stride {
   /** Bytes from the start of one item to that of the next. Without one, an item's size. */
   readonly stride?: number
+  /** What the stride is a multiple of: an item's size is rounded up to that */
+  readonly align?: number
 }
 interface ListOptions<Item> extends Length {
   /** The same of each item, for a list of lists */
@@ -162,7 +159,9 @@ type Sets<T> =
       : D extends BasicOf<infer Value, true>
         ? P extends { readonly value: unknown }
           ? never
-          : Value
+          : [Value] extends [undefined]
+            ? never
+            : Value
         : never
     : never
 type IfOptional<T, V> = T extends Field<any, { readonly optional: true }> ? V : never
@@ -384,6 +383,9 @@ export function basic(type: BasicType<unknown>): unknown {
   return { ...type, ...typeOf(basicPlan(type)) }
 }
 
+/** The type of a field that is not there: it takes no bytes, and is always `undefined` */
+export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
+
 // ---------------------------------------------------------------------------------------------
 // Types that are made of others
 
@@ -526,33 +528,70 @@ type Finish<F> = (
     | Reads<F[K]>
     | undefined
 }
+/** Gives what a field holds that is before the one that asks */
+export type Get = <V>(field: Field<BasicOf<V, any>, any>) => V
+/** A type, or what gives one for each struct, from the fields before it */
+type TypeOrChoice<T> = T | ((get: Get) => T)
+type NumberType = TypeOf<BasicOf<number, true>> | TypeOf<BasicOf<undefined, true>>
+type ListType = TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>
+/** A field, of the type `T` */
+type FieldOfType<T> = T extends Field<infer D, any> ? Field<D, {}> : never
+/** It can be the items of a list too: then what the number says is so of each */
+type LinkedType<T> = T extends Field<infer D, any> ? TypeOf<D> : never
+
 /**
- * Makes two fields that belong together, for a struct whose fields are in order: a number, and what
- * it says the size or the count of. They can have others between them, but the number is first. It
- * is read to find the other, and written from it.
+ * Makes the fields of a struct whose fields are in order. What it gives stands for a field, so that
+ * others can depend on it: each is for one field of that struct.
+ *
+ * `sized`, `counted` and `offset` give two that belong together: a number, and what it says
+ * something of. They can have others between them, but the number is first. It is read to find the
+ * other, and written from it.
  */
-export interface Pairs {
+export interface FieldMaker {
+  /**
+   * A field whose type depends on fields before it. For one that is not always there, the other
+   * type is `none`.
+   *
+   * @example
+   *   const kind = e.field(u8)
+   *   const data = e.field((get) => (get(kind) === 1 ? Text : none))
+   *
+   * @param choose It runs each time a struct is read or made, and can run more than once
+   */
+  field<T extends AnyType>(choose: (get: Get) => T): FieldOfType<T>
+  /** A field of a type, and what else there is to say of it. The type alone will do otherwise. */
+  field<T extends AnyType>(type: T): FieldOfType<T>
+  field<D, const O extends FieldOptions<D>>(
+    type: TypeOf<D>,
+    options: O & NoOthers<O, FieldOptions<D>>,
+  ): Field<D, Said<O>>
   /**
    * A size in bytes, and what has that size
    *
    * @param options.from `"start"`, if the number counts from the start of the struct: it is where
    *   `content` ends. Without it, it counts `content` alone.
+   * @param options.align What the number is a multiple of. It is rounded up to that when it is
+   *   written, for a list that can have bytes after its last item.
    */
-  sized<N extends TypeOf<BasicOf<number, true>>, T extends AnyType>(
-    size: N,
-    content: T,
-    options?: { readonly from?: "start" },
-  ): readonly [size: Half<N>, content: Half<T>]
+  sized<N extends NumberType, T extends AnyType>(
+    size: TypeOrChoice<N>,
+    content: TypeOrChoice<T>,
+    options?: { readonly from?: "start"; readonly align?: number },
+  ): readonly [size: FieldOfType<N>, content: LinkedType<T>]
   /** A number of items, and the list of them */
-  counted<
-    N extends TypeOf<BasicOf<number, true>>,
-    T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>,
-  >(
+  counted<N extends NumberType, T extends ListType>(
     count: N,
     list: T,
-  ): readonly [count: Half<N>, list: Half<T>]
+  ): readonly [count: FieldOfType<N>, list: LinkedType<T>]
+  /**
+   * Where something starts, from the start of the struct, and what starts there. When it is
+   * written, that is where the field before it ends, unless the number is given.
+   */
+  offset<N extends NumberType, T extends AnyType>(
+    offset: N,
+    content: T,
+  ): readonly [offset: FieldOfType<N>, content: LinkedType<T>]
 }
-type Half<T> = T extends Field<infer D, any> ? Field<D, {}> : never
 
 /** What a struct must say of its end */
 type SaysEnd<Size, IsOpen> = IsOpen extends true
@@ -568,7 +607,7 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  *
  * Or it is given a function, that gives fields in order: each starts where the one written before
  * it ends, unless it has an `at`, and the struct ends where the last one does. The function is run
- * once, and is given what makes fields that belong together.
+ * once, and is given what makes fields that others depend on.
  *
  * It gives a class, which can be extended.
  *
@@ -586,7 +625,7 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  * @throws {RangeError} If a field goes past the end of the struct
  */
 export function struct<const F extends { readonly [name: string]: AnyField }>(
-  declare: (e: Pairs) => { readonly fields: F } & {
+  declare: (e: FieldMaker) => { readonly fields: F } & {
     readonly [K in "size" | "open" | "layout" | "finish"]?: never
   },
   // Apart, since TypeScript knows the fields only once it is through with `declare`
@@ -603,12 +642,12 @@ export function struct<
   declaration: StructDeclaration<F, Size, IsOpen> & SaysEnd<NoInfer<Size>, NoInfer<IsOpen>>,
 ): StructType<F>
 export function struct(
-  declaration: StructOptions | ((e: Pairs) => StructOptions),
+  declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,
 ): unknown {
   const plan =
     typeof declaration === "function"
-      ? rowPlan(declaration(pairs), options?.finish)
+      ? rowPlan(declaration(maker), options?.finish)
       : structPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
@@ -639,24 +678,41 @@ export function struct(
   return View
 }
 
-const halves = (says: Pair["says"], number: AnyType, content: AnyType): never => {
-  const pair = pairOf(says, planOf(number), planOf(content))
-  return [{ [FIELD]: pair.number }, { [FIELD]: pair.content }] as never
+/**
+ * A field without a place, of which there is more to say than its type, for a struct whose `layout`
+ * places it. In a function that is given `e`, that is `e.field`.
+ */
+export const field = <D, const O extends FieldOptions<D>>(
+  type: TypeOf<D>,
+  options: O & NoOthers<O, FieldOptions<D>>,
+): Field<D, Said<O>> => ({ [FIELD]: fieldOf(planOf(type), options as FieldParams) }) as never
+
+type InfoSource = AnyType | ((get: Get) => AnyType)
+const infoFrom = (type: InfoSource): FieldInfo<unknown, unknown> =>
+  typeof type === "function" && !(TYPE in type)
+    ? chosenInfo(type)
+    : { plan: planOf(type as AnyType) }
+const link = (says: Link["says"], number: InfoSource, content: InfoSource, align = 1): never => {
+  const [first, second] = linked(says, infoFrom(number), infoFrom(content), align)
+  return [{ [FIELD]: first }, { [FIELD]: second, [TYPE]: second.choose === undefined }] as never
 }
-const pairs: Pairs = Object.freeze({
-  sized: (size, content, options) =>
-    halves(options?.from === "start" ? "end" : "size", size, content),
-  counted: (count, list) => halves("count", count, list),
-} satisfies Pairs)
+const maker: FieldMaker = Object.freeze({
+  field: (type: InfoSource, options?: FieldParams): never =>
+    (options === undefined
+      ? { [FIELD]: infoFrom(type) }
+      : { [FIELD]: fieldOf(planOf(type as AnyType), options) }) as never,
+  sized: (size, content, { from, align } = {}) =>
+    link(from === "start" ? "end" : "size", size, content, align),
+  counted: (count, list) => link("count", count, list),
+  offset: (offset, content) => link("offset", offset, content),
+} satisfies FieldMaker)
 
 /** What every type has, and what a list does by itself */
 function typeOf(plan: Plan): object {
-  const field = (more: FieldParams) => ({ [FIELD]: fieldOf(plan, more) })
   return {
     [TYPE]: true,
     [FIELD]: { plan },
-    at: (at: number, options?: FieldParams) => field({ ...options, at }),
-    field,
+    at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf(plan, { ...options, at }) }),
     ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
     ...(plan.kind === "prefixed" && offersOfPrefixed(plan)),
   }
