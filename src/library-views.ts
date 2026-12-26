@@ -29,7 +29,6 @@ import {
   type StructFrame,
 } from "./library-layout.ts"
 import {
-  contentOf,
   fit,
   isNone,
   nameOf,
@@ -144,9 +143,8 @@ function memberOf({
   plan,
 }: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
   if (choose !== undefined) return chosenMember(name, index)
-  const content = contentOf(plan)
-  if (content.kind !== "basic") {
-    const { make } = viewsOf(content)
+  if (plan.kind !== "basic") {
+    const { make } = viewsOf(plan)
     return {
       get() {
         const frame = this[FRAME]
@@ -155,8 +153,8 @@ function memberOf({
       },
     }
   }
-  const { type } = content
-  const isSettable = canSet(content)
+  const { type } = plan
+  const isSettable = canSet(plan)
   if (at !== undefined && optional !== true && plan.fixedSize !== undefined) {
     return fixedMember(type, isSettable, { at, size: plan.fixedSize }, DATAVIEW, OFFSET)
   }
@@ -193,11 +191,10 @@ function chosenMember(
     set(value: unknown) {
       const frame = this[FRAME]
       const { plan, at, size } = frame.parts[index]!
-      const content = contentOf(plan!)
       // Others are changed in place, as `assign` does for those that cannot be set
-      if (content.kind !== "basic") assign(read(frame) as Struct, value as object)
-      else if (canSet(content)) {
-        content.type.set!(frame.dataView, frame.byteOffset + at, value, size)
+      if (plan!.kind !== "basic") assign(read(frame) as Struct, value as object)
+      else if (canSet(plan!)) {
+        plan!.type.set!(frame.dataView, frame.byteOffset + at, value, size)
       } else throw new TypeError(`${name} cannot be set`)
     },
   }
@@ -242,12 +239,11 @@ type ItemReader = (list: Pick<Frame, "dataView" | "byteOffset">, part: Part) => 
 
 /** What reads an item: a value, or a view */
 export function itemReader(plan: Plan): ItemReader {
-  const item = contentOf(plan)
-  if (item.kind !== "basic") {
-    const { make } = viewsOf(item)
+  if (plan.kind !== "basic") {
+    const { make } = viewsOf(plan)
     return (_list, { frame }) => make(frame!)
   }
-  const { type } = item
+  const { type } = plan
   return ({ dataView, byteOffset }, { at, size }) => type.get(dataView, byteOffset + at, size)
 }
 
@@ -273,12 +269,11 @@ function arrayClass(
       return read(...find(this, index))
     }
   }
-  const content = contentOf(item)
-  if (content.kind !== "basic" || !canSet(content)) return ArrayView
+  if (item.kind !== "basic" || !canSet(item)) return ArrayView
   return class extends ArrayView {
     setItem(index: number, value: unknown): void {
       const [{ dataView, byteOffset }, { at, size }] = find(this, index)
-      content.type.set!(dataView, byteOffset + at, value, size)
+      item.type.set!(dataView, byteOffset + at, value, size)
     }
     set(values: Iterable<unknown> & { readonly length: number }): void {
       if (values.length !== this.length) {
@@ -406,10 +401,9 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
 }
 
 function* expectedIn(plan: Plan, frame: Frame, part: Part, path: string): Generator<Expected> {
-  const content = contentOf(plan)
-  if (!content.expects) return
-  if (content.kind !== "basic") yield* expected(partFrame(plan, frame, part), `${path}.`)
-  else yield expectedValue(content, placeIn(frame, part), path, content.said.value)
+  if (!plan.expects) return
+  if (plan.kind !== "basic") yield* expected(partFrame(plan, frame, part), `${path}.`)
+  else yield expectedValue(plan, placeIn(frame, part), path, plan.said.value)
 }
 
 /** @param value `undefined`, if there is no telling what it should be, but it is wrong */

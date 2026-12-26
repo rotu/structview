@@ -20,10 +20,8 @@ import {
   nameType,
   NONE,
   packedFields,
-  prefixedPlan,
   rowPlan,
   say,
-  structOf,
   sequencePlan,
   structPlan,
   TYPE,
@@ -87,10 +85,6 @@ export interface ArrayOf<Item> {
 export interface SequenceOf<Item> {
   readonly each: Item
 }
-export interface PrefixedOf<Content> {
-  readonly content: Content
-}
-
 /** What a field can say beside its type and its place */
 export type FieldOptions<D> = SizeOptions<D> & {
   /**
@@ -109,13 +103,11 @@ export type FieldOptions<D> = SizeOptions<D> & {
 export type SizeOptions<D, N = number> = {
   /** Its size in bytes */
   readonly size?: N
-} & (D extends PrefixedOf<Field<infer Content, any>>
-  ? SizeOptions<Content, N>
-  : D extends ArrayOf<Field<infer Item, any>>
-    ? ListOptions<SizeOptions<Item, N> & Align, N> & Stride
-    : D extends SequenceOf<Field<infer Item, any>>
-      ? ListOptions<SizeOptions<Item, N>, N>
-      : unknown)
+} & (D extends ArrayOf<Field<infer Item, any>>
+  ? ListOptions<SizeOptions<Item, N> & Align, N> & Stride
+  : D extends SequenceOf<Field<infer Item, any>>
+    ? ListOptions<SizeOptions<Item, N>, N>
+    : unknown)
 interface Length<N = number> {
   /** Number of items. Without one, they fill the list's place. */
   readonly length?: N
@@ -147,22 +139,18 @@ export type Reads<T> =
           ? ArrayView<Reads<Item>, Sets<Item>>
           : D extends SequenceOf<infer Item>
             ? SequenceView<Reads<Item>>
-            : D extends PrefixedOf<infer Content>
-              ? Reads<Content>
-              : never
+            : never
     : never
 /** What it can be set to: `never`, if it cannot be */
 type Sets<T> =
   T extends Field<infer D, infer P>
-    ? D extends PrefixedOf<infer Content>
-      ? Sets<Content>
-      : D extends BasicOf<infer Value, true>
-        ? P extends { readonly value: unknown }
+    ? D extends BasicOf<infer Value, true>
+      ? P extends { readonly value: unknown }
+        ? never
+        : [Value] extends [undefined]
           ? never
-          : [Value] extends [undefined]
-            ? never
-            : Value
-        : never
+          : Value
+      : never
     : never
 type IfOptional<T, V> = T extends Field<any, { readonly optional: true }> ? V : never
 
@@ -328,7 +316,7 @@ type Unwritable<T> =
         : true
       : D extends StructOf<infer F>
         ? { [K in keyof F]: Unwritable<F[K]> }[keyof F]
-        : D extends ArrayOf<infer Item> | SequenceOf<infer Item> | PrefixedOf<infer Item>
+        : D extends ArrayOf<infer Item> | SequenceOf<infer Item>
           ? Unwritable<Item>
           : never
     : never
@@ -338,11 +326,7 @@ type Values<T> = ValueReader<Plain<Reads<T>>> &
 /** What a type offers for bytes that are not in a struct */
 type Offers<D> = D extends ArrayOf<unknown> | SequenceOf<unknown>
   ? Viewer<Reads<Field<D, {}>>> & Values<Field<D, {}>>
-  : D extends PrefixedOf<unknown>
-    ? Measurer & Values<Field<D, {}>>
-    : unknown
-/** Something with its size or its count before it. What it holds is a value: it has no view. */
-export type PrefixedType<Content> = Type<PrefixedOf<Content>> & Offers<PrefixedOf<Content>>
+  : unknown
 export type ArrayType<Item> = Type<ArrayOf<Item>> & Offers<ArrayOf<Item>>
 export type SequenceType<Item> = Type<SequenceOf<Item>> & Offers<SequenceOf<Item>>
 export type StructType<F> = Type<StructOf<F>> &
@@ -364,7 +348,10 @@ export interface BasicType<Value> {
    * writes is what the field holds.
    */
   set?(dataView: DataView, byteOffset: number, value: Value, byteLength: number): void
-  /** How many bytes a value takes, for a type without a size: for `sized`, and for a fixed value */
+  /**
+   * How many bytes a value takes, for a type without a size: for a field that holds it, and for a
+   * fixed value
+   */
   sizeOf?(value: Value): number
 }
 type SettableType<Value> = BasicType<Value> & Required<Pick<BasicType<Value>, "set">>
@@ -419,30 +406,6 @@ export const sequence = <T extends AnyType>(
   } = {},
 ): SequenceType<T> => typeOf(say(sequencePlan(planOf(item), next), options)) as never
 
-/**
- * Something after its size in bytes. A field of the type is that thing: its size is read, and
- * written, with it. The size does not count itself.
- *
- * @example
- *   const text = sized(u8, utf8)
- */
-export const sized = <T extends AnyType>(
-  size: TypeOf<BasicOf<number, true>>,
-  content: T,
-): PrefixedType<T> => typeOf(prefixedPlan("size", planOf(size), planOf(content))) as never
-
-/**
- * An array or a sequence after the number of its items. A field of the type is that list: its count
- * is read, and written, with it. For one with both, the first is on the outside: `counted(u8,
- * sized(u16, list))` has its count, its size, and its items.
- *
- * @example
- *   const points = counted(u16, array(Point))
- */
-export const counted = <T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>>(
-  count: TypeOf<BasicOf<number, true>>,
-  list: T,
-): PrefixedType<T> => typeOf(prefixedPlan("count", planOf(count), planOf(list))) as never
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
 
 /** A field, or an item of a sequence, that has its place */
@@ -454,19 +417,17 @@ export type Placed<T> = {
 } & Held<T>
 type Held<T> =
   T extends Field<infer D, any>
-    ? D extends PrefixedOf<infer Content>
-      ? Held<Content>
-      : D extends BasicOf<infer Value, any>
+    ? D extends BasicOf<infer Value, any>
+      ? {
+          /** What it holds. If that changes later, the layout of a view that is there does not. */
+          readonly value: Value
+        }
+      : D extends StructOf<infer F>
         ? {
-            /** What it holds. If that changes later, the layout of a view that is there does not. */
-            readonly value: Value
+            /** The fields in it, whose positions are from its own start */
+            readonly fields: { readonly [K in keyof F]: PlacedField<F[K]> }
           }
-        : D extends StructOf<infer F>
-          ? {
-              /** The fields in it, whose positions are from its own start */
-              readonly fields: { readonly [K in keyof F]: PlacedField<F[K]> }
-            }
-          : unknown
+        : unknown
     : never
 /** `undefined` is for an optional one that is not there */
 type PlacedField<T> = Placed<T> | IfOptional<T, undefined>
@@ -576,10 +537,7 @@ export interface FieldMaker {
    */
   field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
   /** A field of a type, for others to depend on, or that does. The type alone will do otherwise. */
-  field<T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>>(
-    type: T,
-    options?: LinkOptions,
-  ): FieldOfType<T>
+  field<T extends TypeOf<ListOf>>(type: T, options?: LinkOptions): FieldOfType<T>
   field<T extends AnyType>(type: T, options?: Omit<LinkOptions, "length">): FieldOfType<T>
   /**
    * A field of a type, and what else there is to say of it
@@ -706,7 +664,6 @@ function typeOf(plan: Plan): object {
     [FIELD]: { plan },
     at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf({ plan }, { ...options, at }) }),
     ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
-    ...(plan.kind === "prefixed" && offersOfPrefixed(plan)),
   }
 }
 
@@ -795,19 +752,6 @@ function regionOf(source: StructSource): Struct {
 
 interface Offered extends Viewer<Struct>, Partial<ValueWriter<unknown>> {
   read(source: StructSource): any
-}
-
-/** Those of a struct with nothing else in it, but for its views */
-function offersOfPrefixed(plan: Plan): object {
-  const whole = offersOf(structOf(plan))
-  return {
-    measure: (source: StructSource) => whole.measure(source),
-    read: (source: StructSource) => whole.read(source)[""],
-    ...(canWrite(plan) && {
-      write: (target: StructSource, value: unknown) => whole.write!(target, { "": value }),
-      encode: (value: unknown) => whole.encode!({ "": value }),
-    }),
-  }
 }
 
 function offersOf(plan: ViewedPlan): Offered {

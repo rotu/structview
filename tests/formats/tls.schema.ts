@@ -1,13 +1,13 @@
 /**
  * @file A TLS 1.3 ClientHello (RFC 8446, 4.1.2), with the header of the handshake message that it
- *   is. It ends with four parts in a row that each start with their own size.
+ *   is. It ends with four parts in a row that each have their own size before them.
  */
 import { namespace } from "#src/library.ts"
 import { be } from "#src/library-tools.ts"
 
 export const { ClientHello, Extension } = namespace(
   be,
-  ({ struct, basic, array, sequence, sized, u8, u16, bytes }) => {
+  ({ struct, basic, array, sequence, u8, u16, bytes }) => {
     const u24 = basic({
       size: 3,
       get: (dataView: DataView, at: number): number =>
@@ -17,21 +17,33 @@ export const { ClientHello, Extension } = namespace(
         dataView.setUint16(at + 1, value)
       },
     })
-    const opaque = sized(u8, bytes)
-    const Extension = struct(() => ({ fields: { type: u16, data: sized(u16, bytes) } }))
+    const Extension = struct((e) => {
+      const length = e.field(u16)
+      return { fields: { type: u16, length, data: e.field(bytes, { size: length }) } }
+    })
     const ClientHello = struct(
-      (e) => ({
-        fields: {
-          type: e.field(u8, { value: 1 }),
-          length: u24,
-          legacy_version: e.field(u16, { value: 0x0303 }),
-          random: e.field(bytes, { size: 32 }),
-          legacy_session_id: opaque,
-          cipher_suites: sized(u16, array(u16)),
-          legacy_compression_methods: opaque,
-          extensions: sized(u16, sequence(Extension)),
-        },
-      }),
+      (e) => {
+        const session_id_length = e.field(u8)
+        const cipher_suites_length = e.field(u16)
+        const compression_methods_length = e.field(u8)
+        const extensions_length = e.field(u16)
+        return {
+          fields: {
+            type: e.field(u8, { value: 1 }),
+            length: u24,
+            legacy_version: e.field(u16, { value: 0x0303 }),
+            random: e.field(bytes, { size: 32 }),
+            session_id_length,
+            legacy_session_id: e.field(bytes, { size: session_id_length }),
+            cipher_suites_length,
+            cipher_suites: e.field(array(u16), { size: cipher_suites_length }),
+            compression_methods_length,
+            legacy_compression_methods: e.field(bytes, { size: compression_methods_length }),
+            extensions_length,
+            extensions: e.field(sequence(Extension), { size: extensions_length }),
+          },
+        }
+      },
       {
         /** What follows it */
         finish: (_hello, message) => ({ length: message.length - 4 }),

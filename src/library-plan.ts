@@ -60,7 +60,6 @@ const TAKES: { readonly [K in Plan["kind"]]: readonly string[] } = {
   struct: ["size"],
   array: ["size", "length", "stride", "of"],
   sequence: ["size", "length", "of"],
-  prefixed: ["size", "length", "stride", "of"],
 }
 
 interface Base {
@@ -109,17 +108,10 @@ export interface SequencePlan extends Base {
   /** Says where the item after another starts, or that there is none */
   readonly next: Hook | undefined
 }
-/** Something after its size, or a list after its count. In its place is that: the number is not. */
-export interface PrefixedPlan extends Base {
-  readonly kind: "prefixed"
-  readonly says: "size" | "count"
-  readonly prefix: BasicPlan
-  readonly item: Plan
-}
 export type ListPlan = ArrayPlan | SequencePlan
 /** What there is a view of */
 export type ViewedPlan = StructPlan | ListPlan
-export type Plan = BasicPlan | ViewedPlan | PrefixedPlan
+export type Plan = BasicPlan | ViewedPlan
 
 type Hook = (...args: any[]) => unknown
 
@@ -127,7 +119,8 @@ type Hook = (...args: any[]) => unknown
 export interface Entry extends Omit<FieldInfo<unknown, unknown>, "links"> {
   readonly name: string
   readonly index: number
-  readonly info?: FieldInfo<unknown, unknown> | undefined
+  /** What it was declared as, which others mean it by */
+  readonly info: FieldInfo<unknown, unknown>
   /** What other fields say of it, or of its items: where it is comes first */
   readonly links: readonly EntryLink[]
 }
@@ -137,8 +130,6 @@ export interface EntryLink extends Pick<Link, "says" | "depth"> {
 }
 /** Where something is, from the start of what it is in */
 export interface Extent {
-  /** Where it starts, and what is before it, if it has its size or its count there */
-  readonly start: number
   readonly at: number
   readonly size: number
   readonly end: number
@@ -146,23 +137,16 @@ export interface Extent {
 
 /** What something is called in errors. It is not worth working out before there is one. */
 export function nameOf(plan: Plan): string {
-  const { field, id } = plan
+  const { field, id, kind } = plan
   if (field !== undefined) {
     return field.struct.name === undefined ? field.name : `${field.struct.name}.${field.name}`
   }
-  const { kind, id: content } = contentOf(plan)
-  const name = id.name ?? content.name
-  return name ?? (kind === "basic" ? "a value" : kind === "array" ? "an array" : `a ${kind}`)
-}
-
-/** What is after the prefix, of something with one */
-export function contentOf(plan: Plan): Exclude<Plan, PrefixedPlan> {
-  return plan.kind === "prefixed" ? contentOf(plan.item) : plan
+  return id.name ?? (kind === "basic" ? "a value" : kind === "array" ? "an array" : `a ${kind}`)
 }
 
 /** Whether something ends where its place does, so that something must say how large that is */
 export function takesRest(plan: Plan): boolean {
-  if (plan.fixedSize !== undefined || plan.kind === "prefixed") return false
+  if (plan.fixedSize !== undefined) return false
   if (plan.kind === "basic") return true
   if (plan.kind === "struct") return plan.isOpen
   return plan.length === undefined && !(plan.kind === "sequence" && plan.next !== undefined)
@@ -170,9 +154,7 @@ export function takesRest(plan: Plan): boolean {
 
 /** The items of a list, or of those in them */
 export function itemPlan(plan: Plan, depth: number): Plan {
-  if (depth === 0) return plan
-  const list = contentOf(plan)
-  return itemPlan((list as ListPlan).item, depth - 1)
+  return depth === 0 ? plan : itemPlan((plan as ListPlan).item, depth - 1)
 }
 
 export function canWrite(plan: Plan): boolean {
@@ -307,13 +289,6 @@ function settle(plan: Plan): Plan {
       if (size === undefined || size === plan.fixedSize) return plan
       if (plan.isOpen) return { ...plan, fixedSize: size }
       throw new TypeError(`${nameOf(plan)} says itself where it ends, so it does not take a size`)
-    case "prefixed": {
-      const { says } = plan
-      if ((says === "size" ? size : length) !== undefined) {
-        throw new TypeError(`${nameOf(plan)} has its ${says} before it: nothing else can say that`)
-      }
-      return { ...plan, item: say(plan.item, { length, stride, of }), fixedSize: size }
-    }
     case "sequence": {
       const item = of === undefined ? plan.item : say(plan.item, of)
       return { ...plan, item, each: item, length, fixedSize: size }
@@ -368,8 +343,8 @@ export const roundUp = (n: number, multiple: number): number => Math.ceil(n / mu
 
 /** Something that is to take `size` bytes, if it does not say itself how many it takes */
 export function fit(plan: Plan, size: number): Plan {
-  const isList = plan.kind === "sequence" || (plan.kind === "prefixed" && plan.says === "count")
-  return takesRest(plan) || (isList && plan.fixedSize === undefined) ? say(plan, { size }) : plan
+  const isOpen = takesRest(plan) || (plan.kind === "sequence" && plan.fixedSize === undefined)
+  return isOpen ? say(plan, { size }) : plan
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -401,22 +376,6 @@ export function sequencePlan(item: Plan, next: Hook | undefined): Plan {
   // That its items fill its place is something to expect too, if both say how long it is
   const list = { length: undefined, item, each: item, next }
   return { ...nothingSaid(), ...list, kind: "sequence", expects: true }
-}
-
-export function prefixedPlan(says: PrefixedPlan["says"], prefix: Plan, item: Plan): Plan {
-  if (prefix.kind !== "basic" || prefix.fixedSize === undefined) {
-    throw new TypeError(
-      `What is before something is its ${says}: a number, of a size that is always the same`,
-    )
-  }
-  const { kind, said } = contentOf(item)
-  const isCounted = item.kind === "prefixed" && item.says === "count"
-  const isList = kind === "array" || kind === "sequence"
-  if (says === "count" && (!isList || isCounted || said.length !== undefined)) {
-    throw new TypeError("Only a list that does not say its length can have its count before it")
-  }
-  const { expects } = item
-  return { ...nothingSaid(), kind: "prefixed", says, prefix, item, expects }
 }
 
 /** Fields, by name: each a type, or a field */
@@ -471,7 +430,7 @@ export function structPlan(
   })
   const extents = entries.flatMap(({ at, optional, plan: { fixedSize } }) => {
     if (at === undefined || fixedSize === undefined || optional === true) return []
-    return { start: at, at, size: fixedSize, end: at + fixedSize }
+    return { at, size: fixedSize, end: at + fixedSize }
   })
   const plan: StructPlan = {
     kind: "struct",
@@ -586,34 +545,14 @@ export const chosenInfo = (choose: Hook): FieldInfo<unknown, unknown> => ({
   choose,
 })
 
-/** A struct of one thing alone, whose name is empty, so that errors say no more than its own does */
-export function structOf(plan: Plan): StructPlan {
-  return {
-    ...nothingSaid(),
-    kind: "struct",
-    id: plan.id,
-    entries: [{ name: "", index: 0, links: [], plan }],
-    extents: undefined,
-    isOpen: false,
-    isRow: true,
-    layout: undefined,
-    finish: undefined,
-    expects: plan.expects,
-  }
-}
-
-/** Name a type, and what is after its size or its count. Basic types there can be anyone's. */
 export function nameType(plan: Plan, name: string): void {
   plan.id.name ??= name
-  const content = contentOf(plan)
-  if (content.kind !== "basic") content.id.name ??= name
 }
 
-/** What is after a prefix is called what the field is too */
-export const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan =>
-  plan.kind === "prefixed"
-    ? { ...plan, field, item: asField(plan.item, field) }
-    : { ...plan, field }
+export const asField = (plan: Plan, field: NonNullable<Base["field"]>): Plan => ({
+  ...plan,
+  field,
+})
 
 function checkField({ plan, at, optional, links, choose }: Entry, struct: StructPlan): void {
   if (at === undefined) {

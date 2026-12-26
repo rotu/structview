@@ -7,7 +7,6 @@
 
 import {
   asField,
-  contentOf,
   FIELD,
   fit,
   indexOfField,
@@ -28,7 +27,6 @@ import {
   type ListPlan,
   type Params,
   type Plan,
-  type PrefixedPlan,
   type StructPlan,
   type ViewedPlan,
 } from "./library-plan.ts"
@@ -235,7 +233,7 @@ function linkedPart(
 ): Part {
   const { entries } = struct.plan
   const own = filling && fillingFor(filling, e.name)
-  let at = e.info?.at ?? end
+  let at = e.info.at ?? end
   let size: number | undefined
   let content = plan
   /** A size that is to be written, once it is known */
@@ -328,7 +326,6 @@ function sizedPart(
   size: number | undefined,
   filling: Filling | undefined,
 ): Part {
-  if (size !== undefined && left < size) throwTooShort(nameOf(plan), size, left)
   const whole = size === undefined ? content : fit(content, size)
   if (takesRest(whole)) throwNoSize(whole)
   const part = partAt(whole, region, at, left, filling)
@@ -364,13 +361,12 @@ export function partAt(
   most: number,
   filling?: Filling,
 ): Part {
-  if (plan.kind === "prefixed") return prefixedPart(plan, region, at, most, filling)
   const { dataView } = region
   const start = region.byteOffset + at
   if (plan.kind !== "basic") {
     const frame = frameOf(plan, dataView, start, most, filling)
     const { byteLength: size } = frame
-    return { start: at, at, size, end: at + size, frame }
+    return { at, size, end: at + size, frame }
   }
   const { fixedSize: size, type, said } = plan
   if (size === undefined) throwNoEnd(plan)
@@ -380,7 +376,7 @@ export function partAt(
     if (dataView.byteLength < start + size) throw new NeedsBytes(start + size)
     writeValue(type, placeIn(region, { at, size }), value, whatIs(filling!.path))
   }
-  return { start: at, at, size, end: at + size, frame: undefined }
+  return { at, size, end: at + size, frame: undefined }
 }
 
 /** The place of a value alone */
@@ -388,36 +384,6 @@ export const placeIn = (
   { dataView, byteOffset }: Region,
   { at, size }: Pick<Extent, "at" | "size">,
 ): DataView => new DataView(dataView.buffer, dataView.byteOffset + byteOffset + at, size)
-
-/** Something after its size, or its count: that is read, or if it is being made, written */
-function prefixedPart(
-  plan: PrefixedPlan,
-  region: Region,
-  start: number,
-  most: number,
-  filling: Filling | undefined,
-): Part {
-  const { says, prefix, item, fixedSize } = plan
-  const number = partAt(prefix, region, start, most)
-  const left = (fixedSize ?? most) - number.size
-  let size = fixedSize === undefined ? undefined : left
-  let content = item
-  if (filling !== undefined) {
-    const length = says === "count" ? (itemsIn(filling)?.length ?? 0) : undefined
-    content = fitTo(say(item, { length }), filling)
-  } else {
-    const value = sizeOf(valueAt(prefix, region, number), says, plan)
-    if (says === "count") content = say(item, { length: value })
-    else size = value
-  }
-  const part = sizedPart(plan, content, region, number.end, left, size, filling)
-  if (filling !== undefined) {
-    const { length } = contentOf(content) as ListPlan
-    const values = says === "count" ? length : part.end - number.end
-    partAt(prefix, region, start, most, { ...filling, values })
-  }
-  return { ...part, start }
-}
 
 /** Something that is as large as what it is made from, if nothing else says its size */
 export function fitTo(plan: Plan, filling: Filling): Plan {
@@ -433,11 +399,10 @@ export function fitTo(plan: Plan, filling: Filling): Plan {
 
 /** The value of a basic type, or what `get` gives for it if that is live */
 function valueAt(plan: Plan, { dataView, byteOffset }: Region, { at, size }: Extent): unknown {
-  const content = contentOf(plan)
-  if (content.kind !== "basic") throw new TypeError(`${nameOf(plan)} is not a value`)
+  if (plan.kind !== "basic") throw new TypeError(`${nameOf(plan)} is not a value`)
   const start = byteOffset + at
   if (dataView.byteLength < start + size) throw new NeedsBytes(start + size)
-  return content.type.get(dataView, start, size)
+  return plan.type.get(dataView, start, size)
 }
 
 /** The struct or list that a field or an item is */
@@ -643,7 +608,7 @@ class Place {
   }
 
   get at(): number {
-    return this.#placed.start
+    return this.#placed.at
   }
 
   get end(): number {
@@ -655,7 +620,7 @@ class Place {
   }
 
   get fields(): unknown {
-    if (contentOf(this.#plan).kind !== "struct") {
+    if (this.#plan.kind !== "struct") {
       throw new TypeError(`${nameOf(this.#plan)} has no fields`)
     }
     return fieldsOf(partFrame(this.#plan, this.#in, this.#placed) as StructFrame)

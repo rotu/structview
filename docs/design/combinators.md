@@ -68,16 +68,14 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`. For 
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-in-order), or is for a layout.
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
-Types are made of others by functions, the **combinators**. The core has six, and [`packed`](#rules-that-place-fields) is written with them:
+Types are made of others by functions, the **combinators**. The core has four, and [`packed`](#rules-that-place-fields) is written with them:
 
-|                                | What it makes                                                 |
-| ------------------------------ | ------------------------------------------------------------- |
-| `struct({ fields, … })`        | fields by name, each where it says or its struct does         |
-| `array(item, options?)`        | items at equal distances                                      |
-| `sequence(item, { next }?)`    | items that each start where the one before ends               |
-| `sized(size, content)`         | something with its size in bytes before it                    |
-| `counted(count, list)`         | an array or a sequence with the number of its items before it |
-| `basic({ size, get, set, … })` | a type from functions that read and write its values          |
+|                                | What it makes                                         |
+| ------------------------------ | ----------------------------------------------------- |
+| `struct({ fields, … })`        | fields by name, each where it says or its struct does |
+| `array(item, options?)`        | items at equal distances                              |
+| `sequence(item, { next }?)`    | items that each start where the one before ends       |
+| `basic({ size, get, set, … })` | a type from functions that read and write its values  |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -233,7 +231,7 @@ const Profile = struct({
   }
   ```
 
-- **Something must say its size:** its place, an array's stride, the `sized` that it is in, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
+- **Something must say its size:** its place, an array's stride, a field that says it, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
 
 ### Arrays and sequences
 
@@ -265,20 +263,23 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 
 ### How many bytes, and how many items
 
-Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. So each can come from two places:
+Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is:
 
-|                | Right before it      | From anywhere else             |
-| -------------- | -------------------- | ------------------------------ |
-| Its size       | `sized(u16, list)`   | `place({ at, size })`, or `to` |
-| How many items | `counted(u16, list)` | `place({ at, length })`        |
+|                | From another field                  | From a layout                  |
+| -------------- | ----------------------------------- | ------------------------------ |
+| Its size       | `{ size: bytes }`, or `{ to: end }` | `place({ at, size })`, or `to` |
+| How many items | `{ length: count }`                 | `place({ at, length })`        |
 
-- **They can be mixed.** `sized(u16, counted(u8, list))` has its size, its count, and its items, and its size counts the count. `counted(u8, sized(u16, list))` has the count first. `sized(u16, list)`, placed with a `length`, has its size before it, and its count in a header, perhaps.
-- **What a type has before it is not for the layout to say,** which is an error. A layout can say the stride of an array with something before it, as of any other.
-- **A field of either is what it holds:** `hello.cipher_suites` is a list of numbers, and not a struct with a `size` and a `data`. In a layout its `at` and `end` count what is before it, and so do a `size` and a `to` that the layout gives.
-- **It can be read and written by itself:** `Names.read(bytes)`, `Names.encode(["a", "bc"])`, and `measure`, where `Names` is `counted(u16, sequence(sized(u8, utf8)))`. It has no `view`, since what it holds may be only a value, such as text.
-- **What is before it is written from what it holds,** by `alloc` and `encode`. So there is no number to give, and none to get wrong. What is written in place later keeps its size, and its count. This is the only place where the library works a length out. One in any other place has to be given, as a layout does not run backwards.
-- **`sized` takes any type:** `sized(u8, utf8)` is text after its size. `counted` takes a list, or one that is `sized`.
 - **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
+- **There is no type for something with its size before it.** The size is a field like any other, so it can be read, and it is in the value: a list of texts reads as `[{ size: 1, text: "a" }]`, and not as `["a"]`. A format that has many of them can have a function that makes such a struct of any type:
+
+  ```ts
+  const Sized = <T extends AnyType>(Type: T) =>
+    struct((e) => {
+      const size = e.field(u8)
+      return { fields: { size, data: e.field(Type, { size }) } }
+    })
+  ```
 
 ### Basic types
 
@@ -294,7 +295,7 @@ const u24 = basic({
 ```
 
 - **`get` and `set` are what a field's getter and setter do.** `set` takes what `get` gives. Without one, a field cannot be set.
-- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for `sized`.
+- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for a number that is written from it.
 - **`get` can give something live.** A field of `bytes` gives a `Uint8Array` to change in place. Setting it copies as many bytes in. A value that is read has a copy.
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
@@ -388,6 +389,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | --- | --- |
 | Declaring types | **In JavaScript, as values** (see [Types](#types)). JSON was tried, with functions that it named (last in commit `ec6301c`), and before that, combinators in a scope (last in `78d100a`), where a field was a function of the ones before it. |
 | Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A layout cannot do it: it is given what a number holds, so it goes only from numbers to places. A second hook, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
+| A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | Which fields a layout is for | **As few as can be.** None of the six formats needs one. A layout goes one way, so whoever makes a struct has to give each number that it reads. It is given the fields as an argument, where a function has them in variables, which have their types already. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | Places that a rule gives | **Worked out before `struct`,** and not by a rule given as its `layout`, which would run for every view, and leave the struct without a known size. |
@@ -397,7 +399,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Fields that set the layout | **Like any other,** and a view keeps the layout it was made with. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |
 | Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its layout reads its own fields, and those of the structs in it. |
-| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring.field({ size: 16 })` is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
+| Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring` with a `size` of 16 is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
 | Conditional members | **The member is always there, and its type depends on a value read earlier** (Kaitai's `switch-on`, and its `if`): [`e.field`](#fields-in-order) is given a function, and `none` is the type of one that is absent. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried, and took too much to declare. |
 | Checks when a view is made | **Bounds only.** What to do about a wrong checksum or magic number is the caller's decision. |
 | `defineStruct` | **Kept as it is, beside this.** Whether it should one day be built on this is open ([question 9](later.md#not-decided-yet)). |
