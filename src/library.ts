@@ -12,14 +12,15 @@ import {
   arrayPlan,
   basicPlan,
   canWrite,
-  contentOf,
   FIELD,
   fieldOf,
   fit,
   inOrder,
   nameOf,
+  nameType,
   prefixedPlan,
   say,
+  structOf,
   sequencePlan,
   structPlan,
   TYPE,
@@ -335,7 +336,11 @@ type Values<T> = ValueReader<Plain<Reads<T>>> &
 /** What a type offers for bytes that are not in a struct */
 type Offers<D> = D extends ArrayOf<unknown> | SequenceOf<unknown>
   ? Viewer<Reads<Field<D, {}>>> & Values<Field<D, {}>>
-  : unknown
+  : D extends PrefixedOf<unknown>
+    ? Measurer & Values<Field<D, {}>>
+    : unknown
+/** Something with its size or its count before it. What it holds is a value: it has no view. */
+export type PrefixedType<Content> = Type<PrefixedOf<Content>> & Offers<PrefixedOf<Content>>
 export type ArrayType<Item> = Type<ArrayOf<Item>> & Offers<ArrayOf<Item>>
 export type SequenceType<Item> = Type<SequenceOf<Item>> & Offers<SequenceOf<Item>>
 export type StructType<F> = Type<StructOf<F>> &
@@ -419,7 +424,7 @@ export const sequence = <T extends AnyType>(
 export const sized = <T extends AnyType>(
   size: TypeOf<BasicOf<number, true>>,
   content: T,
-): Type<PrefixedOf<T>> => typeOf(prefixedPlan("size", planOf(size), planOf(content))) as never
+): PrefixedType<T> => typeOf(prefixedPlan("size", planOf(size), planOf(content))) as never
 
 /**
  * An array or a sequence after the number of its items. A field of the type is that list: its count
@@ -432,7 +437,7 @@ export const sized = <T extends AnyType>(
 export const counted = <T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>>(
   count: TypeOf<BasicOf<number, true>>,
   list: T,
-): Type<PrefixedOf<T>> => typeOf(prefixedPlan("count", planOf(count), planOf(list))) as never
+): PrefixedType<T> => typeOf(prefixedPlan("count", planOf(count), planOf(list))) as never
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
 
 /** A field, or an item of a sequence, that has its place */
@@ -587,6 +592,7 @@ function typeOf(plan: Plan): object {
     at: (at: number, options?: FieldParams) => field({ ...options, at }),
     field,
     ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
+    ...(plan.kind === "prefixed" && offersOfPrefixed(plan)),
   }
 }
 
@@ -643,7 +649,7 @@ export function namespace<Tools, Types extends { readonly [name: string]: AnyTyp
   declare: (tools: Tools) => Types,
 ): Types {
   const types = declare(tools)
-  for (const [name, type] of Object.entries(types)) contentOf(planOf(type)).id.name ??= name
+  for (const [name, type] of Object.entries(types)) nameType(planOf(type), name)
   return types
 }
 
@@ -659,7 +665,7 @@ function locate(plan: ViewedPlan, source: StructSource, isExact: boolean): Frame
   const frame = frameOf(fitted, dataView, start, space)
   if (isExact && frame.byteLength !== space) {
     throw new RangeError(
-      `${nameOf(plan)} is ${frame.byteLength} bytes, but it is given ${space}. Use viewPrefix to view the start of the bytes.`,
+      `${nameOf(plan)} is ${frame.byteLength} bytes, but it is given ${space}. If they hold more than one, measure says where the first ends.`,
     )
   }
   return frame
@@ -673,7 +679,24 @@ function regionOf(source: StructSource): Struct {
   return new Struct("buffer" in source ? source : { buffer: source })
 }
 
-function offersOf(plan: ViewedPlan): object {
+interface Offered extends Viewer<Struct>, Partial<ValueWriter<unknown>> {
+  read(source: StructSource): any
+}
+
+/** Those of a struct with nothing else in it, but for its views */
+function offersOfPrefixed(plan: Plan): object {
+  const whole = offersOf(structOf(plan))
+  return {
+    measure: (source: StructSource) => whole.measure(source),
+    read: (source: StructSource) => whole.read(source)[""],
+    ...(canWrite(plan) && {
+      write: (target: StructSource, value: unknown) => whole.write!(target, { "": value }),
+      encode: (value: unknown) => whole.encode!({ "": value }),
+    }),
+  }
+}
+
+function offersOf(plan: ViewedPlan): Offered {
   const view = (source: StructSource, isExact: boolean) =>
     viewsOf(plan).make(locate(plan, source, isExact))
   return {

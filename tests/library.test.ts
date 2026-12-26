@@ -381,6 +381,70 @@ describe("a type", () => {
   })
 })
 
+describe("something with its size or its count before it", () => {
+  const { struct, sequence, array, sized, counted, u8, u16, utf8, bytes } = le
+  const { Name, Names, Points } = namespace(le, () => ({
+    Name: sized(u8, utf8),
+    Names: counted(u16, sequence(sized(u8, utf8))),
+    Points: sized(u8, counted(u8, array(Point))),
+  }))
+
+  test("can be read and written by itself", () => {
+    expect(Name.encode("hé")).toEqual(bytesOf(3, 104, 0xc3, 0xa9))
+    expectTypeOf(Name.read(bytesOf(1, 65))).toEqualTypeOf<string>()
+    const encoded = bytesOf(2, 0, 1, 97, 2, 98, 99)
+    expect(Names.encode(["a", "bc"])).toEqual(encoded)
+    expect(Names.read(encoded)).toEqual(["a", "bc"])
+    expect(Names.encode([])).toEqual(bytesOf(0, 0))
+    expect(Points.encode([{ x: 1, y: 2 }])).toEqual(bytesOf(3, 1, 1, 2))
+    expect(Points.read(bytesOf(3, 1, 1, 2))).toEqual([{ x: 1, y: 2 }])
+    const target = bytesOf(9, 9, 9)
+    Name.write(target, "ab")
+    expect(target).toEqual(bytesOf(2, 97, 98))
+    // What is read has bytes of its own
+    const source = bytesOf(1, 5)
+    const value = sized(u8, bytes).read(source)
+    source[1] = 6
+    expect(value).toEqual(bytesOf(5))
+  })
+
+  test("holds fixed values, and what finish gives, as in a struct", () => {
+    const Item = struct({
+      size: 3,
+      fields: { tag: u8.at(0, { value: 7 }), n: u8.at(1), sum: u8.at(2) },
+      finish: ({ n }) => ({ sum: 7 + n }),
+    })
+    expect(counted(u8, array(Item)).encode([{ n: 1 }])).toEqual(bytesOf(1, 7, 1, 8))
+  })
+
+  test("says how many bytes it takes, and takes no others", () => {
+    expect(Names.measure(bytesOf(1))).toBeGreaterThan(1)
+    expect(Names.measure(bytesOf(1, 0, 2, 97, 98, 99))).toBe(5)
+    expect(() => Names.read(bytesOf(1, 0, 2, 97))).toThrow(/utf8 needs 2 bytes, but only 1/)
+    expect(() => Names.read(bytesOf(0, 0, 9))).toThrow(/Names is 2 bytes, but it is given 3/)
+    expect(() => Name.write(bytesOf(0, 0), "abc")).toThrow(RangeError)
+    expect(() => Name.encode("a".repeat(256))).toThrow(RangeError)
+  })
+
+  test("is not written if what it holds cannot be", () => {
+    const readOnly = le.basic({ size: 1, get: (dv, at) => dv.getInt8(at) })
+    const List = counted(u8, array(readOnly))
+    expect(List.read(bytesOf(1, 255))).toEqual([-1])
+    // @ts-expect-error
+    expect(List.encode).toBeUndefined()
+  })
+
+  test("does not give its name to the types it is made of", () => {
+    expect(() => u8.field({ size: 2 })).toThrow(/size of u8 is 1/)
+    expect(() => utf8.field({ size: 1, value: "abc" })).toThrow(RangeError)
+    const byte = le.basic({ size: 1, get: (dv, at) => dv.getUint8(at) })
+    namespace(le, () => ({ Bytes: sized(u8, byte) }))
+    expect(() => byte.field({ size: 2 })).toThrow(/size of a value is 1/)
+    // @ts-expect-error
+    expect(() => utf8.field({ length: 2 })).toThrow(/utf8 does not take length/)
+  })
+})
+
 describe("packed", () => {
   const { struct, packed, array, u8, u16, u32, utf8, bytes } = le
 

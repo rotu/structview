@@ -217,6 +217,7 @@ Two things can be said of how long a list is: its size in bytes, and how many it
 - **They can be mixed.** `sized(u16, counted(u8, list))` has its size, its count, and its items, and its size counts the count. `counted(u8, sized(u16, list))` has the count first. `sized(u16, list)`, placed with a `length`, has its size before it, and its count in a header, perhaps.
 - **What a type has before it is not for the layout to say,** which is an error. A layout can say the stride of an array with something before it, as of any other.
 - **A field of either is what it holds:** `hello.cipher_suites` is a list of numbers, and not a struct with a `size` and a `data`. In a layout its `at` and `end` count what is before it, and so do a `size` and a `to` that the layout gives.
+- **It can be read and written by itself:** `Names.read(bytes)`, `Names.encode(["a", "bc"])`, and `measure`, where `Names` is `counted(u16, sequence(sized(u8, utf8)))`. It has no `view`, since what it holds may be only a value, such as text.
 - **What is before it is written from what it holds,** by `alloc` and `encode`. So there is no number to give, and none to get wrong. What is written in place later keeps its size, and its count. This is the only place where the library works a length out. One in any other place has to be given, as a layout does not run backwards.
 - **`sized` takes any type:** `sized(u8, utf8)` is text after its size. `counted` takes a list, or one that is `sized`.
 - **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
@@ -267,7 +268,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
 | `Packet.encode(value)` | a value | new bytes | as `write` does |
 
-- **A type offers what all that is in it does.** Everything can be viewed. A struct with a field that cannot be written has no `write` or `encode`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
+- **A type offers what all that is in it does.** Structs and lists can be viewed. A struct with a field that cannot be written has no `write` or `encode`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, whose layout stays. `write` takes the layout from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
 - **Fixed values and those of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
 - **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since a layout can run more than once.

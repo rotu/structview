@@ -121,8 +121,9 @@ export function nameOf(plan: Plan): string {
   if (field !== undefined) {
     return field.struct.name === undefined ? field.name : `${field.struct.name}.${field.name}`
   }
-  const { kind } = contentOf(plan)
-  return id.name ?? (kind === "basic" ? "a value" : kind === "array" ? "an array" : `a ${kind}`)
+  const { kind, id: content } = contentOf(plan)
+  const name = id.name ?? content.name
+  return name ?? (kind === "basic" ? "a value" : kind === "array" ? "an array" : `a ${kind}`)
 }
 
 /** What is after the prefix, of something with one */
@@ -380,6 +381,29 @@ export function inOrder(fields: FieldsInfo): {
     return [name, { [FIELD]: { ...info, at } }] as const
   })
   return { size, fields: Object.fromEntries(placed) }
+}
+
+/** A struct of one thing alone, whose name is empty, so that errors say no more than its own does */
+export function structOf(plan: Plan): StructPlan {
+  return {
+    ...nothingSaid(),
+    kind: "struct",
+    id: plan.id,
+    entries: [{ name: "", index: 0, plan }],
+    extents: undefined,
+    isOpen: false,
+    layout: ({ fields }: { fields: { "": { place(o: { at: number }): unknown } } }) =>
+      fields[""].place({ at: 0 }),
+    finish: undefined,
+    expects: plan.expects,
+  }
+}
+
+/** Name a type, and what is after its size or its count. Basic types there can be anyone's. */
+export function nameType(plan: Plan, name: string): void {
+  plan.id.name ??= name
+  const content = contentOf(plan)
+  if (content.kind !== "basic") content.id.name ??= name
 }
 
 /** What is after a prefix is called what the field is too */

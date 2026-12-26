@@ -27,6 +27,7 @@ import {
   u8,
 } from "./fields.ts"
 import { array, basic, counted, packed, sequence, sized, struct, type Basic } from "./library.ts"
+import { FIELD, nameType } from "./library-plan.ts"
 import type { ScalarType } from "./types.ts"
 
 // TextDecoder and TextEncoder are not ECMAScript, so they are not in this project's TypeScript
@@ -160,15 +161,8 @@ type Numbers = {
   readonly [K in "u16" | "i16" | "u32" | "i32" | "f16" | "f32" | "f64"]: ScalarType<number>
 } & { readonly [K in "u64" | "i64"]: ScalarType<bigint> }
 
-const toolsOf = (numbers: Numbers): Tools =>
-  Object.freeze({
-    struct,
-    packed,
-    array,
-    sequence,
-    sized,
-    counted,
-    basic,
+const toolsOf = (numbers: Numbers): Tools => {
+  const types = {
     u8: int("u8", u8),
     i8: int("i8", i8),
     bool: scalar(bool),
@@ -184,7 +178,11 @@ const toolsOf = (numbers: Numbers): Tools =>
     bytes,
     utf8: text("utf8", endOfPadded),
     cstring: text("cstring", endOfCString),
-  })
+  }
+  // Now, or a namespace that has one of them under another name would name it for everyone
+  for (const [name, type] of Object.entries(types)) nameType(type[FIELD].plan, name)
+  return Object.freeze({ struct, packed, array, sequence, sized, counted, basic, ...types })
+}
 
 /** The tools for a little-endian format */
 export const le: Tools = toolsOf({ u16, i16, u32, i32, u64, i64, f16, f32, f64 })
