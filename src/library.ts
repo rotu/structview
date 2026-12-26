@@ -9,18 +9,17 @@ import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
 import { frameOf, NeedsBytes, type Frame, type Part } from "./library-layout.ts"
 import {
-  arrayPlan,
   basicPlan,
   canWrite,
   chosenInfo,
   FIELD,
   fieldOf,
   fit,
+  listPlan,
   nameOf,
   nameType,
   sayFields,
   NONE,
-  sequencePlan,
   spaceInfo,
   structPlan,
   TYPE,
@@ -384,7 +383,7 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
 export const array = <T extends AnyType>(
   item: T,
   options: Length<Count> & Stride<Count> & { readonly align?: number } = {},
-): ArrayType<T> => typeOf(sayFields(arrayPlan(planOf(item)), options)) as never
+): ArrayType<T> => typeOf(sayFields(listPlan("array", planOf(item)), options)) as never
 
 /**
  * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
@@ -406,7 +405,7 @@ export const sequence = <T extends AnyType>(
   const plan = planOf(item)
   const read = until && itemReader(plan)
   const isLast = read && ((list: Frame, part: Part) => until(read(list, part) as never))
-  return typeOf(sayFields(sequencePlan(plan, isLast), options)) as never
+  return typeOf(sayFields(listPlan("sequence", plan, isLast), options)) as never
 }
 
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
@@ -631,8 +630,8 @@ function locate(plan: ViewedPlan, source: StructSource, isExact: boolean): Frame
   const region = regionOf(source)
   const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
   const space = structByteLength(region)
-  const fitted = (isExact ? fit(plan, space) : plan) as ViewedPlan
-  const frame = frameOf(fitted, dataView, start, space)
+  const given = isExact ? fit(plan, space) : undefined
+  const frame = frameOf(plan, dataView, start, space, undefined, given)
   if (isExact && frame.byteLength !== space) {
     throw new RangeError(
       `${nameOf(plan)} is ${frame.byteLength} bytes, but it is given ${space}. If they hold more than one, measure says where the first ends.`,

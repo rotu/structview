@@ -33,10 +33,10 @@ import {
   isNone,
   nameOf,
   writeValue,
-  type ArrayPlan,
   type BasicPlan,
   type Entry,
   type Extent,
+  type ListPlan,
   type Plan,
   type ViewedPlan,
 } from "./library-plan.ts"
@@ -223,7 +223,7 @@ function fixedMember(
 // ---------------------------------------------------------------------------------------------
 // Lists
 
-function listClass(plan: Exclude<ViewedPlan, { kind: "struct" }>): { readonly prototype: object } {
+function listClass(plan: ListPlan): { readonly prototype: object } {
   const read = itemReader(plan.item)
   class SequenceView extends Struct {
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
@@ -248,22 +248,22 @@ export function itemReader(plan: Plan): ItemReader {
 }
 
 function arrayClass(
-  { item }: ArrayPlan,
+  { item }: ListPlan,
   SequenceView: typeof Struct,
   read: ItemReader,
 ): { readonly prototype: object } {
   /** The frame of an array, if it has an item `index`, and where that is */
   const find = (list: object, index: number): readonly [ListFrame, Part] => {
     const frame = (list as Framed<ListFrame>)[FRAME]
-    const { each, stride, length } = frame.plan as ArrayPlan
+    const { stride, length, item: given } = frame.shape
     if (!(Number.isInteger(index) && 0 <= index && index < length!)) {
       throw new RangeError(`Index ${index} is out of range`)
     }
-    return [frame, partAt(each, frame, index * stride!, stride!)]
+    return [frame, partAt(item, frame, index * stride!, stride!, undefined, given)]
   }
   class ArrayView extends SequenceView {
     get length(): number {
-      return (this as unknown as Framed<ListFrame>)[FRAME].plan.length!
+      return (this as unknown as Framed<ListFrame>)[FRAME].shape.length!
     }
     item(index: number): unknown {
       return read(...find(this, index))
@@ -324,13 +324,13 @@ export function allocate(
   isWhole: boolean,
 ): Uint8Array<ArrayBuffer> {
   const filling: Filling = { values, path: "" }
-  const whole = isWhole && size === undefined ? fitTo(plan, filling) : plan
-  const fitted = (size === undefined ? whole : fit(plan, size)) as ViewedPlan
+  const whole = isWhole ? fitTo(plan, filling) : undefined
+  const given = size === undefined ? whole : fit(plan, size)
   // There is no telling how many bytes it takes before it is made, so it starts again with more
   for (let count = size ?? 256; ;) {
     const bytes = new Uint8Array(count)
     try {
-      const frame = frameOf(fitted, new DataView(bytes.buffer), 0, size ?? Infinity, filling)
+      const frame = frameOf(plan, new DataView(bytes.buffer), 0, size ?? Infinity, filling, given)
       const { byteLength } = frame
       if (byteLength !== (size ?? byteLength)) {
         throw new RangeError(`${nameOf(plan)} is ${byteLength} bytes, not ${size}`)
@@ -366,7 +366,7 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
     const list = frame as ListFrame
     // How many items a sequence has, and its size, if both are said. One that `until` ends says
     // itself what is not part of it.
-    if (plan.kind === "sequence" && plan.length !== undefined && plan.until === undefined) {
+    if (plan.kind === "sequence" && list.shape.length !== undefined && plan.until === undefined) {
       const isMet = () => endOf(list) === list.byteLength
       yield { path: prefix.slice(0, -1), isMet, write() {} }
     }

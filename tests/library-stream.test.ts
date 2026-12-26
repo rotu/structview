@@ -261,6 +261,9 @@ test("the items of an array can be read as they arrive, as those of a sequence c
   // One with a length is not whole where the stream happens to end
   const cut = new StreamReader([bytes.subarray(0, 3)])
   await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of an array/)
+  // Its items differ in size, so where each one is does not follow
+  const loose = new StreamReader([messageBytes])
+  await expect(all(loose.readItems(le.array(Message)))).rejects.toThrow(/must say its stride/)
 })
 
 test("a sequence whose items say which is the last ends there, whatever they are", async () => {

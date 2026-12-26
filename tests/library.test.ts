@@ -662,6 +662,12 @@ describe("a struct", () => {
     expect(() => S.read(bytesOf(1, 2, 1, 2, 3, 4))).toThrow(/stride of rows must be at least 2/)
   })
 
+  test("a list of what has no size needs no stride if it is empty", () => {
+    expect(array(utf8).read(bytesOf())).toEqual([])
+    expect(array(utf8).encode([])).toEqual(bytesOf())
+    expect(() => array(utf8).read(bytesOf(65))).toThrow(/does not say where it ends/)
+  })
+
   test("a list whose number is not there fills its place", () => {
     const S = struct((e) => {
       const has = e.field(u8)

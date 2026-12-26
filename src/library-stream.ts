@@ -6,7 +6,7 @@
 
 import { structBytes, type Struct } from "./core.ts"
 import { partAt, START, step } from "./library-layout.ts"
-import { checkAlone, fit, nameOf, say, FIELD, type ListPlan } from "./library-plan.ts"
+import { fit, nameOf, say, shapeOf, FIELD, type ListPlan } from "./library-plan.ts"
 import { itemReader } from "./library-views.ts"
 import type { AnyType, Measurer, SequenceView, StructSource, Viewer } from "./library.ts"
 
@@ -113,13 +113,13 @@ export class StreamReader {
     { size }: { readonly size?: number } = {},
   ): AsyncGenerator<Item, void, undefined> {
     const plan = say(type[FIELD].plan, { size }) as ListPlan
-    checkAlone(plan)
+    const shape = shapeOf(plan, undefined)
     const read = itemReader(plan.item)
     let cursor = START
     for (;;) {
       const { buffer, byteOffset, byteLength } = this.#bytes
       const dataView = new DataView(buffer, byteOffset, byteLength)
-      const taken = step(plan, { dataView, byteOffset: -cursor.at }, cursor)
+      const taken = step({ plan, shape, dataView, byteOffset: -cursor.at }, cursor)
       if (taken.kind === "done") return
       if (taken.kind === "item") {
         const { next } = taken
@@ -129,7 +129,8 @@ export class StreamReader {
         this.#bytes = this.#bytes.subarray(next.at - cursor.at)
         cursor = next
         const own = { dataView: new DataView(bytes.buffer), byteOffset: 0 }
-        yield read(own, partAt(fit(plan.item, bytes.length), own, 0, bytes.length)) as Item
+        const given = fit(plan.item, bytes.length, shape.item)
+        yield read(own, partAt(plan.item, own, 0, bytes.length, undefined, given)) as Item
         continue
       }
       this.#checkSize(taken.end - cursor.at)

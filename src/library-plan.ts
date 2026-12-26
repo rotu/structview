@@ -79,8 +79,6 @@ interface Base {
   readonly fixedSize: number | undefined
   /** Whether something in it should hold some value */
   readonly expects: boolean
-  /** Whether it is a list that takes a number from a field, so that it is only for that one's struct */
-  readonly isLinked: boolean
 }
 /** A type that has a value */
 export interface BasicPlan extends Base {
@@ -96,25 +94,35 @@ export interface StructPlan extends Base {
   readonly isOpen: boolean
   readonly finish: Hook | undefined
 }
-/** Items at equal distances, so that where each one is follows from its index */
-export interface ArrayPlan extends Base {
-  readonly kind: "array"
+/**
+ * Items one after another. Those of an array are at equal distances, so that where each one is
+ * follows from its index; those of a sequence are each of its own size.
+ */
+export interface ListPlan extends Base {
+  readonly kind: "array" | "sequence"
   readonly item: Plan
-  /** The item, with the stride as its size if nothing else says that */
-  readonly each: Plan
+  /**
+   * Its numbers, if nothing is given: `undefined` for one that takes a number from a field, as does
+   * one whose items do. That is only for the struct of that field.
+   */
+  readonly shape: Shape | undefined
+  /** Whether an item is the last */
+  readonly until?: Until | undefined
+}
+/** What is known of something only in some bytes, from other fields or from what it is in */
+export interface Given {
+  readonly size: number | undefined
+  /** This and `stride` are `null` if the field that would say them is `none` */
+  readonly length: number | null | undefined
+  readonly stride: number | null | undefined
+  /** The same of each item of a list */
+  readonly item: Given | undefined
+}
+/** The numbers of a list: `undefined` for each that is not known */
+export interface Shape extends Given {
   readonly length: number | undefined
   readonly stride: number | undefined
 }
-/** Items one after another, each of its own size */
-export interface SequencePlan extends Base {
-  readonly kind: "sequence"
-  readonly item: Plan
-  readonly each: Plan
-  readonly length: number | undefined
-  /** Whether an item is the last */
-  readonly until: Until | undefined
-}
-export type ListPlan = ArrayPlan | SequencePlan
 /** What there is a view of */
 export type ViewedPlan = StructPlan | ListPlan
 export type Plan = BasicPlan | ViewedPlan
@@ -152,17 +160,86 @@ export function nameOf(plan: Plan): string {
   return id.name ?? (kind === "basic" ? "a value" : kind === "array" ? "an array" : `a ${kind}`)
 }
 
+const NOTHING: Given = { size: undefined, length: undefined, stride: undefined, item: undefined }
+/**
+ * What is given of something, and one number more, of the lists that are `depth` lists in. It is by
+ * name, as this is done for each view: a spread is several times slower.
+ */
+export function give(
+  { size, length, stride, item }: Given = NOTHING,
+  says: "size" | "length" | "stride",
+  value: number | null,
+  depth: number = 0,
+): Given {
+  if (depth > 0) return { size, length, stride, item: give(item, says, value, depth - 1) }
+  if (says === "size") return { size: value!, length, stride, item }
+  if (says === "length") return { size, length: value, stride, item }
+  return { size, length, stride: value, item }
+}
+
+/** A number of a list, or the field that holds it, if that is not given yet */
+const numberIn = ({ said }: Plan, given: Given | undefined, says: "length" | "stride") => {
+  const number = says === "length" ? given?.length : given?.stride
+  return number === undefined ? said[says] : (number ?? undefined)
+}
+
 /** Whether something ends where its place does, so that something must say how large that is */
-export function takesRest(plan: Plan): boolean {
+export function takesRest(plan: Plan, given?: Given): boolean {
   if (plan.fixedSize !== undefined) return false
-  if (plan.kind === "basic") return true
-  if (plan.kind === "struct") return plan.isOpen
-  if (plan.kind === "sequence" && plan.until !== undefined) return false
-  // One that waits for a field has no `length` yet
-  return (
-    plan.length === undefined &&
-    !(plan.isLinked && (plan.said.length ?? plan.said.size) !== undefined)
-  )
+  const size = given?.size ?? plan.said.size
+  if (plan.kind === "basic") return size === undefined
+  if (plan.kind === "struct") return size === undefined && plan.isOpen
+  // Its place does not say how far apart they are
+  const isLoose = plan.kind === "array" && numberIn(plan, given, "stride") === undefined
+  if (isLoose && takesRest(plan.item, given?.item)) return true
+  return (numberIn(plan, given, "length") ?? size ?? plan.until) === undefined
+}
+
+/** The size of something, if it is known before its bytes are read */
+export const sizeIn = (plan: Plan, given: Given | undefined): number | undefined =>
+  plan.kind === "basic" || plan.kind === "struct"
+    ? (plan.fixedSize ?? given?.size)
+    : shapeOf(plan, given).size
+
+/**
+ * The numbers of a list
+ *
+ * @throws {TypeError} If it takes one from a field, and that is not given
+ * @throws {RangeError} If they do not agree
+ */
+export function shapeOf(plan: ListPlan, given: Given | undefined): Shape {
+  if (given === undefined && plan.shape !== undefined) return plan.shape
+  const known = (says: "length" | "stride") => {
+    const number = numberIn(plan, given, says)
+    if (typeof number !== "object") return number
+    throw new TypeError(
+      `${nameOf(plan)} depends on a field of a struct, so it is only for that struct`,
+    )
+  }
+  const size = given?.size ?? plan.said.size
+  const item = given?.item
+  const count = known("length")
+  if (plan.kind === "sequence") return { size, length: count, stride: undefined, item }
+  const itemSize = sizeIn(plan.item, item)
+  const least = itemSize && roundUp(itemSize, plan.said.align ?? 1)
+  const stride = known("stride") ?? least
+  // One with nothing in it needs no stride, such as rows whose length is 0 too
+  if (!stride && (count ?? size) === 0 && !size) return { size: 0, length: 0, stride: 1, item }
+  if (stride === undefined) return { size: undefined, length: undefined, stride, item }
+  if (sizeOf(stride, "stride", plan) < (itemSize || 1)) {
+    throw new RangeError(
+      `The stride of ${nameOf(plan)} must be at least ${itemSize || 1}, not ${stride}`,
+    )
+  }
+  const each = takesRest(plan.item, item) ? give(item, "size", stride) : item
+  // As many as fill its place, if nothing says how many
+  const total = count ?? (size === undefined ? undefined : size / stride)
+  if (total === undefined) return { size, length: undefined, stride, item: each }
+  const length = sizeOf(total, "length", plan)
+  if (size !== undefined && size !== length * stride) {
+    throw new RangeError(`${nameOf(plan)} is ${length * stride} bytes, but its place is ${size}`)
+  }
+  return { size: length * stride, length, stride, item: each }
 }
 
 /** The items of a list, or of those in them */
@@ -197,44 +274,22 @@ export function sizeOf(value: unknown, what: string, plan: Plan): number {
  * @throws {TypeError} If it does not take that, or something else is said already
  */
 export function say(plan: Plan, more: Params): Plan {
-  const old = plan.said
+  const said: { -readonly [K in keyof Params]: unknown } = { ...plan.said }
   let isNews = false
-  for (const key in more) {
-    const value = more[key as keyof Params]
+  for (const [name, value] of Object.entries(more)) {
     if (value === undefined) continue
+    const key = name as keyof Params
     if (!TAKES[plan.kind].includes(key)) {
       throw new TypeError(`${nameOf(plan)} does not take ${key}`)
     }
-    const before = old[key as keyof Params]
-    if (before !== undefined && before !== value) {
+    if (said[key] !== undefined && said[key] !== value) {
       throw new TypeError(`The ${key} of ${nameOf(plan)} is something else already`)
     }
+    said[key] = value
     isNews = true
   }
-  if (!isNews) return plan
-  const said = merge(old, more)
-  return settle({ ...plan, said })
+  return isNews ? settle({ ...plan, said: said as Params }) : plan
 }
-
-/** A list with the number that a field holds in place of it: `undefined`, if that is `none` */
-export function resolve(plan: ListPlan, link: EntryLink, value: number | undefined, up = 0): Plan {
-  if (up < link.depth) {
-    return settle({ ...plan, item: resolve(plan.item as ListPlan, link, value, up + 1) })
-  }
-  return settle({ ...plan, said: { ...plan.said, [link.says]: value } })
-}
-
-/**
- * By name, since this is done each time that another field says a size: a spread is several times
- * slower
- */
-const merge = (old: Params, more: Params): Params => ({
-  value: more.value === undefined ? old.value : more.value,
-  size: more.size ?? old.size,
-  length: more.length ?? old.length,
-  stride: more.stride ?? old.stride,
-  align: more.align ?? old.align,
-})
 
 /** What is given where a number is: that, or a field that holds one */
 function numberOf(value: unknown, what: Link["says"], plan: Plan): Params["length"] {
@@ -317,22 +372,20 @@ function settle(plan: Plan): Plan {
       throw new TypeError(`${nameOf(plan)} says itself where it ends, so it does not take a size`)
     case "sequence":
     case "array": {
-      const { item } = plan
-      const isLinked = typeof length === "object" || typeof stride === "object" || item.isLinked
       if (align !== undefined) checkAlign(align, plan)
       if (align !== undefined && stride !== undefined) {
         throw new TypeError(`${nameOf(plan)} takes a stride or an align, and not both`)
       }
-      // The rest follows once those numbers are known
-      if (isLinked) return { ...plan, length: undefined, fixedSize: undefined, isLinked }
-      if (plan.kind === "sequence") {
-        return { ...plan, each: item, length, fixedSize: size, isLinked }
-      }
-      const least = item.fixedSize === undefined ? undefined : roundUp(item.fixedSize, align ?? 1)
-      return settleArray({ ...plan, isLinked, stride: stride ?? least }, length)
+      const isFree = typeof length === "object" || typeof stride === "object" || isLinked(plan.item)
+      const shape = isFree ? undefined : shapeOf(plan, NOTHING)
+      return { ...plan, shape, fixedSize: shape?.size }
     }
   }
 }
+
+/** Whether something is a list that takes a number from a field */
+export const isLinked = (plan: Plan): boolean =>
+  (plan.kind === "array" || plan.kind === "sequence") && plan.shape === undefined
 
 function settleBasic(plan: BasicPlan): BasicPlan {
   const { type, said } = plan
@@ -347,35 +400,13 @@ function settleBasic(plan: BasicPlan): BasicPlan {
   return { ...plan, fixedSize, expects: true }
 }
 
-function settleArray(plan: ArrayPlan, count: number | undefined): ArrayPlan {
-  const { item, stride, said } = plan
-  // One with nothing in it needs no stride, such as rows whose length is 0 too
-  if (!stride && (count ?? said.size) === 0 && !said.size) {
-    return { ...plan, length: 0, stride: 1, fixedSize: 0 }
-  }
-  if (stride === undefined) return plan
-  const least = item.fixedSize || 1
-  if (sizeOf(stride, "stride", plan) < least) {
-    throw new RangeError(`The stride of ${nameOf(plan)} must be at least ${least}, not ${stride}`)
-  }
-  const each = takesRest(item) ? say(item, { size: stride }) : item
-  // As many as fill its place, if nothing says how many
-  const given = count ?? (said.size === undefined ? undefined : said.size / stride)
-  if (given === undefined) return { ...plan, each, length: undefined, fixedSize: undefined }
-  const length = sizeOf(given, "length", plan)
-  const fixedSize = length * stride
-  if (said.size !== undefined && said.size !== fixedSize) {
-    throw new RangeError(`${nameOf(plan)} is ${fixedSize} bytes, but its place is ${said.size}`)
-  }
-  return { ...plan, each, length, fixedSize }
-}
-
 export const roundUp = (n: number, multiple: number): number => Math.ceil(n / multiple) * multiple
 
-/** Something that is to take `size` bytes, if it does not say itself how many it takes */
-export function fit(plan: Plan, size: number): Plan {
-  const isOpen = takesRest(plan) || (plan.kind === "sequence" && plan.fixedSize === undefined)
-  return isOpen ? say(plan, { size }) : plan
+/** What is given of something that is to take `size` bytes, if it does not say itself how many */
+export function fit(plan: Plan, size: number, given?: Given): Given | undefined {
+  const isOpen =
+    takesRest(plan, given) || (plan.kind === "sequence" && plan.said.size === undefined)
+  return isOpen ? give(given, "size", size) : given
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -391,28 +422,16 @@ export const NONE: BasicType<undefined> = {
 }
 export const isNone = (plan: Plan): boolean => plan.kind === "basic" && plan.type === NONE
 
-const nothingSaid = () => ({
-  id: {},
-  said: {},
-  fixedSize: undefined,
-  expects: false,
-  isLinked: false,
-})
+const nothingSaid = () => ({ id: {}, said: {}, fixedSize: undefined, expects: false })
 
 export function basicPlan(type: BasicType<any>): Plan {
   return settle({ ...nothingSaid(), kind: "basic", type })
 }
 
-export function arrayPlan(item: Plan): Plan {
-  const { expects } = item
-  const list = { length: undefined, stride: undefined, item, each: item }
-  return settle({ ...nothingSaid(), ...list, kind: "array", expects })
-}
-
-export function sequencePlan(item: Plan, until: Until | undefined): Plan {
+export function listPlan(kind: ListPlan["kind"], item: Plan, until?: Until): Plan {
   // That its items fill its place is something to expect too, if both say how long it is
-  const list = { length: undefined, item, each: item, until }
-  return { ...nothingSaid(), ...list, kind: "sequence", expects: true, isLinked: item.isLinked }
+  const expects = kind === "sequence" || item.expects
+  return settle({ ...nothingSaid(), kind, item, until, shape: undefined, expects })
 }
 
 /** Fields, by name: each a type, or a field */
@@ -477,7 +496,6 @@ export function structPlan(
     entries,
     extents: extents.length === entries.length ? extents : undefined,
     fixedSize: isOpen ? undefined : (size ?? last),
-    isLinked: false,
     isOpen,
     finish,
     expects: finish !== undefined || entries.some((e) => e.plan.expects),
@@ -494,7 +512,7 @@ function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<
 
 /** The numbers that a list and those in it take from fields: those of its items first */
 function linksOf(plan: Plan, depth = 0): readonly Link[] {
-  if (!plan.isLinked) return []
+  if (!isLinked(plan)) return []
   const { said, item } = plan as ListPlan
   const own = (["length", "stride"] as const).flatMap((says) => {
     const number = said[says]
@@ -570,14 +588,6 @@ function checkField({ plan, at, optional, links, choose }: Entry, struct: Struct
   if (struct.fixedSize !== undefined && struct.fixedSize < end) {
     throw new RangeError(`${nameOf(plan)} ends at ${end}, but its struct at ${struct.fixedSize}`)
   }
-}
-
-/** What takes a number from a field means nothing without the struct that this is in */
-export function checkAlone(plan: Plan): void {
-  if (!plan.isLinked) return
-  throw new TypeError(
-    `${nameOf(plan)} depends on a field of a struct, so it is only for that struct`,
-  )
 }
 
 export function throwNoSize(plan: Plan): never {
