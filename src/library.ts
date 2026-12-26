@@ -58,12 +58,12 @@ export interface Fields {
  * @template P What was said of it
  */
 export type Type<D, P> = Known<D, P> & Merging<D, P>
-interface Known<D, P> {
+export interface Known<D, P> {
   readonly [TYPE]: TypeInfo<D, P>
 }
 // Apart, so that a type is an intersection. TypeScript puts off a call that gives a generic function
 // until after it has worked out the type of a `layout` beside it, but not one that gives this.
-interface Merging<D, P> {
+export interface Merging<D, P> {
   <const Q extends ParamsOf<D>>(
     more: Q & { readonly [K in Exclude<keyof Q, keyof ParamsOf<D>>]: never },
   ): TypeOf<D, Merged<P, Q>>
