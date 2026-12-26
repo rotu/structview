@@ -10,7 +10,6 @@ import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals
 import { frameOf, NeedsBytes, type Frame, type Part } from "./library-layout.ts"
 import {
   basicPlan,
-  canWrite,
   chosenInfo,
   FIELD,
   fieldOf,
@@ -68,20 +67,34 @@ type Said<O> = Pick<O, keyof O & ("optional" | "value")>
 type NoOthers<O, Known> = { readonly [K in Exclude<keyof O, keyof Known>]: never }
 type Flat<T> = { [K in keyof T]: T[K] }
 
-// What a type can be: the `D` of a `Type`
-export interface BasicOf<Value, CanSet> {
-  readonly value: Value
-  readonly canSet: CanSet
+// What a type can be: the `D` of a `Type`. Each says what it reads as, and what it can be set to:
+// `never`, if it cannot be.
+interface Kind {
+  readonly kind: "basic" | "struct" | "array" | "sequence"
+  readonly reads: unknown
+  readonly sets: unknown
 }
-export interface StructOf<F> {
-  readonly fields: F
+export interface BasicOf<Value, CanSet> extends Kind {
+  readonly kind: "basic"
+  readonly reads: Value
+  readonly sets: CanSet extends true ? Value : never
 }
-export interface ArrayOf<Item> {
-  readonly items: Item
+export interface StructOf<F> extends Kind {
+  readonly kind: "struct"
+  readonly reads: StructView<F>
+  readonly sets: never
 }
-export interface SequenceOf<Item> {
-  readonly each: Item
+export interface ArrayOf<Item> extends Kind {
+  readonly kind: "array"
+  readonly reads: ArrayView<Reads<Item>, Sets<Item>>
+  readonly sets: never
 }
+export interface SequenceOf<Item> extends Kind {
+  readonly kind: "sequence"
+  readonly reads: SequenceView<Reads<Item>>
+  readonly sets: never
+}
+
 /** What a field can say beside its type and its place */
 export type FieldOptions<D> = SizeOptions<D> & {
   /** Whether it can be left out, at the end of an open struct: it is there if all of it fits */
@@ -100,9 +113,9 @@ export type FieldOptions<D> = SizeOptions<D> & {
 export type SizeOptions<D, N = number> = {
   /** Its size in bytes */
   readonly size?: N
-} & (D extends ArrayOf<unknown>
+} & (D extends { readonly kind: "array" }
   ? Length<N> & Stride<N>
-  : D extends SequenceOf<unknown>
+  : D extends { readonly kind: "sequence" }
     ? Length<N>
     : unknown)
 interface Length<N = number> {
@@ -118,29 +131,14 @@ interface Stride<N = number> {
 // Views and values
 
 /** What a field, or an item, of a type reads as: its value, or a view */
-export type Reads<T> =
-  T extends Field<infer D, any>
-    ? D extends BasicOf<infer Value, any>
-      ? Value
-      : D extends StructOf<infer F>
-        ? StructView<F>
-        : D extends ArrayOf<infer Item>
-          ? ArrayView<Reads<Item>, Sets<Item>>
-          : D extends SequenceOf<infer Item>
-            ? SequenceView<Reads<Item>>
-            : never
-    : never
+export type Reads<T> = T extends Field<infer D extends Kind, any> ? D["reads"] : never
 /** What it can be set to: `never`, if it cannot be */
 type Sets<T> =
-  T extends Field<infer D, infer P>
-    ? D extends BasicOf<infer Value, true>
-      ? P extends { readonly value: unknown }
-        ? never
-        : [Value] extends [undefined]
-          ? never
-          : Value
+  T extends Field<any, { readonly value: unknown }>
+    ? never
+    : T extends Field<infer D extends Kind, any>
+      ? D["sets"]
       : never
-    : never
 type IfOptional<T, V> = T extends Field<any, { readonly optional: true }> ? V : never
 
 /** What a struct of the fields `F` reads as */
@@ -218,7 +216,7 @@ export interface ValueWriter<Value> {
    * whatever `value` has for them. To change some fields of what is there, use a view, or
    * `assign`.
    *
-   * @throws {TypeError} If `value` has a field that there is not
+   * @throws {TypeError} If `value` has a field that there is not, or one of a type without a `set`
    * @throws {RangeError} If something cannot hold what it is given, or it does not take all of
    *   `target`. Then nothing is written.
    */
@@ -296,31 +294,11 @@ export interface StructClass<View> extends Measurer {
   ): T
 }
 
-/** `true`, if something in a type cannot be written; `never`, if all of it can */
-type Unwritable<T> =
-  T extends Field<infer D, any>
-    ? D extends BasicOf<any, infer CanSet>
-      ? CanSet extends true
-        ? never
-        : true
-      : D extends StructOf<infer F>
-        ? { [K in keyof F]: Unwritable<F[K]> }[keyof F]
-        : D extends ArrayOf<infer Item> | SequenceOf<infer Item>
-          ? Unwritable<Item>
-          : never
-    : never
-type Values<T> = ValueReader<Plain<Reads<T>>> &
-  ([Unwritable<T>] extends [never] ? ValueWriter<Assignable<Reads<T>>> : unknown)
-
-/** What a type offers for bytes that are not in a struct */
-type Offers<D> = D extends ArrayOf<unknown> | SequenceOf<unknown>
-  ? Viewer<Reads<Field<D, {}>>> & Values<Field<D, {}>>
-  : unknown
-export type ArrayType<Item> = Type<ArrayOf<Item>> & Offers<ArrayOf<Item>>
-export type SequenceType<Item> = Type<SequenceOf<Item>> & Offers<SequenceOf<Item>>
-export type StructType<F> = Type<StructOf<F>> &
-  StructClass<StructView<F>> &
-  Values<Field<StructOf<F>, {}>>
+type Values<View> = ValueReader<Plain<View>> & ValueWriter<Assignable<View>>
+type ListType<D extends Kind> = Type<D> & Viewer<D["reads"]> & Values<D["reads"]>
+export type ArrayType<Item> = ListType<ArrayOf<Item>>
+export type SequenceType<Item> = ListType<SequenceOf<Item>>
+export type StructType<F> = Type<StructOf<F>> & StructClass<StructView<F>> & Values<StructView<F>>
 
 // ---------------------------------------------------------------------------------------------
 // Basic types
@@ -408,8 +386,6 @@ export const sequence = <T extends AnyType>(
   return typeOf(sayFields(listPlan("sequence", plan, isLast), options)) as never
 }
 
-type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
-
 /** What declares a struct */
 interface StructDeclaration<F> {
   /**
@@ -486,7 +462,7 @@ export interface FieldMaker {
    */
   field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
   /** A field of a type, for others to depend on, or that does. The type alone will do otherwise. */
-  field<T extends TypeOf<ListOf>>(
+  field<T extends TypeOf<{ readonly kind: "array" | "sequence" }>>(
     type: T,
     options?: LinkOptions & Length<NumberField>,
   ): FieldOfType<T>
@@ -648,7 +624,7 @@ function regionOf(source: StructSource): Struct {
   return new Struct("buffer" in source ? source : { buffer: source })
 }
 
-interface Offered extends Viewer<Struct>, Partial<ValueWriter<unknown>> {
+interface Offered extends Viewer<Struct>, ValueWriter<unknown> {
   read(source: StructSource): any
 }
 
@@ -669,12 +645,10 @@ function offersOf(plan: ViewedPlan): Offered {
       }
     },
     read: (source: StructSource) => toObject(view(source, true)),
-    ...(canWrite(plan) && {
-      write(target: StructSource, value: unknown) {
-        const bytes = structBytes(regionOf(target))
-        bytes.set(allocate(plan, value, bytes.length, true))
-      },
-      encode: (value: unknown, size?: number) => allocate(plan, value, size, true),
-    }),
+    write(target: StructSource, value: unknown) {
+      const bytes = structBytes(regionOf(target))
+      bytes.set(allocate(plan, value, bytes.length, true))
+    },
+    encode: (value: unknown, size?: number) => allocate(plan, value, size, true),
   }
 }

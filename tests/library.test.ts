@@ -319,10 +319,10 @@ describe("a type", () => {
     const h = Hex.alloc()
     // @ts-expect-error it has no set
     expect(() => (h.a = "0")).toThrow(TypeError)
-    // Nor can what it is in be written
-    expect("write" in Hex).toBe(false)
-    expectTypeOf(Hex).not.toHaveProperty("write")
-    expectTypeOf(array(Hex)).not.toHaveProperty("write")
+    // What it is in can be written, but for that
+    expect(Hex.encode({})).toEqual(bytesOf(0))
+    expect(() => Hex.encode({ a: "ff" })).toThrow(/^a: .* cannot be written/)
+    expect(() => array(Hex).encode([{ a: "ff" }])).toThrow(/^0\.a: .* cannot be written/)
   })
 })
 
@@ -352,14 +352,6 @@ describe("a type by itself", () => {
       finish: ({ n }) => ({ sum: 7 + n }),
     })
     expect(array(Item).encode([{ n: 1 }, { n: 2 }])).toEqual(bytesOf(7, 1, 8, 7, 2, 9))
-  })
-
-  test("is not written if what it holds cannot be", () => {
-    const readOnly = le.basic({ size: 1, get: (dv, at) => dv.getInt8(at) })
-    const List = Sized(array(readOnly))
-    expect(List.read(bytesOf(1, 255)).data).toEqual([-1])
-    // @ts-expect-error
-    expect(List.encode).toBeUndefined()
   })
 
   test("does not give its name to the types it is made of", () => {

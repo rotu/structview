@@ -264,7 +264,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
 | `Packet.encode(value)` | a value | new bytes | as `write` does |
 
-- **A type offers what all that is in it does.** Structs and lists can be viewed. A struct with a field that cannot be written has no `write` or `encode`. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
+- **Structs and lists can be viewed, read and written.** A field whose type has no `set` is left out of what is written, and stays 0 unless another field is in the same bytes: to give it a value is an error. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
 - **Fixed values and those of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
 - **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since it can take more than one try to find how many bytes that is.

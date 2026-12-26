@@ -247,12 +247,6 @@ export function itemPlan(plan: Plan, depth: number): Plan {
   return depth === 0 ? plan : itemPlan((plan as ListPlan).item, depth - 1)
 }
 
-export function canWrite(plan: Plan): boolean {
-  if (plan.kind === "basic") return plan.type.set !== undefined
-  if (plan.kind === "struct") return plan.entries.every((e) => canWrite(e.plan))
-  return canWrite(plan.item)
-}
-
 /**
  * Check a size or a position
  *
