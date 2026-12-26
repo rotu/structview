@@ -6,7 +6,7 @@
 
 import { structBytes, type Struct } from "./core.ts"
 import { partAt, START, step } from "./library-layout.ts"
-import { fit, nameOf, say, FIELD, type ListPlan } from "./library-plan.ts"
+import { checkAlone, fit, nameOf, say, FIELD, type ListPlan } from "./library-plan.ts"
 import { itemReader } from "./library-views.ts"
 import type { AnyType, Measurer, SequenceView, StructSource, Viewer } from "./library.ts"
 
@@ -113,6 +113,7 @@ export class StreamReader {
     { size }: { readonly size?: number } = {},
   ): AsyncGenerator<Item, void, undefined> {
     const plan = say(type[FIELD].plan, { size }) as ListPlan
+    checkAlone(plan)
     const read = itemReader(plan.item)
     let cursor = START
     for (;;) {

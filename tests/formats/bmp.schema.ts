@@ -9,10 +9,8 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32
     const width = e.field(i32)
     const height = e.field(i32)
     /** Each row is 3 bytes a pixel, padded to a multiple of 4 */
-    const rows = e.field(array(array(Bgr)), {
+    const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }), {
       at: pixel_offset,
-      length: height,
-      of: { length: width, align: 4 },
     })
     return {
       fields: {

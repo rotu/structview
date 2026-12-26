@@ -7,11 +7,14 @@
 
 import {
   asField,
+  checkAlone,
   FIELD,
   fit,
   isNone,
   itemPlan,
+  linksIn,
   nameOf,
+  resolve,
   roundUp,
   say,
   sizeOf,
@@ -24,7 +27,6 @@ import {
   type EntryLink,
   type Extent,
   type ListPlan,
-  type Params,
   type Plan,
   type StructPlan,
   type ViewedPlan,
@@ -92,6 +94,7 @@ export function frameOf(
   most: number,
   filling?: Filling,
 ): Frame {
+  checkAlone(plan)
   if (takesRest(plan)) throwNoEnd(plan)
   if (most < (plan.fixedSize ?? 0)) throwTooShort(nameOf(plan), plan.fixedSize!, most)
   const region = { dataView, byteOffset }
@@ -195,7 +198,8 @@ function choosePlan(struct: StructFrame, e: Entry, filling: Filling | undefined)
 
 /**
  * Whether a number is written from what it is said of: if that is being made from something, or
- * nothing says what the number is. A place is not known from what is there, so it can be given.
+ * nothing says what the number is. A place, or a stride, is not known from what is there, so it can
+ * be given.
  */
 function isMade(
   { plan, written }: StructFrame,
@@ -206,7 +210,7 @@ function isMade(
   if (filling === undefined || number === undefined) return false
   const isGiven = (key: string) => fillingFor(filling, key).values !== undefined
   const isKnown = written!.has(number) || isGiven(plan.entries[number]!.name)
-  return !isKnown || (says !== "at" && isGiven(name))
+  return !isKnown || (says !== "at" && says !== "stride" && isGiven(name))
 }
 
 /** A field, with what others say of it: those are read, or if it is being made, written */
@@ -238,28 +242,36 @@ function linkedPart(
     partAt(planOf(number), struct, place, room, { ...own!, values })
     written!.add(number)
   }
-  for (const link of e.links) {
+  // What a type that is chosen for this struct takes is not known before
+  const isNew = e.choose !== undefined && plan.isLinked
+  const links = isNew ? linksIn(struct.plan.entries, e.index, plan, e.info.owner) : e.links
+  for (const link of links) {
     const { says, depth, number } = link
-    if (number !== undefined && isNone(planOf(number))) continue
+    const isOfList = says === "length" || says === "stride"
+    if (number !== undefined && isNone(planOf(number))) {
+      if (isOfList) content = resolve(content as ListPlan, link, undefined)
+      continue
+    }
     let from: number | undefined
     if (number !== undefined && isMade(struct, filling, e, link)) {
       if (says === "at") {
         write(number, at)
         continue
       }
-      if (depth === 0 && says !== "length") {
+      if (!isOfList) {
         toWrite = { says, number }
         continue
       }
-      // Of the items, the first says how large each is. Without one, the number does, if it is given.
-      const first = firstOf(own!, depth)
-      if (depth === 0 || first?.values !== undefined) {
-        from =
-          says === "length"
-            ? (itemsIn(first!)?.length ?? 0)
-            : fitTo(itemPlan(content, depth), first!).fixedSize!
-        write(number, from)
+      // Of lists in a list, the first says it. Without one, the number does, if it is given.
+      if (says === "length") {
+        const first = firstOf(own!, depth)
+        if (depth === 0 || first?.values !== undefined) from = itemsIn(first!)?.length ?? 0
+      } else {
+        const item = itemPlan(content, depth + 1)
+        const first = firstOf(own!, depth + 1)
+        from = (first?.values === undefined ? item : fitTo(item, first)).fixedSize
       }
+      if (from !== undefined) write(number, from)
     }
     const value = sizeOf(
       from ?? (number === undefined ? struct.byteLength : valueOf(number)),
@@ -273,10 +285,8 @@ function linkedPart(
         )
       }
       at = value
-    } else if (depth > 0 || says === "length") {
-      let said: Params = says === "length" ? { length: value } : { size: value }
-      for (let i = 0; i < depth; i++) said = { of: said }
-      content = say(content, said)
+    } else if (isOfList) {
+      content = resolve(content as ListPlan, link, value)
     } else size = sizeOf(says === "to" ? value - at : value, "size", plan)
   }
   const left = spaceAfter(struct, at)

@@ -18,8 +18,8 @@ import {
   fit,
   nameOf,
   nameType,
+  sayFields,
   NONE,
-  say,
   sequencePlan,
   spaceInfo,
   structPlan,
@@ -101,26 +101,18 @@ export type FieldOptions<D> = SizeOptions<D> & {
 export type SizeOptions<D, N = number> = {
   /** Its size in bytes */
   readonly size?: N
-} & (D extends ArrayOf<Field<infer Item, any>>
-  ? ListOptions<SizeOptions<Item, N> & Align, N> & Stride
-  : D extends SequenceOf<Field<infer Item, any>>
-    ? ListOptions<SizeOptions<Item, N>, N>
+} & (D extends ArrayOf<unknown>
+  ? Length<N> & Stride<N>
+  : D extends SequenceOf<unknown>
+    ? Length<N>
     : unknown)
 interface Length<N = number> {
   /** Number of items. Without one, they fill the list's place. */
   readonly length?: N
 }
-interface Stride {
+interface Stride<N = number> {
   /** Bytes from the start of one item to that of the next. Without one, an item's size. */
-  readonly stride?: number
-}
-interface Align {
-  /** For items of an array, what the stride is a multiple of: their size is rounded up to that */
-  readonly align?: number
-}
-interface ListOptions<OfItem, N> extends Length<N> {
-  /** The same of each item, for a list of lists */
-  readonly of?: OfItem
+  readonly stride?: N
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,17 +371,27 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
  * as fill its place, unless its `length` says. The distance is the size of an item, unless its
  * `stride` says. A list of bytes is usually better as `bytes`, which reads as a `Uint8Array`.
  *
+ * Its `length` and its `stride` can be fields that hold a number. Then it is only for the struct
+ * that they are in, as they are.
+ *
  * @example
  *   const samples = array(i16, { length: 8 })
+ *   const rows = array(array(Pixel, { length: width }), { length: height, align: 4 })
+ *
+ * @param options.align What the stride is a multiple of, in place of a `stride`: the size of an
+ *   item is rounded up to that
  */
-export const array = <T extends AnyType>(item: T, options: Length & Stride = {}): ArrayType<T> =>
-  typeOf(say(arrayPlan(planOf(item)), options)) as never
+export const array = <T extends AnyType>(
+  item: T,
+  options: Length<Count> & Stride<Count> & { readonly align?: number } = {},
+): ArrayType<T> => typeOf(sayFields(arrayPlan(planOf(item)), options)) as never
 
 /**
  * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
  * one takes going through those before it. As many as fill its place, unless its `length` says, or
  * `until`.
  *
+ * @param options.length Its number of items, or a field that holds it, as for an array
  * @param options.until Whether an item is the last. It can run more than once.
  */
 export const sequence = <T extends AnyType>(
@@ -397,14 +399,14 @@ export const sequence = <T extends AnyType>(
   {
     until,
     ...options
-  }: Length & {
+  }: Length<Count> & {
     readonly until?: (item: Reads<NoInfer<T>>) => boolean
   } = {},
 ): SequenceType<T> => {
   const plan = planOf(item)
   const read = until && itemReader(plan)
   const isLast = read && ((list: Frame, part: Part) => until(read(list, part) as never))
-  return typeOf(say(sequencePlan(plan, isLast), options)) as never
+  return typeOf(sayFields(sequencePlan(plan, isLast), options)) as never
 }
 
 type ListOf = ArrayOf<unknown> | SequenceOf<unknown>
@@ -437,6 +439,7 @@ export type Get = <V>(field: Field<BasicOf<V, any>, any>) => V
 type FieldOfType<T> = T extends Field<infer D, any> ? Field<D, {}> : never
 /** A field that holds a number, before the one that it says something of */
 type NumberField = Field<BasicOf<number | undefined, true>, any>
+type Count = number | NumberField
 
 /** What another field can say of any field, even one whose type depends on others */
 interface LinkOptions {
@@ -446,8 +449,6 @@ interface LinkOptions {
   readonly to?: NumberField
   /** Its size in bytes */
   readonly size?: NumberField
-  /** Number of items, of a list */
-  readonly length?: NumberField
   /**
    * What the size, or where it ends, is a multiple of. That is rounded up when it is written, for a
    * list that can have bytes after its last item.
@@ -456,8 +457,8 @@ interface LinkOptions {
 }
 /** What a field says in a struct whose fields are in order: a number, or a field that holds it */
 type RowOptions<D> = Omit<FieldOptions<D>, keyof SizeOptions<D>> &
-  SizeOptions<D, number | NumberField> &
-  Pick<LinkOptions, "to" | "align"> & { readonly at?: number | NumberField }
+  SizeOptions<D, Count> &
+  Pick<LinkOptions, "to" | "align"> & { readonly at?: Count }
 
 /**
  * Makes the fields of one struct, which others after them can depend on. Each is a field of that
@@ -486,8 +487,11 @@ export interface FieldMaker {
    */
   field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
   /** A field of a type, for others to depend on, or that does. The type alone will do otherwise. */
-  field<T extends TypeOf<ListOf>>(type: T, options?: LinkOptions): FieldOfType<T>
-  field<T extends AnyType>(type: T, options?: Omit<LinkOptions, "length">): FieldOfType<T>
+  field<T extends TypeOf<ListOf>>(
+    type: T,
+    options?: LinkOptions & Length<NumberField>,
+  ): FieldOfType<T>
+  field<T extends AnyType>(type: T, options?: LinkOptions): FieldOfType<T>
   /**
    * A field of a type, and what else there is to say of it
    *

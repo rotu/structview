@@ -48,7 +48,7 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 | `stride` | how far apart its items are | arrays |
 
 - **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs. So is saying a thing twice, if they differ: a `length` in a type, and another in its field.
-- **A list can say its `length` and `stride` itself,** as those make sense without a struct: `array(u16, { length: 4 })`. That is a type, and can be an item of another list.
+- **A list can say its `length` and `stride` itself,** as those make sense without a struct: `array(u16, { length: 4 })`. In place of a stride, `align` says what that is a multiple of, and the size of an item is rounded up to it. That is a type, and can be an item of another list.
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
@@ -114,18 +114,17 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 
 - **It works both ways.** When a struct is read, the number says how large the other field is. When one is made, it is written from what that is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If two fields take the same number, they have to agree.
 - **A place that is given is used,** as it is not known from what is there. Otherwise it is where the field before ends.
-- **The items of a list can take one too,** with `of`. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
+- **A list can take one itself,** as its `length` or its `stride`, wherever it is. So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
 
   ```ts
-  const rows = e.field(array(array(Bgr)), {
+  const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }), {
     at: pixel_offset,
-    length: height,
-    of: { length: width, align: 4 },
   })
   ```
 
-  Without a row, there is only the width itself to say what it is, so then one that is given is used.
+  Without a row, there is only the width itself to say what it is, so then one that is given is used. So is a stride that is given: how far apart items are is not known from them.
 
+- **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
 - **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
 - **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, and a field that nothing says the size of.
@@ -146,7 +145,7 @@ const Option = struct((e) => {
 - **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
 - **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. If it is a number that something else is said by, it has to be right, since the type went by it. A value for a field that is `none` is an error.
 - **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.
-- **It takes `size`, `length`, `to` and `at` too,** which can only be other fields. If one of those is `none`, it says nothing.
+- **It takes `size`, `to` and `at` too,** which can only be other fields. A `length` is for the list that the function gives: `array(u8, { length: count })`. If one of those is `none`, it says nothing.
 
 ### Open structs
 
@@ -332,6 +331,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. `e.space` is for what is counted from the end. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
+| What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
 | Where a struct ends | **Where its last field does,** or it says so, or is open. A hole at the end is there only if a `size` says so. |
 | Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |

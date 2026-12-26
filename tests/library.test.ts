@@ -6,6 +6,7 @@ import { namespace, type ValueReader, type ValueWriter, type Viewer } from "#src
 import type {
   AnyField,
   AnyType,
+  ArrayType,
   BasicOf,
   Field,
   FieldMaker,
@@ -102,10 +103,10 @@ function namespaceOfCases(): { readonly [name: string]: Case } {
     "an array of arrays, whose sizes a field gives, each row padded to an even size": [
       struct((e) => {
         const width = e.field(u8)
-        const planes = e.field(array(array(array(u8), { length: 2 }), { length: 2 }), {
-          of: { of: { length: width, align: 2 } },
-        })
-        return { fields: { width, planes } }
+        const row = array(u8, { length: width })
+        return {
+          fields: { width, planes: array(array(row, { length: 2, align: 2 }), { length: 2 }) },
+        }
       }),
       bytesOf(1, 1, 0, 2, 0, 3, 0, 4, 0),
       {
@@ -571,10 +572,10 @@ describe("a struct", () => {
     const S = struct((e) => {
       const size = e.field(u8)
       const count = e.field(u8)
-      const names = e.field(array(utf8), { length: count, of: { size } })
+      const names = array(utf8, { length: count, stride: size })
       const width = e.field(u8)
       const total = e.field(u8)
-      const rows = e.field(sequence(sequence(Text)), { size: total, of: { length: width } })
+      const rows = e.field(sequence(sequence(Text, { length: width })), { size: total })
       return { fields: { size, count, width, total, names, rows } }
     })
     const names = ["ab", "cd", "ef"]
@@ -621,7 +622,6 @@ describe("a struct", () => {
       return { fields: { n, p } }
     })
     expect(() => Fixed.encode({})).toThrow(/p is 2 bytes, but should be 4/)
-    expect(array(array(u8)).at(0, { length: 2, of: { length: 3, align: 4 } })).toBeDefined()
   })
 
   test("a field that others depend on has to be before them", () => {
@@ -647,11 +647,62 @@ describe("a struct", () => {
     expect(() => S.encode({ data: bytesOf(6) })).toThrow(/more depends on n, which is not known/)
   })
 
+  test("a number can say how far apart the items of a list are, which can be more than they take", () => {
+    const S = struct((e) => {
+      const [stride, width] = [e.field(u8), e.field(u8)]
+      const rows = array(array(u8, { length: width }), { length: 2, stride })
+      return { fields: { stride, width, rows } }
+    })
+    const rows = [[1, 2], [3, 4]] // prettier-ignore
+    expect(S.encode({ rows })).toEqual(bytesOf(2, 2, 1, 2, 3, 4))
+    // One that is given is used, so what is read is written the same
+    const padded = bytesOf(3, 2, 1, 2, 0, 3, 4, 0)
+    expect(S.read(padded)).toEqual({ stride: 3, width: 2, rows })
+    expect(S.encode(S.read(padded))).toEqual(padded)
+    expect(() => S.read(bytesOf(1, 2, 1, 2, 3, 4))).toThrow(/stride of rows must be at least 2/)
+  })
+
+  test("a list whose number is not there fills its place", () => {
+    const S = struct((e) => {
+      const has = e.field(u8)
+      const n = e.field((get) => (get(has) ? u8 : none))
+      return { fields: { has, n, items: e.field(array(u8, { length: n }), { size: 2 }) } }
+    })
+    expect(S.read(bytesOf(0, 5, 6))).toEqual({ has: 0, n: undefined, items: [5, 6] })
+    expect(S.read(bytesOf(1, 2, 5, 6))).toEqual({ has: 1, n: 2, items: [5, 6] })
+  })
+
+  test("a list that takes a number from a field is only for the struct of that field", () => {
+    let list: ArrayType<typeof u8> | undefined
+    const S = struct((e) => {
+      const n = e.field(u8)
+      list = array(u8, { length: n })
+      // It can be more than one field, and be of a type that is chosen
+      return { fields: { n, a: list, b: e.field((get) => (get(n) === 1 ? none : list!)) } }
+    })
+    expect(S.read(bytesOf(2, 3, 4, 5, 6))).toEqual({ n: 2, a: [3, 4], b: [5, 6] })
+    expect(S.encode({ n: 2, a: [3, 4], b: [5, 6] })).toEqual(bytesOf(2, 3, 4, 5, 6))
+    expect(S.encode({ n: 1, a: [3] })).toEqual(bytesOf(1, 3))
+
+    const alone = /depends on a field of a struct/
+    const items = list!
+    expect(() => items.view(bytesOf(1, 2))).toThrow(alone)
+    expect(() => items.read(bytesOf(1, 2))).toThrow(alone)
+    expect(() => items.encode([1, 2])).toThrow(alone)
+    expect(() => array(items, { length: 2 }).view(bytesOf(1, 2))).toThrow(alone)
+    const other = /length of a is a field that was not made by the "e" of the same struct/
+    expect(() => struct({ fields: { a: items } })).toThrow(other)
+    expect(() => struct((e) => ({ fields: { n: u8, a: e.field(items) } }))).toThrow(other)
+    expect(() => struct((e) => ({ fields: { a: array(u8, { length: e.field(u8) }) } }))).toThrow(
+      /length of a is a field that is not in its struct/,
+    )
+  })
+
   test("a number can be of more than one field, which must agree", () => {
     const S = struct((e) => {
       const n = e.field(u8)
       const xs = e.field(array(u8), { length: n })
-      const grid = e.field(array(array(u8)), { length: n, of: { length: n } })
+      const grid = array(array(u8, { length: n }), { length: n })
       return { fields: { n, xs, grid } }
     })
     const value = { n: 2, xs: [1, 2], grid: [[3, 4], [5, 6]] } // prettier-ignore
@@ -783,7 +834,9 @@ describe("a struct", () => {
       [() => e(utf8, { size: 2, to: kept }), /size of utf8 is something else already/],
       [() => e(utf8, { size: 2, align: 4 }), /An align is for a size/],
       [() => e(utf8, { size: kept, align: 0 }), /multiple of 0/],
-      [() => e(array(array(u8)), { size: kept, of: { size: kept } }), /Of the items of a list/],
+      [() => array(u8, { stride: 2, align: 2 }), /a stride or an align, and not both/],
+      [() => array(u8, { align: 0 }), /multiple of 0/],
+      [() => array(u8, { length: u8 }), /or a field that holds one/],
       [
         () =>
           struct((e) => {

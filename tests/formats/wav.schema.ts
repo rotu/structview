@@ -12,7 +12,7 @@ export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) =
       const channels = e.field(u16)
       const data_size = e.field(u32)
       /** Each has a sample for each channel */
-      const frames = e.field(array(array(i16)), { size: data_size, of: { length: channels } })
+      const frames = e.field(array(array(i16, { length: channels })), { size: data_size })
       return {
         fields: {
           riff: e.field(utf8, { value: "RIFF" }),
