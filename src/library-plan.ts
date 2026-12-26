@@ -122,9 +122,11 @@ export interface SequencePlan {
   readonly expects: boolean
 }
 
-/** Something after its size in bytes. In its place is that thing: the size is not to be seen. */
+/** Something after its size, or a list after its count. In its place is that: the number is not. */
 export interface PrefixedPlan {
   readonly kind: "prefixed"
+  /** What the prefix says of the item: its size in bytes, or how many items are in it */
+  readonly says: "size" | "count"
   readonly prefix: BasicPlan
   readonly item: Plan
   readonly fixedSize: undefined
@@ -272,13 +274,22 @@ export function checkItem(kind: ListPlan["kind"], item: Plan): Plan {
   return item
 }
 
-export function prefixedPlan(prefix: Plan, item: Plan): PrefixedPlan {
+export function prefixedPlan(says: PrefixedPlan["says"], prefix: Plan, item: Plan): PrefixedPlan {
   if (prefix.kind !== "basic" || prefix.fixedSize === undefined || prefix.fixed !== undefined) {
-    throw new TypeError("What is before something is its size: a number, that is not fixed")
+    throw new TypeError(`What is before something is its ${says}: a number, that is not fixed`)
   }
-  checkArrays(item)
+  if (says === "count") {
+    const list = item.kind === "prefixed" && item.says === "size" ? contentOf(item) : item
+    if (list.kind !== "array" && list.kind !== "sequence") {
+      throw new TypeError("Only an array or a sequence can have its count before it")
+    }
+    if (list.length !== undefined) {
+      throw new TypeError(`${nameOf(list)} says how many items it has, so it takes no count`)
+    }
+  }
   return {
     kind: "prefixed",
+    says,
     prefix,
     item: ownLists(item),
     fixedSize: undefined,
@@ -441,7 +452,14 @@ export function filling(plan: ArrayPlan, size: number): ArrayPlan {
 
 /** The plan of an array or a sequence with what a layout says of it; of any other type, as it is */
 export function arranged<P extends Plan>(plan: P, options: ListOptions): P
-export function arranged(plan: Plan, { length, stride, of }: ListOptions): Plan {
+export function arranged(plan: Plan, options: ListOptions): Plan {
+  const { length, stride, of } = options
+  if (plan.kind === "prefixed") {
+    if (plan.says === "count" && length !== undefined) {
+      throw new TypeError(`${nameOf(plan)} has its count before it, so it does not take a length`)
+    }
+    return { ...plan, item: arranged(plan.item, options) }
+  }
   if (plan.kind !== "array" && plan.kind !== "sequence") return plan
   if ((length ?? stride ?? of) === undefined) return plan
   const item = of === undefined ? plan.item : arranged(plan.item, of)

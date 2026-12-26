@@ -26,7 +26,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { array, basic, prefixed, sequence, struct } from "./library-types.ts"
+import { array, basic, counted, sequence, sized, struct } from "./library-types.ts"
 import type { BasicOf, Type } from "./library.ts"
 import type { ScalarType } from "./types.ts"
 
@@ -173,7 +173,8 @@ export interface Tools {
   readonly struct: typeof struct
   readonly array: typeof array
   readonly sequence: typeof sequence
-  readonly prefixed: typeof prefixed
+  readonly sized: typeof sized
+  readonly counted: typeof counted
   readonly basic: typeof basic
   readonly u8: Basic<Scalar<number, 1>>
   readonly i8: Basic<Scalar<number, 1>>
@@ -199,7 +200,8 @@ const common = {
   struct,
   array,
   sequence,
-  prefixed,
+  sized,
+  counted,
   basic,
   u8: basic(int("u8", u8, 1)),
   i8: basic(int("i8", i8, 1)),

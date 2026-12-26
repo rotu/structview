@@ -9,7 +9,7 @@
 
 import {
   atMost,
-  exactly,
+  itemSpace,
   NeedsBytes,
   partAt,
   previousPlace,
@@ -91,7 +91,7 @@ function arrayStep(
     const isOpen = (size ?? length) === undefined
     return { kind: "more", end, canEnd: isOpen && dataView.byteLength <= origin + at }
   }
-  const part = partAt(item, dataView, origin, at, exactly(stride))
+  const part = partAt(item, dataView, origin, at, itemSpace(plan))
   return { kind: "item", part, next: { at: end, index: index + 1, previous: part } }
 }
 

@@ -7,7 +7,7 @@ import { be } from "#src/library-tools.ts"
 
 export const { ClientHello, Extension } = library(
   be,
-  ({ struct, basic, array, sequence, prefixed, u8, u16, bytes }) => {
+  ({ struct, basic, array, sequence, sized, u8, u16, bytes }) => {
     const u24 = basic({
       size: 3,
       get: (dataView: DataView, at: number): number =>
@@ -17,9 +17,9 @@ export const { ClientHello, Extension } = library(
         dataView.setUint16(at + 1, value)
       },
     })
-    const opaque = prefixed(u8, bytes)
+    const opaque = sized(u8, bytes)
     const Extension = struct({
-      fields: { type: u16({ at: 0 }), data: prefixed(u16, bytes)({ at: 2 }) },
+      fields: { type: u16({ at: 0 }), data: sized(u16, bytes)({ at: 2 }) },
       layout: ({ fields: { data } }) => data,
     })
     const ClientHello = struct({
@@ -29,9 +29,9 @@ export const { ClientHello, Extension } = library(
         legacy_version: u16({ at: 4, value: 0x0303 }),
         random: bytes({ at: 6, size: 32 }),
         legacy_session_id: opaque({ at: 38 }),
-        cipher_suites: prefixed(u16, array(u16)),
+        cipher_suites: sized(u16, array(u16)),
         legacy_compression_methods: opaque,
-        extensions: prefixed(u16, sequence(Extension)),
+        extensions: sized(u16, sequence(Extension)),
       },
       layout({
         fields: { legacy_session_id, cipher_suites, legacy_compression_methods, extensions },

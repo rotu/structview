@@ -218,27 +218,38 @@ export function partAt(
   return { start: at, end: at + size, at, size, frame }
 }
 
-/** Something after its size. If it is being made, that is what it takes. */
+/** Something after its size, or its count. If it is being made, that is what it takes, or has. */
 function prefixedPart(
-  { prefix, item }: PrefixedPlan,
+  { says, prefix, item }: PrefixedPlan,
   dataView: DataView,
   origin: number,
   start: number,
-  { size: space }: Space,
+  space: Space,
   filling: Filling | undefined,
 ): Part {
-  const at = start + prefix.fixedSize!
-  const left = space - prefix.fixedSize!
-  if (left < 0) throwTooShort(`The size of ${nameOf(item)}`, prefix.fixedSize!, space)
+  const prefixSize = prefix.fixedSize!
+  const at = start + prefixSize
+  const left = space.size - prefixSize
+  const what = () => `The ${says} before ${nameOf(item)}`
+  if (left < 0) throwTooShort(what(), prefixSize, space.size)
+  const write = (values: number) =>
+    fill(prefix, dataView, origin + start, prefixSize, { ...filling!, values })
+  const read = () => {
+    if (dataView.byteLength < origin + at) throw new NeedsBytes(origin + at)
+    return sizeOf(readValue(prefix.type, dataView, origin + start, prefixSize), what())
+  }
+  if (says === "count") {
+    const length = filling === undefined ? read() : (itemsIn(filling)?.length ?? 0)
+    if (filling !== undefined) write(length)
+    const counted = arranged(item, { length })
+    return { ...partAt(counted, dataView, origin, at, { ...space, size: left }, filling), start }
+  }
   if (filling !== undefined) {
     const part = partAt(sizedBy(item, filling), dataView, origin, at, atMost(left), filling)
-    const values = part.end - at
-    fill(prefix, dataView, origin + start, prefix.fixedSize!, { ...filling, values })
+    write(part.end - at)
     return { ...part, start }
   }
-  if (dataView.byteLength < origin + at) throw new NeedsBytes(origin + at)
-  const said = readValue(prefix.type, dataView, origin + start, prefix.fixedSize!)
-  const size = sizeOf(said, `The size before ${nameOf(item)}`)
+  const size = read()
   if (left < size) throwTooShort(nameOf(item), size, left)
   const part = partAt(item, dataView, origin, at, exactly(size))
   if (part.end !== at + size) {
@@ -279,7 +290,7 @@ function arrayFrame(
   // Also for fixed values in the items, which their layouts can read
   for (let i = 0; filling !== undefined && (items ?? plan.expects) && i < count; i++) {
     const own = fillingFor({ ...filling, values: items }, i)
-    partAt(item, dataView, start, i * stride, exactly(stride), own)
+    partAt(item, dataView, start, i * stride, itemSpace(plan), own)
   }
   return { plan, dataView, byteOffset: start, byteLength: size, count }
 }
@@ -360,8 +371,12 @@ export function itemStart({ plan, byteOffset }: ArrayFrame, index: number): numb
 
 /** An item of any type */
 export function itemPart({ plan, dataView, byteOffset }: ArrayFrame, index: number): Part {
-  const stride = plan.stride!
-  return partAt(plan.item, dataView, byteOffset, index * stride, exactly(stride))
+  return partAt(plan.item, dataView, byteOffset, index * plan.stride!, itemSpace(plan))
+}
+
+/** What is given to an item of an array: what it does not take of its stride is padding */
+export function itemSpace({ item, stride }: ArrayPlan): Space {
+  return takesRest(item) ? exactly(stride!) : atMost(stride!)
 }
 
 /** Whether it is a sequence or an array, and not a struct */

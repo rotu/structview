@@ -1,7 +1,7 @@
 /**
- * @file Types that are made of others: `struct`, `array`, `sequence` and `prefixed`; `basic`, which
- *   makes one from functions; and `library`, which names those of a format. A type is a function:
- *   called with an object, it gives the same type with more said of it.
+ * @file Types that are made of others: `struct`, `array`, `sequence`, `sized` and `counted`;
+ *   `basic`, which makes one from functions; and `library`, which names those of a format. A type
+ *   is a function: called with an object, it gives the same type with more said of it.
  */
 
 import { Struct, structByteLength, structBytes } from "./core.ts"
@@ -39,6 +39,7 @@ import type {
   LayoutFields,
   Placed,
   PrefixedOf,
+  Uncounted,
   SequenceOf,
   StructSource,
   StructType,
@@ -215,21 +216,42 @@ export function sequence(item: AnyType, options?: { readonly next: (given: any) 
   return typeOf(sequencePlan(checkItem("sequence", item[TYPE].plan), options?.next)) as unknown
 }
 
+/** A number of a size that is always the same: what can be before something */
+type Prefix = Type<BasicOf<{ readonly size: number; get(...args: any[]): number }>, any>
+
 /**
  * Something after its size in bytes. A field of the type is that thing: its size is read, and
- * written, with it.
+ * written, with it. The size does not count itself.
  *
  * @example
- *   const text = prefixed(u8, utf8)
+ *   const text = sized(u8, utf8)
  *
  * @param size The type of its size
  * @param content What there is
  */
-export function prefixed<T extends AnyType>(
-  size: Type<BasicOf<{ readonly size: number; get(...args: any[]): number }>, any>,
+export function sized<T extends AnyType>(
+  size: Prefix,
   content: T,
-): Type<PrefixedOf<T>, {}> {
-  return typeOf(prefixedPlan(size[TYPE].plan, content[TYPE].plan)) as never
+): Type<PrefixedOf<T, "size">, {}> {
+  return typeOf(prefixedPlan("size", size[TYPE].plan, content[TYPE].plan)) as never
+}
+
+/**
+ * An array or a sequence after the number of its items. A field of the type is that list: its count
+ * is read, and written, with it. For one with both, the first is on the outside: `counted(u8,
+ * sized(u16, list))` has its count, its size, and its items.
+ *
+ * @example
+ *   const points = counted(u16, array(Point))
+ *
+ * @param count The type of its count
+ * @param list What there is, which does not say its own length
+ */
+export function counted<T extends Uncounted>(
+  count: Prefix,
+  list: T,
+): Type<PrefixedOf<T, "count">, {}> {
+  return typeOf(prefixedPlan("count", count[TYPE].plan, list[TYPE].plan)) as never
 }
 
 /** What declares a struct */

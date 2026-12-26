@@ -55,15 +55,16 @@ export const { Point, Text, Shape } = library(le, ({ struct, array, u8, u16, f32
 - **There is one way to say something of a type.** A `type` key in each field (`{ at: 2, type: u16 }`) is longer, and a method for each thing (`u16.at(2)`) puts the names of the methods beside those that a type has already, such as `read`, and makes what can be said something that the core has to list. An object can take a new key later, such as a `description` for documentation, which is wanted, and not in the draft.
 - **Positions and sizes are numbers.** Where a field's place depends on what the bytes hold, it has no `at`, and the struct's [`layout`](#layouts) places it. So data gets into a layout in one way only.
 
-Types are made of others by functions, the **combinators**. The core has five:
+Types are made of others by functions, the **combinators**. The core has six:
 
-|                                | What it makes                                         |
-| ------------------------------ | ----------------------------------------------------- |
-| `struct({ fields, … })`        | fields by name, each where it says or its struct does |
-| `array(item)`                  | items at equal distances                              |
-| `sequence(item, { next }?)`    | items that each start where the one before ends       |
-| `prefixed(size, content)`      | something with its size in bytes before it            |
-| `basic({ size, get, set, … })` | a type from functions that read and write its values  |
+|                                | What it makes                                                 |
+| ------------------------------ | ------------------------------------------------------------- |
+| `struct({ fields, … })`        | fields by name, each where it says or its struct does         |
+| `array(item)`                  | items at equal distances                                      |
+| `sequence(item, { next }?)`    | items that each start where the one before ends               |
+| `sized(size, content)`         | something with its size in bytes before it                    |
+| `counted(count, list)`         | an array or a sequence with the number of its items before it |
+| `basic({ size, get, set, … })` | a type from functions that read and write its values          |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -139,7 +140,7 @@ const Profile = struct({
   }
   ```
 
-- **Something must say its size:** its place, an array's stride, the `prefixed` that it is in, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
+- **Something must say its size:** its place, an array's stride, the `sized` that it is in, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
 
 ### Arrays and sequences
 
@@ -169,15 +170,21 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 - **`next` says where the item after another starts,** or `undefined`, if that was the last: `({ end, fields: { kind } }) => (kind.value === 0 ? undefined : { at: end })`. It is told of the item before, and of nothing else. It cannot go back, so a sequence always ends, and can be read from a stream.
 - **Bytes after the last item are not an error, and not part of the sequence.** There are some if it ends before its place does, and `remainder(view.options)` gives them. If `next` ends it, the format allows that, as TCP's options do, which are padded. If a `length` does, the format has said two things that do not agree, so `check` reports it.
 
-### Something with its size before it
+### How many bytes, and how many items
 
-`prefixed(u8, utf8)` is text after its length, as many formats have. **A field of it is what it holds:** `hello.cipher_suites` is a list of numbers, and not a struct with a `size` and a `data`. In a layout its `at` and `end` count the size, and the rest is the content's.
+Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. So each can come from two places:
 
-- **Its size is written from what it holds,** by `alloc` and `encode`. So there is no length to give, and none to get wrong.
-- **What is written in place later keeps its size.**
-- **What it holds must fill it,** if that says itself how large it is.
+|                | Right before it      | From anywhere else             |
+| -------------- | -------------------- | ------------------------------ |
+| Its size       | `sized(u16, list)`   | `place({ at, size })`, or `to` |
+| How many items | `counted(u16, list)` | `place({ at, length })`        |
 
-This is the only place where the library works a length out. One in any other place has to be given, as a layout does not run backwards.
+- **They can be mixed.** `sized(u16, counted(u8, list))` has its size, its count, and its items, and its size counts the count. `counted(u8, sized(u16, list))` has the count first. `sized(u16, list)`, placed with a `length`, has its size before it, and its count in a header, perhaps.
+- **What a type has before it is not for the layout to say,** which is a type error. A layout can say the stride of an array with something before it, as of any other.
+- **A field of either is what it holds:** `hello.cipher_suites` is a list of numbers, and not a struct with a `size` and a `data`. In a layout its `at` and `end` count what is before it, and so do a `size` and a `to` that the layout gives.
+- **What is before it is written from what it holds,** by `alloc` and `encode`. So there is no number to give, and none to get wrong. What is written in place later keeps its size, and its count. This is the only place where the library works a length out. One in any other place has to be given, as a layout does not run backwards.
+- **`sized` takes any type:** `sized(u8, utf8)` is text after its size. `counted` takes a list, or one that is `sized`.
+- **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
 
 ### Basic types
 
@@ -193,7 +200,7 @@ const u24 = basic({
 ```
 
 - **`get` and `set` are what a field's getter and setter do.** Without a `set`, a field cannot be set, nor with one that takes something else than `get` gives, in TypeScript.
-- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for `prefixed`.
+- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for `sized`.
 - **`read` and `write` are for one whose `get` gives something live.** A field of `bytes` gives a `Uint8Array` to change in place, and `read` a copy of it.
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
@@ -248,7 +255,7 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 
 ### Exact, or by prefix
 
-**Leftover bytes are an error,** unless something says otherwise. `new Packet(source)` fails if `source` holds more than a closed struct. `Packet.viewPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. An array's stride larger than its items is not leftover: padding there is the array's own. A field of a given size cannot say yet that it may be larger than the struct in it, as an Ethernet frame that pads an IPv4 packet needs.
+**Leftover bytes are an error,** unless something says otherwise. `new Packet(source)` fails if `source` holds more than a closed struct. `Packet.viewPrefix(source)` views the start, and `structByteLength(p)` is then where the next record starts. An array's stride larger than its items is not leftover: padding there is the array's own, whatever its items are. A field of a given size cannot say yet that it may be larger than the struct in it, as an Ethernet frame that pads an IPv4 packet needs.
 
 ## Streams
 

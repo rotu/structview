@@ -103,7 +103,7 @@ const bmpBytes = new Uint8Array(54 + 24).map((_, i) => (54 <= i ? i - 54 : 0))
 // ---- types ----
 
 describe("a type is called to say more of it", () => {
-  const { struct, array, sequence, prefixed, u8, u16, utf8, bytes } = le
+  const { struct, array, sequence, sized, u8, u16, utf8, bytes } = le
 
   test("which gives another type, and does not change it", () => {
     const first = u8({ at: 1 })
@@ -142,7 +142,7 @@ describe("a type is called to say more of it", () => {
       // @ts-expect-error its items do not start at equal distances
       [() => sequence(Name)({ stride: 2 }), /a sequence does not take stride/],
       // @ts-expect-error that is before it
-      [() => prefixed(u8, bytes)({ size: 2 }), /does not take size/],
+      [() => sized(u8, bytes)({ size: 2 }), /does not take size/],
       // @ts-expect-error not a number
       [() => u16({ value: "x" }), /A fixed value: u16 cannot hold x/],
       [() => u16({ value: 1.5 }), /u16 cannot hold 1.5/],
@@ -893,7 +893,7 @@ describe("an open struct", () => {
   })
 
   test("must have a place that says where it ends", () => {
-    const { struct, array, prefixed, u8 } = le
+    const { struct, array, sized, u8 } = le
     const error = /Info does not say where it ends, so something must say its size/
     expect(() => Info.viewPrefix(new Uint8Array(8))).toThrow(error)
     expect(() => Info.measure(new Uint8Array(8))).toThrow(error)
@@ -918,7 +918,7 @@ describe("an open struct", () => {
     })
     expect(Placed.read(bytes)).toEqual({ n: 8, info: value, last: 9 })
     const Prefixed = struct({
-      fields: { info: prefixed(u8, Info)({ at: 0 }), last: u8 },
+      fields: { info: sized(u8, Info)({ at: 0 }), last: u8 },
       layout: ({ fields: { info, last } }) => last.place({ at: info.end }),
     })
     expect(Prefixed.read(bytes)).toEqual({ info: value, last: 9 })
@@ -1216,20 +1216,20 @@ describe("an array is a sequence", () => {
 })
 
 describe("something with its size before it", () => {
-  const { S } = library(be, ({ struct, array, sequence, prefixed, u8, u16, utf8, bytes }) => {
+  const { S } = library(be, ({ struct, array, sequence, sized, u8, u16, utf8, bytes }) => {
     const Item = struct({
-      fields: { kind: u8({ at: 0, value: 7 }), text: prefixed(u8, utf8)({ at: 1 }) },
+      fields: { kind: u8({ at: 0, value: 7 }), text: sized(u8, utf8)({ at: 1 }) },
       layout: ({ fields: { text } }) => text,
     })
     return {
       S: struct({
         fields: {
-          name: prefixed(u8, utf8)({ at: 0 }),
-          raw: prefixed(u16, bytes),
-          numbers: prefixed(u8, array(u16)),
-          point: prefixed(u8, Point),
-          items: prefixed(u8, sequence(Item)),
-          words: prefixed(u8, sequence(prefixed(u8, utf8))),
+          name: sized(u8, utf8)({ at: 0 }),
+          raw: sized(u16, bytes),
+          numbers: sized(u8, array(u16)),
+          point: sized(u8, Point),
+          items: sized(u8, sequence(Item)),
+          words: sized(u8, sequence(sized(u8, utf8))),
         },
         layout({ fields: { name, raw, numbers, point, items, words } }) {
           expectTypeOf(name.value).toBeString()
@@ -1316,18 +1316,251 @@ describe("something with its size before it", () => {
   })
 
   test("needs a number that can hold the size, and a type that says that of a value", () => {
-    const { struct, prefixed, basic, u8, u16, bool } = le
+    const { struct, sized, basic, u8, u16, bool } = le
     const long = { ...value, name: "a".repeat(256) }
     expect(() => S.encode(long)).toThrow(/^name: u8 cannot hold 256/)
     // @ts-expect-error not a number
-    expect(() => prefixed(bool, u16)).not.toThrow()
-    expect(() => prefixed(u8({ value: 1 }), u16)).toThrow(/What is before something is its size/)
+    expect(() => sized(bool, u16)).not.toThrow()
+    expect(() => sized(u8({ value: 1 }), u16)).toThrow(/What is before something is its size/)
     const text = basic({ get: () => "", set: () => {} })
     const Odd = struct({
-      fields: { a: prefixed(u8, text)({ at: 0 }) },
+      fields: { a: sized(u8, text)({ at: 0 }) },
       layout: ({ fields: { a } }) => a,
     })
     expect(() => Odd.encode({ a: "x" })).toThrow(/^a: Its type has no sizeOf function/)
+  })
+})
+
+describe("how many items a list has, and how many bytes", () => {
+  const { struct, array, sequence, sized, counted, u8, u16, utf8, bytes } = le
+  const names = [
+    { n: 1, text: "A" },
+    { n: 2, text: "BC" },
+  ]
+  const numbers = [1, 2]
+
+  /** Each is said by what is before the list, by the layout from a header, or not at all */
+  const cases = library(le, () => {
+    const header = { count: u8({ at: 0 }), size: u8({ at: 1 }) }
+    const Names = sequence(Name)
+    const Numbers = array(u16)
+    return {
+      count_before: struct({
+        fields: { ...header, names: counted(u8, Names)({ at: 2 }), numbers: counted(u8, Numbers) },
+        layout: ({ fields: { names, numbers } }) => numbers.place({ at: names.end }),
+      }),
+      size_before: struct({
+        fields: { ...header, names: sized(u8, Names)({ at: 2 }), numbers: sized(u8, Numbers) },
+        layout: ({ fields: { names, numbers } }) => numbers.place({ at: names.end }),
+      }),
+      size_then_count_before: struct({
+        fields: {
+          ...header,
+          names: sized(u8, counted(u8, Names))({ at: 2 }),
+          numbers: sized(u8, counted(u8, Numbers)),
+        },
+        layout: ({ fields: { names, numbers } }) => numbers.place({ at: names.end }),
+      }),
+      count_then_size_before: struct({
+        fields: {
+          ...header,
+          names: counted(u8, sized(u8, Names))({ at: 2 }),
+          numbers: counted(u8, sized(u8, Numbers)),
+        },
+        layout: ({ fields: { names, numbers } }) => numbers.place({ at: names.end }),
+      }),
+      count_from_layout: struct({
+        fields: { ...header, names: Names, numbers: Numbers },
+        layout({ fields: { count, names, numbers } }) {
+          const { end } = names.place({ at: 2, length: count.value })
+          return numbers.place({ at: end, length: count.value })
+        },
+      }),
+      size_from_layout: struct({
+        fields: { ...header, names: Names, numbers: Numbers },
+        layout({ fields: { size, names, numbers } }) {
+          const { end } = names.place({ at: 2, size: size.value })
+          return numbers.place({ at: end, size: 4 })
+        },
+      }),
+      both_from_layout: struct({
+        fields: { ...header, names: Names, numbers: Numbers },
+        layout({ fields: { count, size, names, numbers } }) {
+          const { end } = names.place({ at: 2, size: size.value, length: count.value })
+          return numbers.place({ at: end, size: 4, length: count.value })
+        },
+      }),
+      count_before_size_from_layout: struct({
+        fields: { ...header, names: counted(u8, Names), numbers: counted(u8, Numbers) },
+        layout({ fields: { size, names, numbers } }) {
+          // Its place has the count in it too
+          const { end } = names.place({ at: 2, size: 1 + size.value })
+          return numbers.place({ at: end, to: end + 5 })
+        },
+      }),
+      size_before_count_from_layout: struct({
+        fields: { ...header, names: sized(u8, Names), numbers: sized(u8, Numbers) },
+        layout({ fields: { count, names, numbers } }) {
+          const { end } = names.place({ at: 2, length: count.value })
+          return numbers.place({ at: end, length: count.value })
+        },
+      }),
+    }
+  })
+  const listed = [1, 65, 2, 66, 67]
+  const expected: { readonly [K in keyof typeof cases]: readonly [number[], number[]] } = {
+    count_before: [[2], [2]],
+    size_before: [[5], [4]],
+    size_then_count_before: [
+      [6, 2],
+      [5, 2],
+    ],
+    count_then_size_before: [
+      [2, 5],
+      [2, 4],
+    ],
+    count_from_layout: [[], []],
+    size_from_layout: [[], []],
+    both_from_layout: [[], []],
+    count_before_size_from_layout: [[2], [2]],
+    size_before_count_from_layout: [[5], [4]],
+  }
+
+  test.each(Object.keys(cases) as (keyof typeof cases)[])("%s", (name) => {
+    const S = cases[name]
+    const [before_names, before_numbers] = expected[name]
+    const value = { count: 2, size: 5, names, numbers }
+    const source = [2, 5, ...before_names, ...listed, ...before_numbers, 1, 0, 2, 0]
+    expect([...S.encode(value)]).toEqual(source)
+    const read = S.read(new Uint8Array(source))
+    expect(read).toEqual(value)
+    expectTypeOf(read).toEqualTypeOf<{
+      count: number
+      size: number
+      names: { n: number; text: string }[]
+      numbers: number[]
+    }>()
+    const view = S.view(new Uint8Array(source))
+    expect(view.numbers.item(1)).toBe(2)
+    expect(check(view)).toEqual([])
+    for (let i = 0; i < source.length; i++) {
+      const cut = new Uint8Array(source.slice(0, i))
+      expect(() => S.read(cut)).toThrow(RangeError)
+      const needed = S.measure(cut)
+      expect(i < needed && needed <= source.length).toBe(true)
+    }
+    expect(S.measure(new Uint8Array([...source, 9]))).toBe(source.length)
+  })
+
+  test("nothing is of no items", () => {
+    const { count_before, count_then_size_before, size_then_count_before } = cases
+    expect([...count_before.encode({})]).toEqual([0, 0, 0, 0])
+    expect([...count_then_size_before.encode({})]).toEqual([0, 0, 0, 0, 0, 0])
+    expect([...size_then_count_before.encode({})]).toEqual([0, 0, 1, 0, 1, 0])
+    // What is iterated over only once is counted too
+    const once = count_before.encode({ numbers: numbers.values() })
+    expect([...once]).toEqual([0, 0, 0, 2, 1, 0, 2, 0])
+  })
+
+  test("a list can be counted in an array or a sequence, and hold ones that are", () => {
+    const Words = counted(u8, sequence(sized(u8, utf8)))
+    const words = [["a"], [], ["bc", ""]]
+    const Lines = sequence(Words)
+    expect([...Lines.encode(words)]).toEqual([1, 1, 97, 0, 2, 2, 98, 99, 0])
+    expect(Lines.read(Lines.encode(words))).toEqual(words)
+    // What is left of a stride is padding, whatever the list takes of it
+    const Slots = array(Words)({ stride: 6 })
+    const slots = Slots.encode(words)
+    expect([...slots]).toEqual([1, 1, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 98, 99, 0, 0])
+    expect(Slots.read(slots)).toEqual(words)
+    expect(check(Slots.view(slots))).toEqual([])
+  })
+
+  test("a layout can say the stride of one with something before it", () => {
+    const S = struct({
+      fields: { names: counted(u8, array(Name)), rows: sized(u8, array(array(u8))) },
+      layout({ fields: { names, rows } }) {
+        const { end } = names.place({ at: 0, stride: 3 })
+        return rows.place({ at: end, length: 2, of: { length: 1 } })
+      },
+    })
+    const source = [2, 1, 65, 0, 2, 66, 67, 2, 8, 9]
+    expect([...S.encode({ names, rows: [[8], [9]] })]).toEqual(source)
+    expect(S.read(new Uint8Array(source))).toEqual({ names, rows: [[8], [9]] })
+  })
+
+  test("the two must agree, for an array; and check reports it, for a sequence", () => {
+    const source = (bytes: number[]) => new Uint8Array(bytes)
+    const both = cases.both_from_layout
+    expect(() => both.read(source([1, 2, 1, 65, 1, 0, 2, 0]))).toThrow(
+      /numbers is 2 bytes, but its place is 4/,
+    )
+    const { Before } = library(le, () => ({
+      Before: struct({
+        fields: { list: sized(u8, counted(u8, sequence(Name)))({ at: 0 }) },
+        layout: ({ fields: { list } }) => list,
+      }),
+    }))
+    const wrong = Before.view(source([4, 1, 1, 65, 0]))
+    expect(toObject(wrong)).toEqual({ list: names.slice(0, 1) })
+    expect(check(wrong)).toEqual(["list"])
+    const Numbers = struct({
+      fields: { list: sized(u8, counted(u8, array(u8)))({ at: 0 }) },
+      layout: ({ fields: { list } }) => list,
+    })
+    expect(() => Numbers.read(source([3, 1, 9, 9]))).toThrow(
+      /is 2 bytes, but the size before it is 3/,
+    )
+  })
+
+  test("a count must be one, and something without one", () => {
+    // More than there are, before anything is read
+    const Many = struct({
+      fields: { list: counted(le.u32, array(u16))({ at: 0 }) },
+      layout: ({ fields: { list } }) => list,
+    })
+    expect(() => Many.read(new Uint8Array(4).fill(255))).toThrow(/needs 8589934590 bytes/)
+    const Signed = struct({
+      fields: { list: counted(le.i8, array(u16))({ at: 0 }) },
+      layout: ({ fields: { list } }) => list,
+    })
+    expect(() => Signed.read(new Uint8Array([255]))).toThrow(/The count before .* is -1, which/)
+    const list = Array.from({ length: 256 }, () => 0)
+    expect(() => cases.count_before.encode({ numbers: list })).toThrow(
+      /^numbers: u8 cannot hold 256/,
+    )
+    const calls: [() => unknown, RegExp][] = [
+      // @ts-expect-error not a list
+      [() => counted(u8, bytes), /Only an array or a sequence can have its count/],
+      // @ts-expect-error nor is that
+      [() => counted(u8, sized(u8, Name)), /Only an array or a sequence can have its count/],
+      // @ts-expect-error it says it itself
+      [() => counted(u8, array(u16)({ length: 2 })), /says how many items it has/],
+      // @ts-expect-error twice
+      [() => counted(u8, counted(u8, array(u16))), /Only an array or a sequence can have its/],
+      [() => counted(u8({ value: 1 }), array(u16)), /its count: a number, that is not fixed/],
+    ]
+    for (const [call, error] of calls) expect(call).toThrow(error)
+
+    struct({
+      open: true,
+      fields: { c: counted(u8, array(u16)), s: sized(u8, array(u16)), b: sized(u8, bytes) },
+      layout({ fields: { c, s, b } }) {
+        // @ts-expect-error it is before it
+        expect(() => c.place({ at: 0, length: 1 })).toThrow(/count before it, so it does not take/)
+        const typed = () => [
+          // @ts-expect-error it is before it
+          s.place({ at: 0, size: 1 }),
+          // @ts-expect-error it is not a list
+          b.place({ at: 0, length: 1 }),
+          // @ts-expect-error not both
+          c.place({ at: 0, size: 1, to: 1 }),
+        ]
+        expect(typed).toBeTypeOf("function")
+        const { end } = c.place({ at: 0 })
+        b.place({ at: s.place({ at: end }).end })
+      },
+    }).alloc({}, 3)
   })
 })
 

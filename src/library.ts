@@ -31,8 +31,8 @@ export interface BasicType {
   /** Writes what `read` gives, if that is not what `set` does */
   write?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
   /**
-   * How many bytes a value takes, for a type without a size: `prefixed` writes that before it, and
-   * a fixed value has it as its size
+   * How many bytes a value takes, for a type without a size: `sized` writes that before it, and a
+   * fixed value has it as its size
    */
   sizeOf?(value: any): number
 }
@@ -109,9 +109,16 @@ export interface SequenceOf<Item, EndsItself> {
   /** Whether it has a function that says when it ends */
   readonly next: EndsItself
 }
-export interface PrefixedOf<Content> {
+export interface PrefixedOf<Content, Says> {
   readonly content: Content
+  /** What is before it: its `"size"`, or its `"count"` */
+  readonly says: Says
 }
+/** An array or a sequence that does not say its length: what `counted` takes */
+export type Uncounted = Known<
+  ArrayOf<unknown> | SequenceOf<unknown, unknown> | PrefixedOf<Uncounted, "size">,
+  { readonly length?: never }
+>
 
 /** What can be said of a type that is the `D` of a `Type`, by calling it */
 export type ParamsOf<D> = {
@@ -176,7 +183,7 @@ type ReadsAs<D> =
         ? ArrayView<Reads<Item>, Writes<Item>>
         : D extends SequenceOf<infer Item, unknown>
           ? SequenceView<Reads<Item>>
-          : D extends PrefixedOf<infer Content>
+          : D extends PrefixedOf<infer Content, unknown>
             ? Reads<Content>
             : unknown
 
@@ -202,7 +209,7 @@ type ValueIn<D> =
       ? { -readonly [K in keyof F]: ValueOf<F[K]> | IfOptional<F[K], undefined> }
       : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown>
         ? ValueOf<Item>[]
-        : D extends PrefixedOf<infer Content>
+        : D extends PrefixedOf<infer Content, unknown>
           ? ValueOf<Content>
           : unknown
 
@@ -219,7 +226,7 @@ type WrittenIn<D, P> =
       ? { readonly [K in keyof F]?: Written<F[K]> | undefined }
       : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown>
         ? Iterable<Written<Item>>
-        : D extends PrefixedOf<infer Content>
+        : D extends PrefixedOf<infer Content, unknown>
           ? Written<Content>
           : never
 
@@ -236,7 +243,10 @@ type UnwritableIn<D, P> =
         : never
     : D extends StructOf<infer F, unknown, unknown>
       ? { [K in keyof F]: Unwritable<F[K]> }[keyof F]
-      : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown> | PrefixedOf<infer Item>
+      : D extends
+            | ArrayOf<infer Item>
+            | SequenceOf<infer Item, unknown>
+            | PrefixedOf<infer Item, unknown>
         ? Unwritable<Item>
         : never
 
@@ -249,7 +259,9 @@ type Writes<T> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
       : never
   : never
 /** The same for a field, which is what is in it if that has a prefix */
-type FieldWrites<T> = T extends { readonly [TYPE]: TypeInfo<PrefixedOf<infer Content>, any> }
+type FieldWrites<T> = T extends {
+  readonly [TYPE]: TypeInfo<PrefixedOf<infer Content, unknown>, any>
+}
   ? FieldWrites<Content>
   : Writes<T>
 
@@ -370,7 +382,7 @@ type PlacedContent<T> = T extends { readonly [TYPE]: TypeInfo<infer D, any> }
           /** The fields in it, whose positions are from its own start */
           readonly fields: { readonly [K in keyof F]: PlacedField<F[K]> }
         }
-      : D extends PrefixedOf<infer Content>
+      : D extends PrefixedOf<infer Content, unknown>
         ? PlacedContent<Content>
         : unknown
   : never
@@ -397,7 +409,7 @@ export type PlaceOptions<D, P> = {
             OfOption<Item> &
             (P extends { readonly length: number }
               ? NoSize & NoLength
-              : SomeCount | (SomeSize & NoLength))
+              : SomeCount | (SomeSize & { readonly length?: number }))
         : D extends SequenceOf<infer Item, infer EndsItself>
           ? NoStride &
               OfOption<Item> &
@@ -406,7 +418,26 @@ export type PlaceOptions<D, P> = {
                 : EndsItself extends true
                   ? (SomeSize | NoSize) & { readonly length?: number }
                   : (SomeSize & { readonly length?: number }) | SomeCount)
-          : NoSize)
+          : D extends PrefixedOf<infer Content, infer Says>
+            ? AfterPrefix<Content, Says>
+            : NoSize)
+
+/** What a layout says of a list with something before it: what that does not say, if it is known */
+type AfterPrefix<T, Said> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? D extends PrefixedOf<infer Content, infer Says>
+    ? AfterPrefix<Content, Said | Says>
+    : D extends ArrayOf<infer Item>
+      ? StrideOption<Item, P> & OfOption<Item> & Unsaid<P, Said>
+      : D extends SequenceOf<infer Item, unknown>
+        ? NoStride & OfOption<Item> & Unsaid<P, Said>
+        : NoSize
+  : never
+type Unsaid<P, Said> = ("size" extends Said
+  ? NoSize
+  : P extends { readonly size: number }
+    ? NoSize
+    : SomeSize | NoSize) &
+  ("count" extends Said ? NoLength : LengthOption<P>)
 
 /** Its size, or where it ends */
 type SomeSize =
