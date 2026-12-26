@@ -1,11 +1,12 @@
 /**
- * @file Structs that arrive one after another in a stream of bytes, and back: a layer on top of
- *   what `bind` gives. `read` uses only the `measure` and `view` of a type, and `readItems` takes
+ * @file Structs that arrive one after another in a stream of bytes, and back: a layer on top of the
+ *   types of a library. `read` uses only the `measure` and `view` of a type, and `readItems` takes
  *   the steps of a sequence. Every item is copied, and every read is asynchronous.
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import { ITEMS, type Viewer, type ItemSource } from "./library-bind.ts"
+import { ITEMS, type Viewer, type ItemSource } from "./library-types.ts"
+import { nameOf } from "./library-plan.ts"
 import { START, step } from "./library-step.ts"
 import type { StructSource } from "./library.ts"
 
@@ -22,7 +23,7 @@ export type ByteSource =
   | AsyncIterable<Uint8Array>
   | Iterable<Uint8Array>
 
-/** A class that `bind` gives, or one that extends it */
+/** The class of a struct type, or one that extends it */
 interface ViewableClass<T> {
   new (source: StructSource): T
   measure(source: StructSource): number
@@ -58,7 +59,7 @@ export class StreamReader {
    * starts
    *
    * @throws {RangeError} If the stream ends in the middle of it, it is larger than `maxSize`, or it
-   *   takes all the space it is given, so that nothing says where it ends: see `readRest`
+   *   does not say where it ends: see `readRest`
    */
   read<T>(type: ViewableClass<T>): Promise<T | undefined>
   read<T>(type: Viewer<T>): Promise<T | undefined>
@@ -104,8 +105,8 @@ export class StreamReader {
 
   /**
    * The items of the sequence or array that starts here, each as soon as it is there: it is never
-   * in memory as a whole. What follows it stays, to be read next. If nothing in the library says
-   * where the sequence ends, it does where the stream does.
+   * in memory as a whole. What follows it stays, to be read next. If nothing in its type says where
+   * the sequence ends, it does where the stream does.
    *
    * @param options.size Its size, if something outside it says that. If it ends before that, the
    *   rest of those bytes stays too.
@@ -123,7 +124,7 @@ export class StreamReader {
       const dataView = new DataView(buffer, byteOffset, byteLength)
       const taken = step(plan, { dataView, origin: -cursor.at, size }, cursor)
       if (taken.kind === "done") {
-        // Its hook can end it after some padding
+        // Its `next` can end it after some padding
         this.#bytes = this.#bytes.subarray(taken.end - cursor.at)
         return
       }
@@ -141,13 +142,13 @@ export class StreamReader {
       await this.#fill(taken.end - cursor.at)
       if (byteLength < this.#bytes.length) continue
       if (taken.canEnd) return
-      throw new RangeError(`The stream ends ${byteLength} bytes into an item of ${plan.path}`)
+      throw new RangeError(`The stream ends ${byteLength} bytes into an item of ${nameOf(plan)}`)
     }
   }
 
   /**
-   * The struct that the rest of the stream is, once that has ended: for one that takes all the
-   * space it is given, which `read` cannot find the end of
+   * The struct that the rest of the stream is, once that has ended: for one that does not say where
+   * it ends, so that `read` cannot find it
    *
    * @throws {RangeError} If the rest is not exactly one, or is larger than `maxSize`
    */

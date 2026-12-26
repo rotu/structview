@@ -8,6 +8,17 @@ export const readValue = (type: BasicType, dataView: DataView, start: number, si
 
 export const isWritable = (type: BasicType): boolean => (type.write ?? type.set) !== undefined
 
+/** How many bytes a value of a type without a size takes */
+export function sizeOfValue(type: BasicType, value: unknown, what: string): number {
+  try {
+    if (type.sizeOf !== undefined) return type.sizeOf(value)
+    if (!isWritable(type) && value instanceof Uint8Array) return value.length
+    throw new TypeError("Its type has no sizeOf function, so something must say its size")
+  } catch (error) {
+    throw errorAbout(what, error)
+  }
+}
+
 /**
  * Write a value: whether its type can hold that is for the type to say. The values of one that
  * cannot be written are bytes already.
@@ -38,7 +49,7 @@ export function holds(type: BasicType, place: DataView, value: unknown, what: st
 const bytesOf = ({ buffer, byteOffset, byteLength }: DataView) =>
   new Uint8Array(buffer, byteOffset, byteLength)
 
-/** An error from the environment, which does not know what it writes, with that in its message */
+/** An error from a basic type, which does not know what it writes, with that in its message */
 function errorAbout(what: string, error: unknown): unknown {
   if (error instanceof RangeError)
     return new RangeError(`${what}: ${error.message}`, { cause: error })

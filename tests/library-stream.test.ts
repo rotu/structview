@@ -1,50 +1,42 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
 import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
 import { update } from "#src/library-write.ts"
-import { bind, extend, type ValueReader, type ValueWriter } from "#src/library-bind.ts"
-import { standard, type LayoutContext } from "#src/library-standard.ts"
+import { be, le } from "#src/library-tools.ts"
+import { library, type ValueReader, type ValueWriter } from "#src/library-types.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./formats/all.ts"
-import { bmp, bmpEnvironment } from "./formats/bmp.schema.ts"
-import { glb, glbEnvironment } from "./formats/glb.schema.ts"
-import { ipv4, ipv4Environment } from "./formats/ipv4.schema.ts"
-import { tls, tlsEnvironment } from "./formats/tls.schema.ts"
-import { wav, wavEnvironment } from "./formats/wav.schema.ts"
+import { Bitmap } from "./formats/bmp.schema.ts"
+import { Glb } from "./formats/glb.schema.ts"
+import { Ipv4 } from "./formats/ipv4.schema.ts"
+import { ClientHello } from "./formats/tls.schema.ts"
+import { Wave } from "./formats/wav.schema.ts"
 
 // ---- a file of records: a header, and then messages of any size to its end ----
 
-const log = {
-  types: {
-    Header: {
-      type: "struct",
-      size: 3,
-      fields: { magic: { at: 0, type: "u16be", value: 0x4c47 }, version: { at: 2, type: "u8" } },
-    },
-    Message: {
-      type: "struct",
-      onLayout: "message",
-      fields: {
-        length: { at: 0, type: "u16be" },
-        text: { type: "utf8" },
-      },
-    },
-    Messages: { type: "sequence", of: "Message" },
-    Pair: { type: "array", of: "u8", stride: 1, length: 2 },
-    Rest: { type: "struct", onLayout: "rest", fields: { all: { type: "bytes" } } },
+const { Header, Message, Messages, Pair, Rest } = library(
+  be,
+  ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
+    const Message = struct({
+      fields: { length: u16({ at: 0 }), text: utf8 },
+      layout: ({ fields: { length, text } }) => text.place({ at: length.end, size: length.value }),
+    })
+    return {
+      Header: struct({
+        size: 3,
+        fields: { magic: u16({ at: 0, value: 0x4c47 }), version: u8({ at: 2 }) },
+      }),
+      Message,
+      Messages: sequence(Message),
+      Pair: array(u8)({ length: 2 }),
+      Rest: struct({
+        open: true,
+        fields: { all: bytes },
+        layout: ({ fields: { all }, space }) => all.place({ at: 0, to: space }),
+      }),
+    }
   },
-} as const
-const environment = {
-  types: standard.types,
-  hooks: {
-    message({ fields: { length, text } }: LayoutContext<typeof log, "Message">) {
-      return text.place({ at: length.end, size: length.value })
-    },
-    rest: ({ fields: { all }, space }: LayoutContext<typeof log, "Rest">) =>
-      all.place({ at: 0, to: space }),
-  },
-}
-const { Header, Message, Messages, Pair, Rest } = bind(log, environment)
+)
 
 const messageOf = (text: string) => {
   const message = Message.alloc({ length: new TextEncoder().encode(text).length })
@@ -65,17 +57,11 @@ function split(bytes: Uint8Array, size: number): Uint8Array[] {
 // ---- one struct of each format ----
 
 const allocated = (() => {
-  const { Ipv4 } = bind(ipv4, extend(standard, ipv4Environment))
-  const { ClientHello } = bind(tls, extend(standard, tlsEnvironment))
-  const { Bitmap } = bind(bmp, extend(standard, bmpEnvironment))
-  const { Wave } = bind(wav, extend(standard, wavEnvironment))
-  const { Glb } = bind(glb, extend(standard, glbEnvironment))
   const hello = ClientHello.alloc({
-    length: 34 + 2 + 4 + 2 + 2 + 7 + 4,
-    legacy_session_id: { length: 1 },
-    cipher_suites: { length: 2 },
-    legacy_compression_methods: { length: 1 },
-    extensions: { length: 11, data: [{ length: 3 }, { length: 0 }] },
+    legacy_session_id: new Uint8Array(1),
+    cipher_suites: [0],
+    legacy_compression_methods: new Uint8Array(1),
+    extensions: [{ data: new Uint8Array(3) }, {}],
   })
   return [
     ["IPv4", Ipv4, Ipv4.alloc({ version_ihl: 0x46, total_length: 28 })],
@@ -117,8 +103,8 @@ describe("measure", () => {
     expect(Pair.measure(new Uint8Array(0))).toBe(2)
   })
 
-  test("what takes all the space it is given has no size of its own", () => {
-    const error = /takes all the space it is given, so something must say how much/
+  test("what does not say where it ends has no size of its own", () => {
+    const error = /does not say where it ends, so something must say its size/
     expect(() => Rest.measure(new Uint8Array(3))).toThrow(error)
     expect(() => Messages.measure(messageBytes)).toThrow(error)
   })
@@ -260,26 +246,19 @@ describe("a StreamReader", () => {
     )
     expect((await read([messageBytes], { maxSize: 5 }))?.text).toBe("one")
     await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(
-      /Rest takes all the space it is given/,
+      /Rest does not say where it ends/,
     )
-    const { Nothing } = bind(
-      { types: { Nothing: { type: "struct", size: 0, fields: {} } } },
-      standard,
-    )
+    const Nothing = be.struct({ size: 0, fields: {} })
     await expect(new StreamReader([messageBytes]).read(Nothing)).rejects.toThrow(/takes no bytes/)
   })
 })
 
 test("the items of an array can be read as they arrive, as those of a sequence can", async () => {
-  const library = {
-    types: {
-      Point: { type: "struct", size: 2, fields: { x: { at: 0, type: "u8" } } },
-      Points: { type: "array", of: "Point", length: 2, stride: 3 },
-      Numbers: { type: "array", of: "u16be", length: 2, stride: 3 },
-      Chunks: { type: "array", of: { type: "bytes", size: 1 }, length: 2, stride: 3 },
-    },
-  } as const
-  const { Points, Numbers, Chunks } = bind(library, standard)
+  const { struct, array, u8, u16, bytes: chunk } = be
+  const two = { length: 2, stride: 3 } as const
+  const Points = array(struct({ size: 2, fields: { x: u8({ at: 0 }) } }))(two)
+  const Numbers = array(u16)(two)
+  const Chunks = array(chunk({ size: 1 }))(two)
   const bytes = new Uint8Array([1, 2, 0, 3, 4, 0, 99])
   for (const size of [1, 4, 7]) {
     const input = () => new StreamReader(split(bytes, size))
@@ -293,59 +272,41 @@ test("the items of an array can be read as they arrive, as those of a sequence c
     expect(numbers).toEqual([0x0102, 0x0304])
     expect(await all(input().readItems(Chunks))).toEqual([bytes.slice(0, 1), bytes.slice(3, 4)])
   }
-  // Unlike a sequence that nothing ends, it is not whole where the stream happens to end
+  // One without a length ends where the stream does, as a sequence can
+  const read = await all(new StreamReader(split(bytes, 4)).readItems(array(u8)))
+  expect(read).toEqual([...bytes])
+  // One with a length is not whole where the stream happens to end
   const cut = new StreamReader([bytes.subarray(0, 3)])
-  await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of Points/)
+  await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of an array/)
 })
 
 test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
-  const counted = {
-    types: {
-      Fixed: { type: "struct", size: 2, fields: { x: { at: 0, type: "u16le" } } },
-      Varied: {
-        type: "struct",
-        onLayout: "varied",
-        fields: { n: { at: 0, type: "u8", value: 1 }, data: { type: "bytes" } },
-      },
-      FixedList: {
-        type: "struct",
-        onLayout: "list",
-        fields: {
-          count: { at: 0, type: "u32le" },
-          items: { type: "sequence", of: "Fixed" },
-        },
-      },
-      VariedList: {
-        type: "struct",
-        onLayout: "list",
-        fields: {
-          count: { at: 0, type: "u32le" },
-          items: { type: "sequence", of: "Varied" },
-        },
-      },
-      Filled: {
-        type: "struct",
-        onLayout: "filled",
-        fields: {
-          size: { at: 0, type: "u32le" },
-          items: { type: "sequence", of: "Fixed" },
-        },
-      },
+  const { FixedList, VariedList, Filled } = library(
+    le,
+    ({ struct, sequence, u8, u16, u32, bytes }) => {
+      const Fixed = struct({ size: 2, fields: { x: u16({ at: 0 }) } })
+      const Varied = struct({
+        fields: { n: u8({ at: 0, value: 1 }), data: bytes },
+        layout: ({ fields: { n, data } }) => data.place({ at: n.end, size: n.value }),
+      })
+      return {
+        FixedList: struct({
+          fields: { count: u32({ at: 0 }), items: sequence(Fixed) },
+          layout: ({ fields: { count, items } }) =>
+            items.place({ at: count.end, length: count.value }),
+        }),
+        VariedList: struct({
+          fields: { count: u32({ at: 0 }), items: sequence(Varied) },
+          layout: ({ fields: { count, items } }) =>
+            items.place({ at: count.end, length: count.value }),
+        }),
+        Filled: struct({
+          fields: { size: u32({ at: 0 }), items: sequence(Fixed) },
+          layout: ({ fields: { size, items } }) => items.place({ at: size.end, size: size.value }),
+        }),
+      }
     },
-  } as const
-  const { FixedList, VariedList, Filled } = bind(counted, {
-    types: standard.types,
-    hooks: {
-      varied: ({ fields: { n, data } }: LayoutContext<typeof counted, "Varied">) =>
-        data.place({ at: n.end, size: n.value }),
-      list: ({
-        fields: { count, items },
-      }: LayoutContext<typeof counted, "FixedList" | "VariedList">) =>
-        items.place({ at: count.end, length: count.value }),
-      filled: ({ fields: { size, items } }: LayoutContext<typeof counted, "Filled">) =>
-        items.place({ at: size.end, size: size.value }),
-    },
-  })
+  )
   const most = 2 ** 32 - 1
   const bytes = new Uint8Array([255, 255, 255, 255, 1])
   // Items of one size: all that it takes. Others: a byte for each that is not there.

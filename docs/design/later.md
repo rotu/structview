@@ -1,22 +1,22 @@
 # Design: what may come later
 
-What [binary formats as data](combinators.md) leaves out, for now: ideas and open questions. None of it is in the code.
+What [the design for binary formats](combinators.md) leaves out, for now: ideas and open questions. None of it is in the code.
 
 ## Kept out of the core, for now
 
 These came up and were dropped or moved to a layer above, because the core does not need them:
 
-- **A builder.** Earlier drafts declared structs in JavaScript, with combinators and a scope (`le.obj((d) => ...)`). Turning such a declaration into data is mostly mechanical, so it added a second way to say everything, and each new feature had to be designed twice. It is gone from the code (last in commit `78d100a`), to concentrate on the data. Something like it will probably come back, as one way to make a library.
-- **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type that can say how long a value is, in the bytes or on its own, would allow one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
+- **Formats as JSON.** An earlier draft (last in commit `ec6301c`) kept a format as data, and named the functions that it needed, which were bound to it at run time. It made each format two halves, for little that a tool could use: a tool would still need the functions to know where anything is. A simple struct could be written out as JSON, or read from it, by a function apart from the core.
+- **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type can say how long a value is (`sizeOf`). One that could say it of the bytes too would allow one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
 - **Streaming in every type:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer: [`measure`](combinators.md#streams). Reading streams is a layer on top, for packed layouts (not C or WGSL). Decoders (below) go before or after its framing.
 - **Decoders, on streams and on regions** (Kaitai's `process`; SLIP, zlib, XOR): a decoder transforms bytes, so it should work on a stream as well as on one region, which is a stream of one chunk. Wanted, but not now. A stream pipeline mixes decoders with framing in either order: SLIP frames the escaped bytes at each `0xC0`, then unescapes each frame; a compressed stream inflates first, then frames. Within a struct, a decoded region is a fence whose member reads as a read-only view over the decoded copy, so that a write cannot silently land in a copy. Leaning: a decoder is synchronous and incremental, as `TextDecoder` is (`decode(chunk, { stream: true })`), so that a struct can decode a region while reading a view, and a `TransformStream` wraps it for asynchronous pipelines. An algorithm the platform offers only asynchronously (`DecompressionStream`) is reimplemented synchronously. Open when it comes: whether a region decodes when the view is made, on first read (then cached), or on every read; whether its member is a read-only view of the struct or a plain object, as `decode` gives; and terminated regions (up to a `0xC0`), the simplest case of sizes from bytes. Encoding back is further out: in a region, the encoded size may not fit.
-- **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says what a checksum covers and whether it matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
+- **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says whether a checksum matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 
 ## The layouts of C and WGSL
 
 | Topic | Decision |
 | --- | --- |
-| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which are the environment's to give, so that the core knows no language's rules; how is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to a library (see [Kaitai import](#kaitai-import)). |
+| Layout rules | A `struct` says where each of its fields is. C, WGSL and Rust place fields by rules of their own, which a combinator can work out: one that takes a list of fields, and gives a `struct` with the `at` of each and a `size`. So the core knows no language's rules. How is [not decided](#not-decided-yet). Kaitai is not a layout: a .ksy spec imports to ordinary types (see [Kaitai import](#kaitai-import)). |
 | C and WGSL structs | The goal is to read the bytes a C or WGSL declaration describes, so each follows its language's rules exactly. Fixed minimum size, with at most one flexible last member. Not expected to be read from streams: they describe memory shared with C code or a GPU, not framed messages. |
 | C layout | C's own rules, with GCC and Clang's `packed` and C's `alignas`, for members and for whole structs. As in C: a struct is laid out once and packing does not reach into the structs it holds; a packed struct has alignment 1 unless `alignas` raises it; a packed struct places its members ignoring their alignment, except where a member has an explicit `alignas`. |
 | WGSL layout | WGSL's own rules, with `@align(n)` and `@size(n)`, which can only make a member's alignment or size larger. A layout that breaks WGSL's rules for host-shareable memory is rejected when it is defined, as a shader would fail to compile. |
@@ -24,7 +24,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 
 ## Types with parameters, and their context
 
-To be worked out again: this was first written before basic types became the environment's, which covers part of it. A library that uses a type `T` without declaring it can be bound once with `T` as `f32` and once as `i32`, or as `f16`, whose size is another, if the struct's hook places what follows. What that does not cover is one library using the same struct with two different `T`s.
+A type with a parameter is a function that gives a type: `const mat3 = (T) => struct({ … })`. And a library made with other tools has other types, all through. Each call makes a type of its own, so one that is used in several places is best called once. What follows is for parameters that the context gives, which may not be needed.
 
 WGSL writes `mat3x3<T>`, and a struct written once should serve for `f32` and for `f16`, with `T` given by where the struct is used. Kaitai's `meta` is the same idea. So a type may have **parameters**, and the **context** it is used in binds them. What should hold, however it is spelled:
 
@@ -33,26 +33,26 @@ WGSL writes `mat3x3<T>`, and a struct written once should serve for `f32` and fo
 - **A type with a free parameter is not complete:** a view of it is an error, and so is a struct that places it without binding the parameter.
 - **Which context passes through:** a layout's structs bind and pass on the parameters of that layout, through regions holding structs of the same layout too; a struct of another layout neither binds nor passes them on, and a fence blocks all of them, so a type in a fence is bound inside the fence or not at all.
 
-Values are not type parameters: a length that a hook reads is resolved per view, and one plan serves them all. A type parameter changes the plan; a value changes only where things are in one view.
+Values are not type parameters: a length that a layout reads is resolved per view, and one plan serves them all. A type parameter changes the plan; a value changes only where things are in one view.
 
 ## Kaitai import
 
-**Kaitai is not a layout.** With hooks, positions, struct sizes, fixed values, and tagged unions in the core, a .ksy spec's `seq` places its members exactly as a packed struct does, so the importer (`fromKaitai`) makes a library, and its hooks:
+**Kaitai is not a layout.** With layouts, positions, struct sizes, fixed values, and tagged unions in the core, a .ksy spec's `seq` places its members exactly as a packed struct does, so the importer (`fromKaitai`) makes a library:
 
 | Kaitai | Library |
 | --- | --- |
-| `seq` | `fields`, each with its offset worked out if it is fixed, and else placed by the hook |
-| `size`, `repeat: expr`, `repeat: eos` | a region: the `size` or `length` that the hook gives, or the rest |
+| `seq` | `fields`, each with its offset worked out if it is fixed, and else placed by the layout |
+| `size`, `repeat: expr`, `repeat: eos` | a region: the `size` or `length` that the layout gives, or the rest |
 | `size` with `type` (a substream) | a field with a `size` whose type is a struct; `_io` is the region |
-| `pos` instances | fields that the hook places |
+| `pos` instances | fields that the layout places |
 | the size of a type given by its parent | the region holding it |
 | `contents` | a fixed `value` |
-| `valid` | a fixed `value`, or an `onFinish` hook |
-| value instances | worked out in the `onLayout` hook, if the layout reads them; else a getter on a class |
+| `valid` | a fixed `value`, or `finish` |
+| value instances | worked out in the layout, if it reads them; else a getter on a class |
 | `switch-on`, `if` | tagged unions |
-| `_parent`, `_root` | the hook of the outer struct, which places what depends on them; [not all of them](#not-decided-yet) |
+| `_parent`, `_root` | the layout of the outer struct, which places what depends on them; [not all of them](#not-decided-yet) |
 | `strz`, `str` with `encoding` | basic types without a size, one for each encoding |
-| expressions | hooks, compiled by the importer with Kaitai's semantics (`/` and `%` round toward negative infinity) |
+| expressions | functions, compiled by the importer with Kaitai's semantics (`/` and `%` round toward negative infinity) |
 
 What Kaitai needs beyond that is not Kaitai's own, and every packed layout gets it too: **bitfields**, for `b1` to `b64` and `bit-endian` (IPv4's header length wants them as well; [not decided yet](#not-decided-yet)), and **parameters** for a byte order that is only known when bytes are read.
 
@@ -64,18 +64,18 @@ A Kaitai type depends on its context in two ways, and the importer models both:
 
 In Kaitai's own generated code, `_parent` and `_root` are pointers held by every object, and `seq` is read eagerly, in order, while instances are read lazily. Its expressions cannot change anything: a child reads its parent and never writes it.
 
-**Meta chooses basic types.** Most of it is settled when a spec is imported: a `u4` in a big-endian type is the library's `u32be`. What is not settled then, such as a calculated endianness, needs parameters.
+**Meta chooses basic types.** Most of it is settled when a spec is imported: a `u4` in a big-endian type is `be.u32`. What is not settled then, such as a calculated endianness, needs parameters.
 
 **`_parent`, `_root` and `_io` are compiled out where possible.** An expression that reads them compiles out when it can be evaluated while the layout is resolved, in the order it is resolved. No view then holds a link to its parent:
 
-- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The hook of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 21](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, and a view keeps the layout it was made with.
+- **`_parent.x` and `_root.a.b`, where the target is read earlier**, the common case (a count or size in a header). The layout of the struct around it can use it to size what it places. A type whose own layout reads it needs a number from outside, as Kaitai's written `params` give, which structs do not take now ([question 16](#not-decided-yet)). The rules for any field read by the layout apply: read before it is used, and a view keeps the layout it was made with.
 - **`_io.size`, `_io.pos` and `_io.eof`** in sizes, counts and conditions: the size of the region being resolved and the offset in it.
 - **`_root._io`, for absolute positions:** every view already holds the DataView of the whole buffer, so this is a base offset, a number.
 - **A calculated endianness:** each nested type that sets none reads the parent's resolved endianness the same way.
 
 What does not compile out:
 
-- **A field read later.** Kaitai reads it as null; here it is an error when the library is bound.
+- **A field read later.** Kaitai reads it as null; here it is an error in the layout, as the field has no place.
 - **Instances, through `_parent` or not.** Kaitai's laziness lets an instance read anywhere, even instances that depend on each other in a cycle, and file formats with large offset tables (ELF, ZIP) are usable only lazily. Evaluating them while resolving would read data nobody asked for; a lazy, live version needs a link to the parent's view.
 - **`repeat-until` with `_` and `_index`:** the sequence layer, not struct layouts.
 - **`process`** (XOR, zlib, and the like): it reads bytes that are not in the buffer, so its result is a copy, not a view. See decoders, [kept out for now](#kept-out-of-the-core-for-now).
@@ -94,50 +94,32 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 ## Relation to work in progress
 
 - **#15** (`claude/bold-hopper-l26ucc`) has much of the machinery: `cLayout`, `wgslLayout`, and `kaitaiLayout` work out fixed offsets by a language's rules; records (`sized`, `rest`, `repeat`, `oneOf`, codecs) resolve data-dependent sizes in a `measure` pass, read from streams, and fill in length fields on write. Records give copied snapshots, not live views, and live outside the struct classes; this design brings the two together.
-- **#14** (documentation generator) reads what field factories record about each field. The library would be its source, and the generator would document sibling references by name. Its `remarks` and #15's `doc` still need to be reconciled into one form.
+- **#14** (documentation generator) reads what field factories record about each field. Types would be its source, once they take a `description`. Its `remarks` and #15's `doc` still need to be reconciled into one form.
 
 ## Not decided yet
 
 1. **Tagged unions, when no case matches:** the view fails when it is made, the member is absent, or a default case reads it. A case for any other tag overlaps the literal cases, so where one exists, checking the tag cannot narrow the member to one case.
-2. **How an `onFinish` hook finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again, though the `onLayout` hook has. It could be given the fields as that hook is, with their places.
-3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing in a library says that now, but a basic type without a `set`.
-4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. A hook sees only fields, so a type would have to say where a value of its own ends.
-
-5. **Bitfields.** IPv4's header length is a nibble, read here with a hook; with bitfields it would be a field. Proposed: a bitfield is some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
-
-   ```json
-   "version": { "at": 0, "type": "bits", "of": "u8", "from": 4, "count": 4 },
-   "ihl": { "at": 0, "type": "bits", "of": "u8", "from": 0, "count": 4 }
-   ```
-
-   The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. Several fields can be at the same bytes, so this needs nothing more of positions, but writing one must keep the bits of the others. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers. A field that must equal a size it does not give waits for a more general constraint engine.
-
-6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a binary (packed) struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
-7. **How a program gives the layout rules of a language,** such as C or WGSL. Proposed: a third hook, `onBind`, which a type names as it does the others, and which `bind` runs once for it, before there are any bytes. It is given what the type is made of, with sizes and alignments, and gives what the data leaves out: for an array, its `stride`; for a struct, where each field is, and its size.
-
-   ```json
-   "Normals": { "type": "array", "of": "vec3f", "length": 4, "onBind": "wgsl_array" }
-   ```
+2. **How `finish` finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again, though the layout has. It could be given the fields as the layout is, with their places.
+3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
+4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker.
+5. **Bitfields.** IPv4's header length is a nibble, read here in its layout. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
 
    ```ts
-   wgsl_array: ({ item }) => ({ stride: Math.ceil(item.size / item.align) * item.align }) // 16
+   version: bits(u8, { from: 4, count: 4 })({ at: 0 }),
+   ihl: bits(u8, { from: 0, count: 4 })({ at: 0 }),
    ```
 
-   The result is an ordinary type, checked and read as one written by hand. So the core knows no language's rules, a tool that runs the hooks can print the offsets and strides they gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, the hook can look up offsets that the compiler printed (`offset_of!`). A stride that depends on the bytes, as for the padded rows of a BMP image, is still for an `onLayout` hook. For an array alone this is more to write than its stride is, so it waits for structs that need it.
+   The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.
 
-   Not settled: how a type says its alignment, which the hook must give too, for what the type is in; how it learns the order of a struct's fields, which matters to C, and which the keys of a JSON object do not promise (so the fields may have to be a list); how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
-
-8. **Whether a fixed value is the best way to write a constant.** It is the choice for now. The alternative is the bytes themselves, which need no type to compare or write, but are harder to read and to write by hand.
-9. **Whether standard type names are enough.** They are the choice for now. The alternative is a declaration that says more than a type's size: its byte order, and whether it is signed.
-10. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. A view needs its bytes in one buffer. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
-11. **Libraries that use other libraries.** Not wanted now: a type that two libraries use is written in both, with the types and hooks it uses.
-12. **`defineStruct` and `defineArray`:** side by side with libraries for good, or built on them one day.
-13. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles. Reading through an environment's functions should cost what it does now, since the field accessors already call functions given to them; that is to be measured.
-14. **Less to write:** a way to work a length out from what it is the length of, so that `encode` does not take both.
-15. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
-16. **Whether a rule should say more.** `undefined` from an `onFinish` hook says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-17. **Names:** `bind`, `of`, `value`, `hooks`, `onLayout`, `onFinish`, and where the ready-made environment is exported.
-18. **How the data says what the draft lacks:** a struct placed by prefix, and a tagged union.
-19. **Parts that follow one another.** A hook that goes through the fields places them, whatever they are. Whether the ready-made environment should have that one, and the one for bytes that start with their length, is open.
-20. **Types that are not in one place.** `at` is one way for a field to say where it is, for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would say what it needs in place of `at`.
-21. **Structs that need a number from outside** other than the size of their space, such as an entry of a table whose format version is in the file's header. Vars did this, at the cost of a notation, a list on every struct in between, and a second argument to every constructor. If it comes back, it would be something that `place` gives to the hook of what it places, and nothing in the data.
+6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a packed struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
+7. **How the layout rules of a language are given,** such as C's or WGSL's. Proposed: a combinator of its own, `cStruct([...])`, that gives an ordinary `struct` type. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
+8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
+9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
+10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
+11. **Less to write:** a way to work a length out from what it is the length of, where that is not right before it, as `prefixed` does where it is.
+12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
+13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
+14. **Names:** `library`, `prefixed`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
+15. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
+16. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.
+17. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.

@@ -9,17 +9,17 @@
 
 import {
   atMost,
-  frameOf,
-  NeedsBytes,
-  previousPlace,
   exactly,
+  NeedsBytes,
+  partAt,
+  previousPlace,
   type Filling,
-  type Frame,
   type ListFrame,
   type Part,
 } from "./library-frame.ts"
 import {
   checkArrays,
+  nameOf,
   sizeOf,
   type ArrayPlan,
   type ListPlan,
@@ -44,7 +44,7 @@ export interface Cursor {
   readonly at: number
   /** How many items are before it */
   readonly index: number
-  /** The item before it: all that an `onNext` hook is told */
+  /** The item before it: all that `next` is told */
   readonly previous: Part | undefined
 }
 export const START: Cursor = Object.freeze({ at: 0, index: 0, previous: undefined })
@@ -76,66 +76,70 @@ export function step(plan: ListPlan, region: Region, cursor: Cursor, filling?: F
 /** Each item of an array has a stride to itself, whatever it takes of that */
 function arrayStep(
   plan: ArrayPlan,
-  { dataView, origin, size = Infinity }: Region,
+  { dataView, origin, size }: Region,
   { at, index }: Cursor,
 ): Step {
   checkArrays(plan)
-  const { path, item, length } = plan
-  if (index === length) return { kind: "done", end: at }
+  const { item, length } = plan
+  if (index === length || (length === undefined && at === size)) return { kind: "done", end: at }
   const stride = plan.stride!
   const end = at + stride
-  if (size < end) throw new RangeError(`${path} has ${size} bytes, too few for item ${index}`)
-  if (dataView.byteLength < origin + end) return { kind: "more", end, canEnd: false }
-  const part =
-    item.kind === "basic"
-      ? { at, size: item.fixedSize! }
-      : partOf(at, frameOf(item, dataView, origin + at, exactly(stride)))
+  if (size !== undefined && size < end) {
+    throw new RangeError(`${nameOf(plan)} has ${size} bytes, too few for item ${index}`)
+  }
+  if (dataView.byteLength < origin + end) {
+    const isOpen = (size ?? length) === undefined
+    return { kind: "more", end, canEnd: isOpen && dataView.byteLength <= origin + at }
+  }
+  const part = partAt(item, dataView, origin, at, exactly(stride))
   return { kind: "item", part, next: { at: end, index: index + 1, previous: part } }
 }
 
-const partOf = (at: number, frame: Frame): Part => ({ at, size: frame.byteLength, frame })
-
 function sequenceStep(
-  { path, item, length, onNext }: SequencePlan,
+  plan: SequencePlan,
   { dataView, origin, size, most = Infinity }: Region,
   { at, index, previous }: Cursor,
   filling: Filling | undefined,
 ): Step {
+  const { item, length, next } = plan
   if (index === length) return { kind: "done", end: at }
   if (at === size) {
     if (length === undefined) return { kind: "done", end: at }
-    throw new RangeError(`${path} ends after ${index} items, but it has ${length}`)
+    throw new RangeError(`${nameOf(plan)} ends after ${index} items, but it has ${length}`)
   }
   let start = at
-  if (onNext !== undefined && previous !== undefined) {
-    const given = onNext.run(previousPlace(previous)) as { at?: unknown }
+  if (next !== undefined && previous !== undefined) {
+    const given = next(previousPlace(dataView, origin, item, previous)) as { at?: unknown }
     if (given === undefined) return { kind: "done", end: at }
-    start = sizeOf(given?.at, `The offset that the hook ${onNext.name} gives in ${path}`)
+    start = sizeOf(given?.at, `The offset that next gives in ${nameOf(plan)}`)
     if (start < at) {
-      throw new RangeError(`An item of ${path} starts at ${start}, before the last ends at ${at}`)
+      throw new RangeError(
+        `An item of ${nameOf(plan)} starts at ${start}, before the last ends at ${at}`,
+      )
     }
     if (start === size && length === undefined) return { kind: "done", end: start }
   }
   const left = (size ?? most) - start
-  if (left <= 0) throw new RangeError(`${path} has ${at} bytes, and no space for its next item`)
+  if (left <= 0) {
+    throw new RangeError(`${nameOf(plan)} has ${at} bytes, and no space for its next item`)
+  }
 
-  const isOpen = (size ?? length ?? onNext) === undefined
+  const isOpen = (size ?? length ?? next) === undefined
   const more = (end: number): Step => ({
     kind: "more",
     end,
     canEnd: isOpen && dataView.byteLength <= origin + at,
   })
-  let frame: Frame
+  let part: Part
   try {
-    frame = frameOf(item, dataView, origin + start, atMost(left), filling)
+    part = partAt(item, dataView, origin, start, atMost(left), filling)
   } catch (error) {
     if (error instanceof NeedsBytes) return more(error.count - origin)
     throw error
   }
-  if (frame.byteLength === 0) throw new RangeError(`An item of ${path} takes no bytes`)
-  const end = start + frame.byteLength
+  const { end } = part
+  if (end === start) throw new RangeError(`An item of ${nameOf(plan)} takes no bytes`)
   if (dataView.byteLength < origin + end) return more(end)
-  const part = partOf(start, frame)
   return { kind: "item", part, next: { at: end, index: index + 1, previous: part } }
 }
 
@@ -146,7 +150,8 @@ export function* itemsOf(list: ListFrame): Generator<Part, number, undefined> {
   for (;;) {
     const taken = step(plan, { dataView, origin, size }, cursor)
     if (taken.kind === "done") return taken.end
-    if (taken.kind === "more") throw new RangeError(`The bytes of ${plan.path} are not all there`)
+    if (taken.kind === "more")
+      throw new RangeError(`The bytes of ${nameOf(plan)} are not all there`)
     yield taken.part
     cursor = taken.next
   }

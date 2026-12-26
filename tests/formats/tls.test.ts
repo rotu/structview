@@ -1,17 +1,14 @@
 /**
  * @file A TLS 1.3 ClientHello, read and written through its schema file. Four parts in a row each
- *   start with their own length, so where one is depends on the bytes of all those before it.
+ *   start with their own size, so where one is depends on the bytes of all those before it.
  */
 import { toObject, assign, structBytes, structByteLength } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
-import { standard } from "#src/library-standard.ts"
 import { StreamReader } from "#src/library-stream.ts"
-import { check } from "#src/library-write.ts"
+import { be } from "#src/library-tools.ts"
+import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
-import { tls, tlsEnvironment } from "./tls.schema.ts"
-
-const { ClientHello } = bind(tls, extend(standard, tlsEnvironment))
+import { ClientHello, Extension } from "./tls.schema.ts"
 
 const fromHex = (text: string) =>
   Uint8Array.from(text.match(/[0-9a-f]{2}/g)!, (byte) => Number.parseInt(byte, 16))
@@ -44,41 +41,48 @@ describe("TLS ClientHello", () => {
     expect([hello.type, hello.length, structByteLength(hello)]).toEqual([1, 192, 196])
     expectTypeOf(hello.length).toBeNumber()
     expect(hello.random).toEqual(example.subarray(6, 38))
-    expect(hello.legacy_session_id.data.length).toBe(0)
-    expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])
-    expect([...hello.legacy_compression_methods.data]).toEqual([0])
-    const extensions = [...hello.extensions.data]
+    expect(hello.legacy_session_id.length).toBe(0)
+    expect([...hello.cipher_suites]).toEqual([0x1301, 0x1303, 0x1302])
+    expect([...hello.legacy_compression_methods]).toEqual([0])
+    const extensions = [...hello.extensions]
     expect(extensions.map((e) => e.type)).toEqual([0, 0xff01, 10, 35, 51, 43, 13, 45, 28])
     expect(new TextDecoder().decode(extensions[0]!.data.subarray(5))).toBe("server")
-    expectTypeOf(hello.cipher_suites.data.item(0)).toBeNumber()
+    expectTypeOf(hello.cipher_suites.item(0)).toBeNumber()
   })
 
   test("a longer part moves those after it", () => {
     const hello = new ClientHello(withSessionId())
-    expect(hello.legacy_session_id.data.length).toBe(32)
-    expect([...hello.cipher_suites.data]).toEqual([0x1301, 0x1303, 0x1302])
-    expect([...hello.extensions.data].length).toBe(9)
+    expect(hello.legacy_session_id.length).toBe(32)
+    expect([...hello.cipher_suites]).toEqual([0x1301, 0x1303, 0x1302])
+    expect([...hello.extensions].length).toBe(9)
   })
 
-  test("alloc takes the length of each part, and puts each after the one before", () => {
+  test("alloc makes each part as large as what it is given, after the one before", () => {
     for (const bytes of [example, withSessionId()]) {
       const hello = new ClientHello(bytes)
       const copy = ClientHello.alloc({
-        length: hello.length,
-        legacy_session_id: { length: hello.legacy_session_id.length },
-        cipher_suites: { length: 6 },
-        legacy_compression_methods: { length: 1 },
-        extensions: {
-          length: 145,
-          data: [...hello.extensions.data].map((e) => ({ length: e.length })),
-        },
+        legacy_session_id: new Uint8Array(hello.legacy_session_id.length),
+        cipher_suites: [0, 0, 0],
+        legacy_compression_methods: new Uint8Array(1),
+        extensions: [...hello.extensions].map(({ data }) => ({
+          data: new Uint8Array(data.length),
+        })),
       })
-      expect([...copy.extensions.data].map((e) => e.length)).toEqual(
-        [...hello.extensions.data].map((e) => e.length),
-      )
+      expect(structByteLength(copy)).toBe(bytes.length)
       assign(copy, toObject(hello))
       expect(structBytes(copy)).toEqual(bytes)
     }
+  })
+
+  test("encode writes every size, from what there is", () => {
+    const { length: _, ...value } = ClientHello.read(example)
+    expect(ClientHello.encode(value)).toEqual(example)
+    const longer = { ...value, legacy_session_id: new Uint8Array(32).fill(0xff) }
+    expect(ClientHello.encode(longer)).toEqual(withSessionId())
+    // 1 + 3 + 2 + 32, and four sizes of 1, 2, 1 and 2 bytes
+    expect(ClientHello.encode({}).length).toBe(44)
+    const large = { legacy_session_id: new Uint8Array(256) }
+    expect(() => ClientHello.encode(large)).toThrow(/^legacy_session_id: u8 cannot hold 256/)
   })
 
   test("a value of it can be read, and written back", () => {
@@ -90,12 +94,8 @@ describe("TLS ClientHello", () => {
   })
 
   test("the extensions can be read as they arrive", async () => {
-    const { Extension } = tls.types
-    const { Extensions } = bind(
-      { types: { Extension, Extensions: { type: "sequence", of: "Extension" } } } as const,
-      extend(standard, tlsEnvironment),
-    )
-    const whole = [...new ClientHello(example).extensions.data]
+    const Extensions = be.sequence(Extension)
+    const whole = [...new ClientHello(example).extensions]
     const bytes = example.subarray(-145)
     for (const size of [1, 7, 145]) {
       const chunks = Array.from({ length: Math.ceil(145 / size) }, (_, i) =>
@@ -112,24 +112,22 @@ describe("TLS ClientHello", () => {
     }
   })
 
-  test("lengths that do not add up are an error", () => {
-    const parts = {
-      legacy_session_id: { length: 0 },
-      cipher_suites: { length: 2 },
-      legacy_compression_methods: { length: 1 },
-      extensions: { length: 0, data: [] },
+  test("sizes that do not add up are an error", () => {
+    const changed = (at: number, by: number) => {
+      const bytes = example.slice()
+      bytes[at]! += by
+      return bytes
     }
-    // 2 + 32 + 1 + (2 + 2) + (1 + 1) + 2
-    expect(structByteLength(ClientHello.alloc({ length: 43, ...parts }))).toBe(47)
-    const odd = { ...parts, cipher_suites: { length: 3 } }
-    expect(() => ClientHello.alloc({ length: 44, ...odd })).toThrow(/length of .* is 1\.5/)
-    expect(() => ClientHello.alloc({ length: 44, ...parts })).toThrow(
-      /extensions is 2 bytes, but its place is 3/,
+    // An odd size of the cipher suites, each of which is 2 bytes
+    expect(() => new ClientHello(changed(40, 1))).toThrow(
+      /The length of ClientHello\.cipher_suites is 3\.5/,
     )
-    expect(() => ClientHello.alloc({ length: 42, ...parts })).toThrow(RangeError)
-    const bytes = example.slice()
-    bytes[3]! -= 1
-    expect(() => ClientHello.viewPrefix(bytes)).toThrow(RangeError)
+    expect(() => new ClientHello(changed(50, 1))).toThrow(/extensions needs 146 bytes, but only/)
+    expect(() => new ClientHello(changed(50, -1))).toThrow(/is 195 bytes, but it is given 196/)
+    // Nothing is found with the message's own, but it is checked
+    const hello = new ClientHello(changed(3, -1))
+    expect(check(hello)).toEqual(["length"])
+    expect(structBytes(update(hello))).toEqual(example)
   })
 
   test("a message that is cut off is an error, wherever that is", () => {

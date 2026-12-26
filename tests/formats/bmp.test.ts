@@ -5,13 +5,9 @@
  *   start where the file header says, whatever lies between the headers and the pixels.
  */
 import { structByteLength } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
-import { standard } from "#src/library-standard.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
-import { bmp as library, bmpEnvironment } from "./bmp.schema.ts"
-
-const { Bitmap } = bind(library, extend(standard, bmpEnvironment))
+import { Bitmap } from "./bmp.schema.ts"
 
 /** A bitmap of the given rows, each an array of [b, g, r] pixels, bottom row first */
 function bitmapBytes(rows: number[][][], { headerSize = 40 } = {}): Uint8Array {

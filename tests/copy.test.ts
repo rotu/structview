@@ -18,71 +18,48 @@ import {
   u8,
   type Plain,
 } from "#src/mod.ts"
-import { bind } from "#src/library-bind.ts"
-import { standard } from "#src/library-standard.ts"
+import { le } from "#src/library-tools.ts"
+import { library } from "#src/library-types.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
-const library = {
-  types: {
-    Point: {
-      type: "struct",
-      size: 2,
+const { Point, Points, Wide, Shape, Packet } = library(
+  le,
+  ({ struct, array, u8, u16, u64, f64, cstring, bytes }) => {
+    const Point = struct({ size: 2, fields: { x: u8({ at: 0 }), y: u8({ at: 1 }) } })
+    const Points = array(Point)({ length: 2 })
+    const Wide = struct({ size: 16, fields: { y: f64({ at: 0 }), x: f64({ at: 8 }) } })
+    const Shape = struct({
+      open: true,
       fields: {
-        x: { at: 0, type: "u8" },
-        y: { at: 1, type: "u8" },
+        count: u8({ at: 0 }),
+        origin: Point({ at: 1 }),
+        points: array(Point),
+        big: u64,
+        tags: array(u16)({ length: 2 }),
+        name: cstring({ size: 4 }),
+        raw: bytes({ size: 2 }),
+        more: u8({ optional: true }),
       },
-    },
-    Points: { type: "array", of: "Point", stride: 2, length: 2 },
-    Wide: {
-      type: "struct",
-      size: 16,
-      fields: {
-        y: { at: 0, type: "f64le" },
-        x: { at: 8, type: "f64le" },
+      layout({ fields: { count, origin, points, big, tags, name, raw, more }, space }) {
+        const f1 = points.place({ at: origin.end, length: count.value })
+        const f2 = big.place({ at: f1.end })
+        const f3 = tags.place({ at: f2.end })
+        const f4 = name.place({ at: f3.end })
+        const { end } = raw.place({ at: f4.end })
+        if (end < space) more.place({ at: end })
       },
-    },
-    Shape: {
-      type: "struct",
-      onLayout: "after_points",
-      fields: {
-        count: { at: 0, type: "u8" },
-        origin: { at: 1, type: "Point" },
-        points: { type: "array", of: "Point", stride: 2 },
-        big: { type: "u64le" },
-        tags: { type: "array", of: "u16le", stride: 2, length: 2 },
-        name: { type: "cstring", size: 4 },
-        raw: { type: "bytes", size: 2 },
-        more: { type: "u8", optional: true },
-      },
-    },
-    Packet: {
-      type: "struct",
+    })
+    const Packet = struct({
       size: 3,
-      onFinish: "sum",
-      fields: {
-        start: { at: 0, type: "u8", value: 0x7e },
-        id: { at: 1, type: "u8" },
-        sum: { at: 2, type: "u8" },
-      },
-    },
+      fields: { start: u8({ at: 0, value: 0x7e }), id: u8({ at: 1 }), sum: u8({ at: 2 }) },
+      finish: (_view, bytes) => ({
+        sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0),
+      }),
+    })
+    return { Point, Points, Wide, Shape, Packet }
   },
-} as const
-const { Point, Points, Wide, Shape, Packet } = bind(library, {
-  types: standard.types,
-  hooks: {
-    after_points(c) {
-      const { count, origin, points, big, tags, name, raw, more } = c.fields
-      const f1 = points.place({ at: origin.end, length: count.value })
-      const f2 = big.place({ at: f1.end })
-      const f3 = tags.place({ at: f2.end })
-      const f4 = name.place({ at: f3.end })
-      const { end } = raw.place({ at: f4.end })
-      return { end: end < c.space ? more.place({ at: end }).end : end }
-    },
-    sum: (_view, bytes) => ({ sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0) }),
-  },
-})
+)
 
 const bytes = new Uint8Array([
   2, 9, 8, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 0x68, 0x69, 0, 0, 0xaa, 0xbb,
@@ -167,11 +144,10 @@ describe("toObject", () => {
   })
 
   test("a member named __proto__ is a value like any other", () => {
-    const fields = {
-      ["__proto__"]: { at: 0, type: "u8" },
-      a: { at: 1, type: "u8" },
-    } as const
-    const { S } = bind({ types: { S: { type: "struct", size: 2, fields } } }, standard)
+    const S = le.struct({
+      size: 2,
+      fields: { ["__proto__"]: le.u8({ at: 0 }), a: le.u8({ at: 1 }) },
+    })
     const s = toObject(new S(new Uint8Array([1, 2])))
     expect(Object.entries(s)).toEqual([
       ["__proto__", 1],

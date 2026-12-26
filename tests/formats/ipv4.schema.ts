@@ -1,55 +1,34 @@
-/**
- * @file An IPv4 packet (RFC 791): the library, which is plain data, and its hooks, which JSON
- *   cannot hold. Bind it with `extend(standard, ipv4Environment)`.
- */
-import type { LayoutContext } from "#src/library-standard.ts"
+/** @file An IPv4 packet (RFC 791) */
+import { be } from "#src/library-tools.ts"
+import { library } from "#src/library-types.ts"
 
-/** The format, as data */
-export const ipv4 = {
-  types: {
-    Ipv4: {
-      type: "struct",
-      onLayout: "ipv4_layout",
-      onFinish: "ipv4_checksum",
-      fields: {
-        version_ihl: { at: 0, type: "u8" },
-        dscp_ecn: { at: 1, type: "u8" },
-        total_length: { at: 2, type: "u16be" },
-        identification: { at: 4, type: "u16be" },
-        flags_fragment_offset: { at: 6, type: "u16be" },
-        ttl: { at: 8, type: "u8" },
-        protocol: { at: 9, type: "u8" },
-        header_checksum: { at: 10, type: "u16be" },
-        source: { at: 12, type: "u32be" },
-        destination: { at: 16, type: "u32be" },
-        options: { type: "bytes" },
-        payload: { type: "bytes" },
-      },
+export const { Ipv4 } = library(be, ({ struct, u8, u16, u32, bytes }) => ({
+  Ipv4: struct({
+    fields: {
+      /** The low nibble is the header's length in 32-bit words */
+      version_ihl: u8({ at: 0 }),
+      dscp_ecn: u8({ at: 1 }),
+      total_length: u16({ at: 2 }),
+      identification: u16({ at: 4 }),
+      flags_fragment_offset: u16({ at: 6 }),
+      ttl: u8({ at: 8 }),
+      protocol: u8({ at: 9 }),
+      header_checksum: u16({ at: 10 }),
+      source: u32({ at: 12 }),
+      destination: u32({ at: 16 }),
+      options: bytes,
+      payload: bytes,
     },
-  },
-} as const
-
-/** What `ipv4` needs of its environment, besides the standard types */
-export const ipv4Environment = {
-  hooks: {
-    /** The low nibble of the first byte is the header's length in 32-bit words */
-    ipv4_layout(c: LayoutContext<typeof ipv4, "Ipv4">): { end: number } {
-      const { version_ihl, total_length, destination, payload } = c.fields
-      const options = c.fields.options.place({
-        at: destination.end,
-        to: (version_ihl.value & 0xf) * 4,
-      })
-      return payload.place({ at: options.end, to: total_length.value })
+    layout({ fields: { version_ihl, total_length, destination, options, payload } }) {
+      const { end } = options.place({ at: destination.end, to: (version_ihl.value & 0xf) * 4 })
+      return payload.place({ at: end, to: total_length.value })
     },
     /** The ones' complement of the header's sum in 16-bit words, in which the checksum counts as 0 */
-    ipv4_checksum(
-      view: { readonly options: Uint8Array; readonly header_checksum: number },
-      bytes: Uint8Array,
-    ): { header_checksum: number } {
-      let sum = -view.header_checksum
-      for (let i = 0; i < 20 + view.options.length; i += 2) sum += bytes[i]! * 256 + bytes[i + 1]!
+    finish({ options, header_checksum }, packet) {
+      let sum = -header_checksum
+      for (let i = 0; i < 20 + options.length; i += 2) sum += packet[i]! * 256 + packet[i + 1]!
       while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
       return { header_checksum: ~sum & 0xffff }
     },
-  },
-}
+  }),
+}))

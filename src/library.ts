@@ -1,107 +1,23 @@
 /**
- * @file A library: a binary format as plain data, which can be written as JSON; and what TypeScript
- *   infers from one. See "Libraries and environments" in docs/design/combinators.md. These files
- *   are a draft of that design, and are not exported from the package.
+ * @file What TypeScript knows of a type: what it reads as, what it is written with, and what a
+ *   struct's `layout` is given for it. A type is a value, which carries what was said of it: see
+ *   docs/design/combinators.md. These files are a draft of that design, and are not exported from
+ *   the package.
  */
 
 import type { Struct } from "./core.ts"
 import type { IS_SEQUENCE } from "./internals.ts"
+import type { ITEMS, ItemSource, StructClass, Values, Viewer } from "./library-types.ts"
+import type { TYPE, TypeInfo } from "./library-plan.ts"
 import type { MixinFromProps } from "./types.ts"
 
 // ---------------------------------------------------------------------------------------------
-// The data
-
-/**
- * A struct. It is declared under a name: other types refer to it by that. It says its size, and
- * where each of its fields is; or it has an `onLayout` hook, which gives where it ends, and places
- * the fields that do not say.
- */
-export type StructExpression = {
-  readonly type: "struct"
-  /** The environment's hook that says what fields should hold once the rest are filled in */
-  readonly onFinish?: string
-} & (
-  | {
-      /** Its fields, by name */
-      readonly fields: { readonly [name: string]: PlacedField }
-      /** Its size in bytes. Its fields need not fill it. */
-      readonly size: number
-      readonly onLayout?: never
-    }
-  | {
-      /** Its fields, by name */
-      readonly fields: { readonly [name: string]: FieldDeclaration }
-      /** The environment's hook that places the fields without an `at`, and ends the struct */
-      readonly onLayout: string
-      readonly size?: never
-    }
-)
-/**
- * Items of one type at equal distances, so that where each one is follows from its index. A list of
- * bytes is usually better as `bytes`, which reads as a `Uint8Array`.
- */
-export interface ArrayExpression {
-  readonly type: "array"
-  /** The items' type */
-  readonly of: string | TypeExpression
-  /** Number of items. Without one, an `onLayout` hook says. */
-  readonly length?: number
-  /** Bytes from the start of one item to the start of the next. Without one, the hook says. */
-  readonly stride?: number
-}
-/**
- * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
- * one takes going through those before it.
- */
-export interface SequenceExpression {
-  readonly type: "sequence"
-  /** The items' type: a struct, an array, or another sequence */
-  readonly of: string | TypeExpression
-  /** Number of items. Without one, a hook says, or it is as many as fill its place. */
-  readonly length?: number
-  /**
-   * The environment's hook that says where the item after another starts, or that there is none.
-   * Without one, an item starts where the one before it ends.
-   */
-  readonly onNext?: string
-  readonly stride?: never
-}
-/** A type with a name, and what is particular to this use of it */
-export interface NamedExpression {
-  readonly type: string
-  /** What it should always hold */
-  readonly value?: unknown
-  /** Its size, for a basic type that takes the size it is given */
-  readonly size?: number
-  // So that TypeScript does not take a mistaken struct or array for one
-  readonly fields?: never
-  readonly of?: never
-}
-/** A type written out: `type` says what kind it is, and the rest is what that kind takes */
-export type TypeExpression = ArrayExpression | SequenceExpression | NamedExpression
-
-export type FieldDeclaration = TypeExpression & {
-  /** Where it starts, from the start of the struct. Without one, the struct's hook says. */
-  readonly at?: number
-  /** Whether the hook can leave it out. It has no `at`. */
-  readonly optional?: boolean
-}
-/** A field that says where it is */
-export type PlacedField = FieldDeclaration & { readonly at: number; readonly optional?: never }
-
-/** A format, as plain data */
-export interface Library {
-  /** The types that are made of others, by name. The rest are the environment's. */
-  readonly types: { readonly [name: string]: StructExpression | TypeExpression }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The environment
+// Types
 
 /** A basic type: what its values do in their places. Offsets are from the start of the DataView. */
 export interface BasicType {
   /** Its size in bytes. Without one, its place gives it one. */
-  readonly size?: number
+  readonly size?: number | undefined
   /** What a field of the type gives: its value, or something live, such as a `Uint8Array` */
   get(dataView: DataView, byteOffset: number, byteLength: number): unknown
   /**
@@ -115,153 +31,155 @@ export interface BasicType {
   /** Writes what `read` gives, if that is not what `set` does */
   write?(dataView: DataView, byteOffset: number, value: any, byteLength: number): void
   /**
-   * The value that a fixed value in a library stands for, from the form it has in JSON. Without
-   * one, that is the value. For a type that is read-only, it gives the bytes.
+   * How many bytes a value takes, for a type without a size: `prefixed` writes that before it, and
+   * a fixed value has it as its size
    */
-  parse?(value: unknown): unknown
+  sizeOf?(value: any): number
 }
 
-/** The types an environment must have for the library `L`: those that it uses and does not declare */
-export type TypesFor<L> = L extends { readonly types: infer T }
-  ? string extends keyof T // a library whose names are not known
-    ? unknown
-    : { readonly [K in Exclude<NamesIn<T[keyof T]>, keyof T> & string]: BasicType }
-  : unknown
-
-type HookName<D, Kind extends string> = D extends {
-  readonly [K in Kind]: infer Name extends string
+/** Any type: what `struct` takes for a field, and `array` for its items */
+export interface AnyType {
+  readonly [TYPE]: TypeInfo<any, any>
 }
-  ? Name
-  : never
-/** The structs of the types `T` that name a hook */
-type WithHook<T, Kind extends string, Name> = {
-  [K in keyof T]: Name extends HookName<T[K], Kind> ? T[K] : never
-}[keyof T]
+/** The fields of a struct, by name */
+export interface Fields {
+  readonly [name: string]: AnyType
+}
 
-/** The sequences in the types `T`, wherever they are written */
-type SequencesIn<T> = T extends { readonly fields: infer F }
-  ? SequencesIn<F[keyof F]>
-  : T extends { readonly of: infer Item }
-    ? (T extends { readonly type: "sequence" } ? T : never) | SequencesIn<Item>
-    : never
-/** What the sequences with the `onNext` hook `Name` are of */
-type ItemsBefore<S, Name> = S extends { readonly onNext: Name; readonly of: infer Item }
-  ? Item
-  : never
+/**
+ * A type: call it with an object to say more of it, which gives another type. Of what is said
+ * twice, the last holds.
+ *
+ * @example
+ *   const port = u16({ at: 2 })
+ *   const flags = array(u8)({ length: 4 })
+ *
+ * @template D What it is: one of those below
+ * @template P What was said of it
+ */
+export type Type<D, P> = Known<D, P> & Merging<D, P>
+interface Known<D, P> {
+  readonly [TYPE]: TypeInfo<D, P>
+}
+// Apart, so that a type is an intersection. TypeScript puts off a call that gives a generic function
+// until after it has worked out the type of a `layout` beside it, but not one that gives this.
+interface Merging<D, P> {
+  <const Q extends ParamsOf<D>>(
+    more: Q & { readonly [K in Exclude<keyof Q, keyof ParamsOf<D>>]: never },
+  ): TypeOf<D, Merged<P, Q>>
+}
+/** A type, and what it offers for bytes that are not in a struct */
+export type TypeOf<D, P> = Type<D, P> &
+  (D extends ArrayOf<unknown> | SequenceOf<unknown, unknown>
+    ? ListViewer<ReadsAs<D>> & Values<ValueIn<D>, WrittenIn<D, P>, UnwritableIn<D, P>>
+    : unknown)
+/** The class of a struct, which is its type too */
+export type StructType<F, Size, IsOpen> = StructClass<
+  StructView<F>,
+  WrittenIn<StructOf<F, Size, IsOpen>, {}>
+> &
+  Values<
+    ValueIn<StructOf<F, Size, IsOpen>>,
+    WrittenIn<StructOf<F, Size, IsOpen>, {}>,
+    UnwritableIn<StructOf<F, Size, IsOpen>, {}>
+  > &
+  Type<StructOf<F, Size, IsOpen>, {}>
 
-/** The hooks that the structs of the library `L` name, with types that read as those of `E` do */
-type HooksFor<L, E> = L extends { readonly types: infer T }
-  ? string extends keyof T // a library whose names are not known
-    ? {}
-    : {
-        /**
-         * Places the fields without an `at`, and gives where the struct ends. It is the same for
-         * reading a struct and for making one.
-         */
-        readonly [Name in HookName<T[keyof T], "onLayout">]: (
-          context: ContextOf<L, E, WithHook<T, "onLayout", Name>>,
-        ) => LayoutEnd
-      } & {
-        /**
-         * Says where the item of a sequence after another starts, from the start of the sequence:
-         * not before that one ends. `undefined`, if that was the last. It is the same for reading a
-         * sequence and for making one.
-         */
-        readonly [Name in HookName<SequencesIn<T[keyof T]>, "onNext">]: (
-          previous: Placed<L, E, ItemsBefore<SequencesIn<T[keyof T]>, Name>>,
-        ) => { readonly at: number } | undefined
-      } & {
-        /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
-        readonly [Name in HookName<T[keyof T], "onFinish">]: (
-          view: Reads<L, E, WithHook<T, "onFinish", Name>>,
-          bytes: Uint8Array,
-        ) => FinishedFor<L, E, WithHook<T, "onFinish", Name>>
-      }
-  : {}
+/** Makes views of the sequences or arrays of one type */
+export interface ListViewer<List> extends Viewer<List> {
+  readonly [ITEMS]: ItemSource<List extends SequenceView<infer Item> ? Item : never>
+}
 
-/** What an environment, whose types are `T`, must have for the library `L` */
-export type EnvironmentFor<L, T> = { readonly types: T } & ([
-  keyof HooksFor<L, { readonly types: T }>,
-] extends [never]
-  ? { readonly hooks?: object }
+// What a type can be: the `D` of a `Type`
+export interface BasicOf<B> {
+  readonly basic: B
+}
+export interface StructOf<F, Size, IsOpen> {
+  readonly fields: F
+  /** A number, if it is always that */
+  readonly size: Size
+  /** `true`, if its place says where it ends */
+  readonly open: IsOpen
+}
+export interface ArrayOf<Item> {
+  readonly items: Item
+}
+export interface SequenceOf<Item, EndsItself> {
+  readonly each: Item
+  /** Whether it has a function that says when it ends */
+  readonly next: EndsItself
+}
+export interface PrefixedOf<Content> {
+  readonly content: Content
+}
+
+/** What can be said of a type that is the `D` of a `Type`, by calling it */
+export type ParamsOf<D> = {
+  /** Where it starts, for a field: from the start of the struct. Without one, the layout says. */
+  readonly at?: number
+  /**
+   * For a field: whether it can be left out. With an `at`, in an open struct, it is there if all of
+   * it fits. Without, it is if the layout places it.
+   */
+  readonly optional?: boolean
+} & (D extends BasicOf<infer B>
+  ? {
+      /** What it should always hold */
+      readonly value?: ReadBy<B>
+    } & SizeIfNone<B>
+  : D extends StructOf<unknown, unknown, infer IsOpen>
+    ? IsOpen extends true
+      ? SizeIfNone<{}>
+      : unknown
+    : D extends ArrayOf<unknown>
+      ? {
+          /** Number of items. Without one, they fill the array's place. */
+          readonly length?: number
+          /** Bytes from the start of one item to that of the next. Without one, an item's size. */
+          readonly stride?: number
+          readonly size?: number
+        }
+      : D extends SequenceOf<unknown, unknown>
+        ? {
+            /** Number of items. Without one, they fill the sequence's place. */
+            readonly length?: number
+            readonly size?: number
+          }
+        : unknown)
+type SizeIfNone<S> = S extends { readonly size: number }
+  ? unknown
   : {
-      /**
-       * The functions that structs name as their `onLayout` and `onFinish`, and sequences as their
-       * `onNext`. All but `onFinish` run each time a struct is read or made, and can run more than
-       * once, so they must do the same for the same values.
-       */
-      readonly hooks: HooksFor<L, { readonly types: T }>
-    })
-
-/** An environment, whatever library it is for */
-export interface Environment {
-  readonly types: { readonly [name: string]: BasicType }
-  readonly hooks?: { readonly [name: string]: (...args: any[]) => unknown }
-}
-
-/** The names of the types that a type refers to */
-type NamesIn<T> = T extends string
-  ? T
-  : T extends { readonly fields: infer F }
-    ? { [K in keyof F]: NamesIn<F[K]> }[keyof F]
-    : T extends { readonly of: infer Item }
-      ? NamesIn<Item>
-      : T extends { readonly type: infer Name }
-        ? Name
-        : never
-
-// ---------------------------------------------------------------------------------------------
-// What a type is
-
-/**
- * What a type `T` of the library `L` is, once every name is followed: a struct, array or sequence,
- * as the library writes it; or `basic`, what the environment `E` has for it, with the `size` and
- * `value` that the library gives it on the way. Everything below is worked out from this.
- */
-type Resolved<L, E, T, Said = unknown> = T extends string
-  ? string extends T // a library whose names are not known
-    ? { readonly basic: unknown }
-    : L extends { readonly types: { readonly [K in T]: infer D } }
-      ? Resolved<L, E, D, Said>
-      : { readonly basic: E extends { types: { readonly [K in T]: infer B } } ? B : unknown } & Said
-  : T extends { readonly fields: unknown } | { readonly of: unknown }
-    ? T
-    : T extends { readonly type: infer Name }
-      ? Resolved<L, E, Name, Said & Pick<T, keyof T & ("size" | "value")>>
-      : never
-
-/**
- * Whether a type of the library `L` is a struct, an array (or a sequence, which reads alike), or
- * neither
- */
-export type KindOf<L, T> =
-  Resolved<L, unknown, T> extends infer R
-    ? R extends { readonly fields: unknown }
-      ? "struct"
-      : R extends { readonly of: unknown }
-        ? "array"
-        : "basic"
-    : never
+      /** Its size in bytes: that of its place, whatever is in it */
+      readonly size?: number
+    }
 
 type Flat<T> = T extends unknown ? { [K in keyof T]: T[K] } : never
-type IfOptional<F, T> = F extends { readonly optional: true } ? T : never
+export type Merged<P, Q> = [keyof P] extends [never] ? Q : Flat<Omit<P, keyof Q> & Q>
+
+type IfOptional<T, V> = T extends { readonly [TYPE]: TypeInfo<any, infer P> }
+  ? P extends { readonly optional: true }
+    ? V
+    : never
+  : never
 
 // ---------------------------------------------------------------------------------------------
 // What a type reads as
 
-/** What a type `T` of the library `L` reads as, in the environment `E` */
-export type Reads<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly fields: infer Fields }
-      ? StructOf<L, E, Fields>
-      : R extends { readonly of: infer Item }
-        ? R extends { readonly type: "sequence" }
-          ? SequenceView<Reads<L, E, Item>>
-          : ArrayView<Reads<L, E, Item>, Writes<L, E, Item>>
-        : R extends { readonly basic: infer B }
-          ? GotBy<B>
-          : unknown
-    : never
+/** What a type reads as, in a view */
+export type Reads<T> = T extends { readonly [TYPE]: TypeInfo<infer D, any> } ? ReadsAs<D> : never
+type ReadsAs<D> =
+  D extends BasicOf<infer B>
+    ? GotBy<B>
+    : D extends StructOf<infer F, unknown, unknown>
+      ? StructView<F>
+      : D extends ArrayOf<infer Item>
+        ? ArrayView<Reads<Item>, Writes<Item>>
+        : D extends SequenceOf<infer Item, unknown>
+          ? SequenceView<Reads<Item>>
+          : D extends PrefixedOf<infer Content>
+            ? Reads<Content>
+            : unknown
+
 /** What a field or an item of the basic type `B` gives */
 type GotBy<B> = B extends { get(...args: any[]): infer V } ? V : unknown
 type ReadBy<B> = B extends { read(...args: any[]): infer V } ? V : GotBy<B>
@@ -275,62 +193,65 @@ type WrittenBy<B> = B extends { write(dv: any, at: any, value: infer W, ...more:
 type Both<Given, Taken> = [Given] extends [Taken] ? Given : never
 type Value<B> = Both<ReadBy<B>, WrittenBy<B>>
 
-/** The value of a type `T` of the library `L`: what its `read` gives, and nothing live is in it */
-export type ValueOf<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly fields: infer Fields }
-      ? {
-          -readonly [K in keyof Fields]: ValueOf<L, E, Fields[K]> | IfOptional<Fields[K], undefined>
-        }
-      : R extends { readonly of: infer Item }
-        ? ValueOf<L, E, Item>[]
-        : R extends { readonly basic: infer B }
-          ? ReadBy<B>
+/** The value of a type: what its `read` gives, and nothing live is in it */
+export type ValueOf<T> = T extends { readonly [TYPE]: TypeInfo<infer D, any> } ? ValueIn<D> : never
+type ValueIn<D> =
+  D extends BasicOf<infer B>
+    ? ReadBy<B>
+    : D extends StructOf<infer F, unknown, unknown>
+      ? { -readonly [K in keyof F]: ValueOf<F[K]> | IfOptional<F[K], undefined> }
+      : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown>
+        ? ValueOf<Item>[]
+        : D extends PrefixedOf<infer Content>
+          ? ValueOf<Content>
           : unknown
-    : never
 
-/**
- * What a type `T` of the library `L` is written with: what `read` gives is that. Any field of a
- * struct can be left out.
- */
-export type Written<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly fields: infer Fields }
-      ? { readonly [K in keyof Fields]?: Written<L, E, Fields[K]> | undefined }
-      : R extends { readonly of: infer Item }
-        ? Iterable<Written<L, E, Item>>
-        : R extends { readonly value: unknown }
-          ? ValueOf<L, E, T>
-          : R extends { readonly basic: infer B }
-            ? Fills<B>
-            : never
-    : never
+/** What a type is written with: what `read` gives is that. Any field of a struct can be left out. */
+export type Written<T> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? WrittenIn<D, P>
+  : never
+type WrittenIn<D, P> =
+  D extends BasicOf<infer B>
+    ? P extends { readonly value: unknown }
+      ? ReadBy<B>
+      : Fills<B>
+    : D extends StructOf<infer F, unknown, unknown>
+      ? { readonly [K in keyof F]?: Written<F[K]> | undefined }
+      : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown>
+        ? Iterable<Written<Item>>
+        : D extends PrefixedOf<infer Content>
+          ? Written<Content>
+          : never
 
-/** `true`, if something in the type `T` cannot be written; `never`, if all of it can */
-export type Unwritable<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly fields: infer Fields }
-      ? { [K in keyof Fields]: Unwritable<L, E, Fields[K]> }[keyof Fields]
-      : R extends { readonly of: infer Item }
-        ? Unwritable<L, E, Item>
-        : R extends { readonly value: unknown }
-          ? never
-          : R extends { readonly basic: infer B }
-            ? [Value<B>] extends [never]
-              ? true
-              : never
-            : never
-    : never
-
-/** What can be written to a field or an item of the type `T`: `never`, if nothing can */
-type Writes<L, E, T> =
-  Resolved<L, E, T> extends infer R
-    ? R extends { readonly value: unknown }
+/** `true`, if something in a type cannot be written; `never`, if all of it can */
+type Unwritable<T> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? UnwritableIn<D, P>
+  : never
+type UnwritableIn<D, P> =
+  D extends BasicOf<infer B>
+    ? P extends { readonly value: unknown }
       ? never
-      : R extends { readonly basic: infer B }
-        ? Both<GotBy<B>, SetBy<B>>
+      : [Value<B>] extends [never]
+        ? true
         : never
-    : never
+    : D extends StructOf<infer F, unknown, unknown>
+      ? { [K in keyof F]: Unwritable<F[K]> }[keyof F]
+      : D extends ArrayOf<infer Item> | SequenceOf<infer Item, unknown> | PrefixedOf<infer Item>
+        ? Unwritable<Item>
+        : never
+
+/** What can be written to a field or an item: `never`, if nothing can */
+type Writes<T> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? P extends { readonly value: unknown }
+    ? never
+    : D extends BasicOf<infer B>
+      ? Both<GotBy<B>, SetBy<B>>
+      : never
+  : never
+/** The same for a field, which is what is in it if that has a prefix */
+type FieldWrites<T> = T extends { readonly [TYPE]: TypeInfo<PrefixedOf<infer Content>, any> }
+  ? FieldWrites<Content>
+  : Writes<T>
 
 /** What gives a field of the basic type `B` its value where it is not set: bytes, without a `write` */
 type Fills<B> = B extends { write: unknown } | { set: unknown }
@@ -339,18 +260,15 @@ type Fills<B> = B extends { write: unknown } | { set: unknown }
     ? Uint8Array
     : unknown
 
-/** The property that a field `F` is, in a struct */
-type Property<L, E, F> = {
-  get: () => Reads<L, E, F> | IfOptional<F, undefined>
-} & ([Writes<L, E, F>] extends [never]
+/** The property that a field of the type `T` is, in a struct */
+type Property<T> = {
+  get: () => Reads<T> | IfOptional<T, undefined>
+} & ([FieldWrites<T>] extends [never]
   ? unknown
-  : { set: (value: Writes<L, E, F> | IfOptional<F, undefined>) => void })
+  : { set: (value: FieldWrites<T> | IfOptional<T, undefined>) => void })
 
-/** What a struct of the fields `Fields` reads as */
-type StructOf<L, E, Fields> = Flat<
-  MixinFromProps<{ [K in keyof Fields]: Property<L, E, Fields[K]> }>
-> &
-  Struct
+/** What a struct of the fields `F` reads as */
+export type StructView<F> = Flat<MixinFromProps<{ [K in keyof F]: Property<F[K]> }>> & Struct
 
 /**
  * A sequence in a struct view. Its items are found by going through it, each time that is done: so
@@ -377,7 +295,7 @@ export type ArrayView<Item, Written = never> = SequenceView<Item> & {
 
 /**
  * What an array has if its items can be set. Those that cannot are structs and arrays, which are
- * changed through themselves; fixed values; and those of a type that the environment cannot write.
+ * changed through themselves; fixed values; and those of a basic type without a `set`.
  */
 export interface SettableItems<Written> {
   /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
@@ -386,15 +304,12 @@ export interface SettableItems<Written> {
   set(values: Iterable<Written> & { readonly length: number }): void
 }
 
-/** What an `onFinish` hook can give for the struct `D`: what the fields in it should hold */
-type FinishedFor<L, E, D> = D extends { readonly fields: infer Fields }
-  ? {
-      readonly [K in keyof Fields as KindOf<L, Fields[K]> extends "basic" ? K : never]?:
-        | FillsOf<Resolved<L, E, Fields[K]>>
-        | undefined
-    }
-  : never
-type FillsOf<R> = R extends { readonly basic: infer B } ? Fills<B> : never
+/** What `finish` can give for a struct of the fields `F`: what those with a value should hold */
+export type Finished<F> = {
+  readonly [
+    K in keyof F as F[K] extends { readonly [TYPE]: TypeInfo<BasicOf<unknown>, any> } ? K : never
+  ]?: Written<F[K]> | undefined
+}
 
 // ---------------------------------------------------------------------------------------------
 // What a struct is made from
@@ -409,105 +324,132 @@ export type StructSource =
     }
 
 // ---------------------------------------------------------------------------------------------
-// What an `onLayout` hook is given
+// What a `layout` is given
 
-/** What an `onLayout` hook gives */
+/** What the `layout` of a struct that is not open gives */
 export interface LayoutEnd {
   /** Where the struct ends, from its start: its size */
   readonly end: number
 }
 
-/** What the `onLayout` hook of the struct `D` is given */
-export type ContextOf<L, E, D> = D extends { readonly fields: infer F }
-  ? {
-      /** Its fields, by name: those that the library places, and those that are for the hook to */
-      readonly fields: {
-        readonly [K in keyof F]: F[K] extends { readonly at: unknown }
-          ? PlacedMember<L, E, F[K]>
-          : Unplaced<PlaceOptions<Resolved<L, E, F[K]>, L, E>, Placed<L, E, F[K]>>
-      }
-      /**
-       * The size of the space that it is given: that of its place, its array's stride, or that of
-       * the bytes it is read from
-       *
-       * @throws {RangeError} If nothing says what that is, so that what follows the struct could be
-       *   taken for its own: it is in a sequence, or in a place without a size; it is read from the
-       *   start of a longer source; or `alloc` makes it, and is not given its size
-       */
-      readonly space: number
-    }
-  : never
+/** What a `layout` is given for the fields `F`: those that have an `at`, and those it is to place */
+export type LayoutFields<F> = {
+  readonly [K in keyof F]: F[K] extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+    ? P extends { readonly at: number }
+      ? PlacedField<F[K]>
+      : Unplaced<PlaceOptions<D, P>, Placed<F[K]>>
+    : never
+}
 
-/** A field that the hook is to place */
+/** A field that the layout is to place */
 export interface Unplaced<Options, Field> {
   /**
-   * Say where it is. When a struct is read, it is read there; when one is made, what `alloc` was
-   * given for it goes there.
+   * Say where it is, and whatever else its type leaves to say. When a struct is read, it is read
+   * there; when one is made, what `alloc` was given for it goes there.
    *
    * @throws {RangeError} If it does not fit there
    */
   place(options: Options): Field
 }
 
-/** A field that has its place */
-export type Placed<L, E, F> = {
-  /** Where it starts, from the start of the struct it is in */
+/** A field, or an item of a sequence, that has its place */
+export type Placed<T> = {
+  /** Where it starts, from the start of the struct or sequence it is in */
   readonly at: number
   /** Where it ends */
   readonly end: number
-} & (Resolved<L, E, F> extends infer R
-  ? R extends { readonly fields: infer Inner }
+} & PlacedContent<T>
+type PlacedContent<T> = T extends { readonly [TYPE]: TypeInfo<infer D, any> }
+  ? D extends BasicOf<infer B>
     ? {
-        /** The fields in it, whose positions are from its own start */
-        readonly fields: { readonly [K in keyof Inner]: PlacedMember<L, E, Inner[K]> }
+        /** What it holds. If that changes later, the layout of a view that is there does not. */
+        readonly value: ReadBy<B>
       }
-    : R extends { readonly of: unknown }
-      ? unknown
-      : {
-          /** What it holds. If that changes later, the layout of a view that is there does not. */
-          readonly value: ValueOf<L, E, F>
+    : D extends StructOf<infer F, unknown, unknown>
+      ? {
+          /** The fields in it, whose positions are from its own start */
+          readonly fields: { readonly [K in keyof F]: PlacedField<F[K]> }
         }
-  : never)
+      : D extends PrefixedOf<infer Content>
+        ? PlacedContent<Content>
+        : unknown
+  : never
 
 /** `undefined` is for an optional one that is not there */
-type PlacedMember<L, E, F> = Placed<L, E, F> | IfOptional<F, undefined>
+type PlacedField<T> = Placed<T> | IfOptional<T, undefined>
 
-/** What a hook says of the place of a field that is an `R`: what the library does not */
-type PlaceOptions<R, L, E> = {
+/** What a layout says of the place of a field: at least what nothing said of its type */
+export type PlaceOptions<D, P> = {
   /** Where it starts, from the start of the struct */
   readonly at: number
-} & (R extends { readonly of: unknown }
-  ? ItemOptions<R, L, E> &
-      (R extends { readonly type: "array" } | { readonly length: unknown }
-        ? NoSize
-        : R extends { readonly onNext: unknown }
-          ? SomeSize | NoSize
-          : SomeSize | (NoSize & { readonly length: number }))
-  : R extends { readonly fields: unknown }
-    ? SomeSize | NoSize
-    : R extends { readonly size: unknown } | { readonly basic: { readonly size: number } }
+} & (P extends { readonly size: number } | { readonly value: unknown }
+  ? NoSize
+  : D extends BasicOf<infer B>
+    ? B extends { readonly size: number }
       ? NoSize
-      : SomeSize)
+      : SomeSize
+    : D extends StructOf<unknown, unknown, infer IsOpen>
+      ? IsOpen extends true
+        ? SomeSize
+        : NoSize
+      : D extends ArrayOf<infer Item>
+        ? StrideOption<Item, P> &
+            OfOption<Item> &
+            (P extends { readonly length: number }
+              ? NoSize & NoLength
+              : SomeCount | (SomeSize & NoLength))
+        : D extends SequenceOf<infer Item, infer EndsItself>
+          ? NoStride &
+              OfOption<Item> &
+              (P extends { readonly length: number }
+                ? (SomeSize | NoSize) & NoLength
+                : EndsItself extends true
+                  ? (SomeSize | NoSize) & { readonly length?: number }
+                  : (SomeSize & { readonly length?: number }) | SomeCount)
+          : NoSize)
 
 /** Its size, or where it ends */
 type SomeSize =
   | { readonly size: number; readonly to?: never }
   | { readonly to: number; readonly size?: never }
 type NoSize = { readonly size?: never; readonly to?: never }
+type NoLength = { readonly length?: never }
+type NoStride = { readonly stride?: never }
+type SomeCount = NoSize & { readonly length: number }
 
-/** What a hook says of the items of the array or sequence `R` */
-type ItemOptions<R, L, E> = (R extends { readonly type: "sequence" }
-  ? { readonly [K in Exclude<"length", keyof R>]?: number }
-  : { readonly [K in Exclude<"length" | "stride", keyof R>]: number }) &
-  (R extends { readonly of: infer Item }
-    ? Resolved<L, E, Item> extends infer Inner
-      ? Inner extends { readonly of: unknown }
-        ? {} extends ItemOptions<Inner, L, E>
-          ? {
-              /** The same of each item, which is an array or a sequence too */
-              readonly of?: ItemOptions<Inner, L, E>
-            }
-          : { readonly of: ItemOptions<Inner, L, E> }
-        : unknown
-      : never
-    : never)
+/** Whether each item of the type has one size, once a layout has said what it has to */
+type HasStride<T> = T extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? P extends { readonly size: number } | { readonly value: unknown }
+    ? true
+    : D extends BasicOf<unknown>
+      ? true
+      : D extends StructOf<unknown, infer Size, unknown>
+        ? Size extends number
+          ? true
+          : false
+        : D extends ArrayOf<infer Item>
+          ? P extends { readonly stride: number }
+            ? true
+            : HasStride<Item>
+          : false
+  : false
+type StrideOption<Item, P> = P extends { readonly stride: number }
+  ? NoStride
+  : HasStride<Item> extends true
+    ? { readonly stride?: number }
+    : { readonly stride: number }
+
+/** What a layout says of the items of an array or a sequence, if those are lists too */
+type OfOption<Item> = Item extends { readonly [TYPE]: TypeInfo<infer D, infer P> }
+  ? D extends ArrayOf<infer Inner>
+    ? {
+        /** The same of each item */
+        readonly of?: StrideOption<Inner, P> & OfOption<Inner> & LengthOption<P>
+      }
+    : D extends SequenceOf<infer Inner, unknown>
+      ? { readonly of?: NoStride & OfOption<Inner> & LengthOption<P> }
+      : { readonly of?: never }
+  : never
+type LengthOption<P> = P extends { readonly length: number }
+  ? NoLength
+  : { readonly length?: number }

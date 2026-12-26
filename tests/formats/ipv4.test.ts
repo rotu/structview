@@ -1,17 +1,13 @@
 /**
  * @file An IPv4 packet (RFC 791), read and written through its schema file. The header's length, in
- *   32-bit words, is the low nibble of its first byte, and a hook works out from it where the
+ *   32-bit words, is the low nibble of its first byte, and its layout works out from it where the
  *   header ends. The total length is the packet's size, so the payload is the rest of the packet.
  *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
  */
 import { structByteLength, structBytes } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
 import { check, update } from "#src/library-write.ts"
-import { standard } from "#src/library-standard.ts"
 import { describe, expect, test } from "vitest"
-import { ipv4, ipv4Environment } from "./ipv4.schema.ts"
-
-const { Ipv4 } = bind(ipv4, extend(standard, ipv4Environment))
+import { Ipv4 } from "./ipv4.schema.ts"
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
 const udpHeader = [0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]

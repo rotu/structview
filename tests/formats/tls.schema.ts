@@ -1,97 +1,48 @@
 /**
  * @file A TLS 1.3 ClientHello (RFC 8446, 4.1.2), with the header of the handshake message that it
- *   is. It has four parts in a row that each start with their own length, so a hook places each at
- *   the end of the one before. The library is plain data, and what it needs of its environment,
- *   which JSON cannot hold, is beside it: `bind(tls, extend(standard, tlsEnvironment))`.
+ *   is. It ends with four parts in a row that each start with their own size.
  */
-import type { LayoutContext } from "#src/library-standard.ts"
+import { library } from "#src/library-types.ts"
+import { be } from "#src/library-tools.ts"
 
-/** The format, as data */
-export const tls = {
-  types: {
-    ClientHello: {
-      type: "struct",
-      onLayout: "tls_client_hello",
-      fields: {
-        type: { at: 0, type: "u8", value: 1 },
-        length: { at: 1, type: "tls.u24be" },
-        legacy_version: { at: 4, type: "u16be", value: 0x0303 },
-        random: { at: 6, type: "bytes", size: 32 },
-        legacy_session_id: { at: 38, type: "Opaque" },
-        cipher_suites: { type: "CipherSuites" },
-        legacy_compression_methods: { type: "Opaque" },
-        extensions: { type: "Extensions" },
+export const { ClientHello, Extension } = library(
+  be,
+  ({ struct, basic, array, sequence, prefixed, u8, u16, bytes }) => {
+    const u24 = basic({
+      size: 3,
+      get: (dataView: DataView, at: number): number =>
+        dataView.getUint8(at) * 0x10000 + dataView.getUint16(at + 1),
+      set(dataView: DataView, at: number, value: number): void {
+        dataView.setUint8(at, value >>> 16)
+        dataView.setUint16(at + 1, value)
       },
-    },
-    Opaque: {
-      type: "struct",
-      onLayout: "tls_vector",
+    })
+    const opaque = prefixed(u8, bytes)
+    const Extension = struct({
+      fields: { type: u16({ at: 0 }), data: prefixed(u16, bytes)({ at: 2 }) },
+      layout: ({ fields: { data } }) => data,
+    })
+    const ClientHello = struct({
       fields: {
-        length: { at: 0, type: "u8" },
-        data: { type: "bytes" },
+        type: u8({ at: 0, value: 1 }),
+        length: u24({ at: 1 }),
+        legacy_version: u16({ at: 4, value: 0x0303 }),
+        random: bytes({ at: 6, size: 32 }),
+        legacy_session_id: opaque({ at: 38 }),
+        cipher_suites: prefixed(u16, array(u16)),
+        legacy_compression_methods: opaque,
+        extensions: prefixed(u16, sequence(Extension)),
       },
-    },
-    CipherSuites: {
-      type: "struct",
-      onLayout: "tls_vector_of_u16",
-      fields: {
-        length: { at: 0, type: "u16be" },
-        data: { type: "array", of: "u16be", stride: 2 },
+      layout({
+        fields: { legacy_session_id, cipher_suites, legacy_compression_methods, extensions },
+      }) {
+        const suites = cipher_suites.place({ at: legacy_session_id.end })
+        const methods = legacy_compression_methods.place({ at: suites.end })
+        return extensions.place({ at: methods.end })
       },
-    },
-    Extensions: {
-      type: "struct",
-      onLayout: "tls_vector",
-      fields: {
-        length: { at: 0, type: "u16be" },
-        data: { type: "sequence", of: "Extension" },
-      },
-    },
-    Extension: {
-      type: "struct",
-      onLayout: "tls_vector",
-      fields: {
-        type: { at: 0, type: "u16be" },
-        length: { at: 2, type: "u16be" },
-        data: { type: "bytes" },
-      },
-    },
+      /** What follows it */
+      finish: (_hello, message) => ({ length: message.length - 4 }),
+    })
+    return { ClientHello, Extension }
   },
-} as const
-
-/** The type that is this format's own */
-const types = {
-  "tls.u24be": {
-    size: 3,
-    get: (dataView: DataView, byteOffset: number): number =>
-      dataView.getUint8(byteOffset) * 0x10000 + dataView.getUint16(byteOffset + 1),
-    set(dataView: DataView, byteOffset: number, value: number): void {
-      dataView.setUint8(byteOffset, value >>> 16)
-      dataView.setUint16(byteOffset + 1, value)
-    },
-  },
-}
-
-/** What `tls` needs of its environment, besides the standard types */
-export const tlsEnvironment = {
-  types,
-  hooks: {
-    /** Its parts are one after another, and the last fills the message */
-    tls_client_hello(c: LayoutContext<typeof tls, "ClientHello", typeof types>): { end: number } {
-      const { length, legacy_session_id, extensions } = c.fields
-      const cipher_suites = c.fields.cipher_suites.place({ at: legacy_session_id.end })
-      const methods = c.fields.legacy_compression_methods.place({ at: cipher_suites.end })
-      return extensions.place({ at: methods.end, to: length.end + length.value })
-    },
-    /** What RFC 8446 calls a vector: a length in bytes, and then as many */
-    tls_vector: ({
-      fields: { length, data },
-    }: LayoutContext<typeof tls, "Opaque" | "Extensions" | "Extension">): { end: number } =>
-      data.place({ at: length.end, size: length.value }),
-    /** The same, of 2 bytes each */
-    tls_vector_of_u16: ({
-      fields: { length, data },
-    }: LayoutContext<typeof tls, "CipherSuites">): { end: number } =>
-      data.place({ at: length.end, length: length.value / 2 }),
-  },
-}
+)

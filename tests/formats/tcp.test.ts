@@ -3,16 +3,13 @@
  *   so, or where their place does, so there can be bytes after them that are not options.
  */
 import { toObject, structBytes, structByteLength } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
 import { remainder } from "#src/library-shapes.ts"
-import { standard } from "#src/library-standard.ts"
 import { StreamReader } from "#src/library-stream.ts"
+import { be } from "#src/library-tools.ts"
 import { check } from "#src/library-write.ts"
 import { describe, expect, test } from "vitest"
 import { all } from "./all.ts"
-import { tcp, tcpEnvironment } from "./tcp.schema.ts"
-
-const { Tcp, Options } = bind(tcp, extend(standard, tcpEnvironment))
+import { Options, Tcp } from "./tcp.schema.ts"
 
 /** A header with these bytes in the place of its options, which must be whole 32-bit words */
 function header(options: readonly number[]): Uint8Array<ArrayBuffer> {
@@ -21,12 +18,7 @@ function header(options: readonly number[]): Uint8Array<ArrayBuffer> {
   bytes.set(options, 20)
   return bytes
 }
-const Three = {
-  type: "struct",
-  size: 3,
-  fields: { bytes: { at: 0, type: "bytes", size: 3 } },
-} as const
-const { Three: Rest } = bind({ types: { Three } } as const, standard)
+const Rest = be.struct({ size: 3, fields: { bytes: be.bytes({ at: 0, size: 3 }) } })
 /** The largest segment, padding, and the window's scale */
 const syn = [2, 4, 5, 0xb4, 1, 3, 3, 7]
 

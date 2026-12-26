@@ -5,15 +5,13 @@
  *   vertices.
  */
 import { toObject, structByteLength, structBytes } from "#src/mod.ts"
-import { bind, extend } from "#src/library-bind.ts"
-import { standard } from "#src/library-standard.ts"
+import { le } from "#src/library-tools.ts"
+import { library } from "#src/library-types.ts"
 import { StreamReader } from "#src/library-stream.ts"
 import { check, update } from "#src/library-write.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
-import { glb as library, glbEnvironment } from "./glb.schema.ts"
-
-const { Glb } = bind(library, extend(standard, glbEnvironment))
+import { Chunk, Glb, JsonChunk } from "./glb.schema.ts"
 
 /** A triangle, whose vertices have a position and a color, interleaved */
 const vertices = [
@@ -102,29 +100,21 @@ describe("GLB", () => {
     const { accessors, bufferViews } = JSON.parse(glb.json.data) as typeof asset
     const [position, color] = accessors
     const { byteStride } = bufferViews[0]!
-    const mesh = {
-      types: {
-        Vec3: {
-          type: "struct",
-          size: 12,
-          fields: {
-            x: { at: 0, type: "f32le" },
-            y: { at: 4, type: "f32le" },
-            z: { at: 8, type: "f32le" },
-          },
+    const { Vertices } = library(le, ({ struct, array, f32, bytes }) => {
+      const Vec3 = struct({
+        size: 12,
+        fields: { x: f32({ at: 0 }), y: f32({ at: 4 }), z: f32({ at: 8 }) },
+      })
+      const Vertex = struct({
+        size: byteStride,
+        fields: {
+          position: Vec3({ at: position!.byteOffset }),
+          color: bytes({ at: color!.byteOffset, size: 4 }),
         },
-        Vertex: {
-          type: "struct",
-          size: byteStride,
-          fields: {
-            position: { type: "Vec3", at: position!.byteOffset },
-            color: { type: "bytes", size: 4, at: color!.byteOffset },
-          },
-        },
-        Vertices: { type: "array", of: "Vertex", length: position!.count, stride: byteStride },
-      },
-    } as const
-    const read = bind(mesh, standard).Vertices.view([...glb.chunks][0]!.data)
+      })
+      return { Vertices: array(Vertex)({ length: position!.count }) }
+    })
+    const read = Vertices.view([...glb.chunks][0]!.data)
     expect(toObject(read)).toEqual(vertices)
     read.item(2).position.z = 2
     expect(new DataView(bytes.buffer).getFloat32(bytes.length - 8, true)).toBe(2)
@@ -166,17 +156,13 @@ describe("GLB", () => {
   })
 
   test("its chunks can be read as they arrive", async () => {
-    const { JsonChunk, Chunk } = library.types
-    const { JsonChunk: Json, Chunks } = bind(
-      { types: { JsonChunk, Chunk, Chunks: { type: "sequence", of: "Chunk" } } } as const,
-      extend(standard, glbEnvironment),
-    )
+    const Chunks = le.sequence(Chunk)
     const bytes = glbBytes("{}", [
       ["BIN", new Uint8Array(5).fill(1)],
       ["MINE", new Uint8Array([7, 8, 9, 10])],
     ])
     const input = new StreamReader(Array.from(bytes.subarray(12), (byte) => new Uint8Array([byte])))
-    expect((await input.read(Json))?.data).toBe("{}")
+    expect((await input.read(JsonChunk))?.data).toBe("{}")
     const chunks = await all(input.readItems(Chunks))
     expect(chunks.map((c) => toObject(c))).toEqual(toObject(new Glb(bytes)).chunks)
     // One that is too large is not waited for

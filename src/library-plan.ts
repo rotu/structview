@@ -1,71 +1,94 @@
 /**
- * @file From a library and an environment to plans: what each type is, with names followed, sizes
- *   worked out where they are always the same, and everything checked that can be without bytes.
- *   Finding where things are in some bytes is library-frame.ts. A struct without hooks has a fixed
- *   layout: it says its size, and each of its fields says where it is, and has a size that is
- *   always the same. Any other layout is the work of the struct's `onLayout` hook.
+ * @file What a type is, for the code: a plan, which is made when the type is declared, and holds
+ *   everything that can be known, and is checked, without bytes. Finding where things are in some
+ *   bytes is library-frame.ts.
  */
 
-import { isWritable, writeValue } from "./library-values.ts"
-import type {
-  ArrayExpression,
-  BasicType,
-  Environment,
-  FieldDeclaration,
-  Library,
-  NamedExpression,
-  SequenceExpression,
-  StructExpression,
-  TypeExpression,
-} from "./library.ts"
+import { isWritable, sizeOfValue, writeValue } from "./library-values.ts"
+import type { AnyType, BasicType } from "./library.ts"
 
-/** A type that the environment reads and writes */
+/** The key of what a type is, in the type */
+export const TYPE: unique symbol = Symbol("structview.type")
+
+/**
+ * @template D What the type is
+ * @template P What was said of it
+ */
+export interface TypeInfo<D, P> {
+  /** With what was said of it */
+  readonly plan: Plan
+  readonly params: Params
+  /** The plan without what was said of it, to say something else of */
+  readonly base: Plan
+  /** For TypeScript alone: it is not there */
+  readonly known: readonly [D, P]
+}
+
+/** What can be said of a type, by calling it, or as a field is placed */
+export interface Params {
+  readonly at?: number | undefined
+  readonly optional?: boolean | undefined
+  readonly value?: unknown
+  readonly size?: number | undefined
+  readonly length?: number | undefined
+  readonly stride?: number | undefined
+}
+
+/**
+ * Which type a plan is of, for errors, and for the views of it. `library` gives it a name: that it
+ * has there, or else where it is used, such as `Packet.points`.
+ */
+export interface Identity {
+  path: string | undefined
+}
+
+/** A type that has a value */
 export interface BasicPlan {
   readonly kind: "basic"
   readonly type: BasicType
   /** Without one, its place gives it one */
   readonly fixedSize: number | undefined
-  /** The value that it always holds, if the library says */
+  /** The value that it always holds, if something says */
   readonly fixed: unknown
 }
 
 /** A field of a struct */
 export interface Entry {
   readonly name: string
-  /** With the name of its struct, for errors */
-  readonly path: string
   readonly index: number
   readonly plan: Plan
-  /** Where it starts: `undefined` if a hook says */
+  /** Where it starts: `undefined` if the layout says */
   readonly at: number | undefined
   readonly optional: boolean
+  /** Where it is, if that is the same in every struct */
+  readonly extent: Extent | undefined
 }
 
-/** A function of the environment's that a struct names */
-export interface Hook {
-  readonly name: string
-  readonly run: (...args: unknown[]) => unknown
-}
-
-/** Where a field is, from the start of its struct */
+/** Where a value, a struct or a list is, from the start of what it is in */
 export interface Extent {
   readonly at: number
   readonly size: number
+  /** Where the field or item that it is starts: before `at`, if it has a prefix */
+  readonly start: number
+  readonly end: number
 }
+
+type Hook = (...args: any[]) => unknown
 
 export interface StructPlan {
   readonly kind: "struct"
-  /** Its name */
-  readonly path: string
+  readonly id: Identity
   readonly entries: readonly Entry[]
-  /** Where each field is. With a hook that says that of any, it depends on the bytes. */
-  readonly extents: readonly Extent[] | undefined
-  /** Without an `onLayout` hook, it always has one */
+  /** Its size, if it is always that */
   readonly fixedSize: number | undefined
-  /** Places the fields that the library does not, and says where the struct ends */
-  readonly onLayout: Hook | undefined
+  /** Where each field is, if that is the same in every struct */
+  readonly extents: readonly Extent[] | undefined
+  /** Whether it ends where its place does, whatever its fields take of that */
+  readonly isOpen: boolean
+  /** Places the fields without an `at`, and says where the struct ends, if nothing else does */
+  readonly layout: Hook | undefined
   /** Gives what fields should hold, from a view of the struct and its bytes */
-  readonly onFinish: Hook | undefined
+  readonly finish: Hook | undefined
   /** Whether something in it should have some value */
   readonly expects: boolean
 }
@@ -73,9 +96,9 @@ export interface StructPlan {
 /** Items at equal distances, so that where each one is follows from its index */
 export interface ArrayPlan {
   readonly kind: "array"
-  /** Its name, or the path to it from that of the type it is written in */
-  readonly path: string
+  readonly id: Identity
   readonly item: Plan
+  /** Without one, they fill the array's place */
   readonly length: number | undefined
   /** Bytes from the start of one item to the start of the next */
   readonly stride: number | undefined
@@ -89,19 +112,31 @@ export interface ArrayPlan {
  */
 export interface SequencePlan {
   readonly kind: "sequence"
-  readonly path: string
-  readonly item: StructPlan | ListPlan
+  readonly id: Identity
+  readonly item: Plan
+  /** Without one, and without `next`, they fill the sequence's place */
   readonly length: number | undefined
   /** Says where the item after another starts, or that there is none */
-  readonly onNext: Hook | undefined
+  readonly next: Hook | undefined
+  readonly fixedSize: number | undefined
+  readonly expects: boolean
+}
+
+/** Something after its size in bytes. In its place is that thing: the size is not to be seen. */
+export interface PrefixedPlan {
+  readonly kind: "prefixed"
+  readonly prefix: BasicPlan
+  readonly item: Plan
   readonly fixedSize: undefined
   readonly expects: boolean
 }
 
 export type ListPlan = ArrayPlan | SequencePlan
-export type Plan = BasicPlan | StructPlan | ListPlan
+export type Plan = BasicPlan | StructPlan | ListPlan | PrefixedPlan
+/** What there is a view of */
+export type ViewedPlan = StructPlan | ListPlan
 
-/** What an `onLayout` hook says of an array or a sequence: what the library does not */
+/** What a layout says of an array or a sequence */
 export interface ListOptions {
   readonly length?: number | undefined
   /** For an array */
@@ -110,11 +145,44 @@ export interface ListOptions {
   readonly of?: ListOptions | undefined
 }
 
-/** Whether a type takes all the space it is given, so that something must say how much that is */
+/** What a type is called in errors */
+export function nameOf(plan: Plan): string {
+  if (plan.kind === "prefixed") return nameOf(plan.item)
+  if (plan.kind === "basic") return "a value"
+  return plan.id.path ?? `${plan.kind === "array" ? "an" : "a"} ${plan.kind}`
+}
+/** What a field is called in errors */
+export const fieldName = ({ id }: StructPlan, { name }: Entry): string =>
+  id.path === undefined ? name : `${id.path}.${name}`
+
+/** Name everything in a type that has no name, after where it is */
+export function nameInner(plan: Plan): void {
+  if (plan.kind === "basic") return
+  if (plan.kind === "prefixed") return nameInner(plan.item)
+  const inner: [Plan, string][] =
+    plan.kind === "struct"
+      ? plan.entries.map((e) => [e.plan, fieldName(plan, e)])
+      : [[plan.item, `${nameOf(plan)}[]`]]
+  for (const [each, path] of inner) {
+    const seen = contentOf(each)
+    if (seen.kind === "basic" || seen.id.path !== undefined) continue
+    seen.id.path = path
+    nameInner(seen)
+  }
+}
+
+/** What is after the prefix, of something with one */
+export function contentOf(plan: Plan): Exclude<Plan, PrefixedPlan> {
+  return plan.kind === "prefixed" ? contentOf(plan.item) : plan
+}
+
+/** Whether something ends where its place does, so that something must say how large that is */
 export function takesRest(plan: Plan): boolean {
-  if (plan.kind === "basic") return plan.fixedSize === undefined
-  if (plan.kind !== "sequence") return false
-  return (plan.length ?? plan.onNext) === undefined || takesRest(plan.item)
+  if (plan.fixedSize !== undefined || plan.kind === "prefixed") return false
+  if (plan.kind === "basic") return true
+  if (plan.kind === "struct") return plan.isOpen
+  if (plan.kind === "array") return plan.length === undefined
+  return (plan.length ?? plan.next) === undefined
 }
 
 /** Whether all of a type can be written: whether each basic type in it can, or is fixed */
@@ -124,291 +192,15 @@ export function canWrite(plan: Plan): boolean {
   return canWrite(plan.item)
 }
 
-/** @throws {TypeError} If nothing gives an array its length or its stride: it, or one in it */
+/** @throws {TypeError} If nothing gives an array its stride: it, or one in it */
 export function checkArrays(plan: Plan): void {
   if (plan.kind === "basic" || plan.kind === "struct") return
-  if (plan.kind === "array" && (plan.length === undefined || plan.stride === undefined)) {
-    const missing = plan.length === undefined ? "length" : "stride"
-    throw new TypeError(`${plan.path} is an array, so something must say its ${missing}`)
+  if (plan.kind === "array" && plan.stride === undefined) {
+    throw new TypeError(
+      `${nameOf(plan)} is an array of items without a size, so something must say its stride`,
+    )
   }
   checkArrays(plan.item)
-}
-
-function arrayOf(
-  path: string,
-  item: Plan,
-  length: number | undefined,
-  stride: number | undefined,
-): ArrayPlan {
-  if (length !== undefined) sizeOf(length, `The length of ${path}`)
-  const least = item.fixedSize || 1
-  if (stride !== undefined && sizeOf(stride, `The stride of ${path}`) < least) {
-    throw new RangeError(`The stride of ${path} must be at least ${least}, not ${stride}`)
-  }
-  return {
-    kind: "array",
-    path,
-    item,
-    length,
-    stride,
-    fixedSize: length === undefined || stride === undefined ? undefined : length * stride,
-    expects: expectsSomething(item),
-  }
-}
-
-function sequenceOf(
-  path: string,
-  item: SequencePlan["item"],
-  length: number | undefined,
-  onNext: Hook | undefined,
-): SequencePlan {
-  if (length !== undefined) sizeOf(length, `The length of ${path}`)
-  // That its items fill its place is something to expect too, if both say how long it is
-  const expects = true
-  return {
-    kind: "sequence",
-    path,
-    item,
-    length,
-    onNext,
-    fixedSize: undefined,
-    expects,
-  }
-}
-
-/** The plan of an array or a sequence with what a hook says of it; of any other type, as it is */
-export function arranged<P extends Plan>(plan: P, options: ListOptions): P
-export function arranged(plan: Plan, { length, stride, of }: ListOptions): Plan {
-  if (plan.kind === "basic" || plan.kind === "struct") return plan
-  if ((length ?? stride ?? of) === undefined) return plan
-  const { path } = plan
-  const count = length ?? plan.length
-  if (plan.kind === "sequence") {
-    return sequenceOf(
-      path,
-      of === undefined ? plan.item : arranged(plan.item, of),
-      count,
-      plan.onNext,
-    )
-  }
-  const item = of === undefined ? plan.item : arranged(plan.item, of)
-  return arrayOf(path, item, count, stride ?? plan.stride)
-}
-
-/**
- * Plan every type of a library
- *
- * @throws {TypeError} If the library uses a type that neither it nor the environment has, a type
- *   contains itself, a struct without a hook has a field whose place or size varies, or the
- *   environment lacks something
- */
-export function planLibrary(library: Library, environment: Environment): Map<string, Plan> {
-  const plans = new Map<string, Plan>()
-  /** The named types being planned, each in the one before it */
-  const open: string[] = []
-
-  function named(name: string): Plan {
-    const known = plans.get(name)
-    if (known !== undefined) return known
-    if (open.includes(name)) {
-      throw new TypeError(
-        `${name} contains itself, which is not supported: ${[...open, name].join(" > ")}`,
-      )
-    }
-    open.push(name)
-    const plan = Object.hasOwn(library.types, name)
-      ? declared(library.types[name]!, name)
-      : basic(name)
-    open.pop()
-    plans.set(name, plan)
-    return plan
-  }
-
-  function basic(name: string): BasicPlan {
-    if (!Object.hasOwn(environment.types, name)) {
-      throw new TypeError(`Neither the library nor the environment has a type ${name}`)
-    }
-    const type = environment.types[name]!
-    if (typeof type.get !== "function") {
-      throw new TypeError(`The environment's type ${name} has no get function`)
-    }
-    return { kind: "basic", type, fixedSize: type.size, fixed: undefined }
-  }
-
-  function declared(type: StructExpression | TypeExpression, name: string): Plan {
-    if (name === "struct" || name === "array" || name === "sequence") {
-      throw new TypeError(`${name} is not a name the library can declare: it is a kind of type`)
-    }
-    return isStruct(type) ? struct(type, name) : expression(type, name)
-  }
-
-  /**
-   * The plan of a type written out
-   *
-   * @param more What a field says besides its type
-   */
-  function expression(type: TypeExpression, what: string, more: readonly string[] = []): Plan {
-    if (typeof type?.type !== "string") throw new TypeError(`${what} has no type`)
-    if (type.type === "struct") {
-      throw new TypeError(`${what} is a struct without a name: declare it as a type of its own`)
-    }
-    if (isArray(type)) {
-      checkOptions(what, type, ["type", "of", "length", "stride", ...more])
-      return array(type, what)
-    }
-    if (isSequence(type)) {
-      checkOptions(what, type, ["type", "of", "length", "onNext", ...more])
-      return sequence(type, what)
-    }
-    checkOptions(what, type, ["type", "size", "value", ...more])
-    return narrowed(named(type.type), type, what)
-  }
-
-  function itemOf({ of }: ArrayExpression | SequenceExpression, path: string): Plan {
-    const item = typeof of === "string" ? named(of) : expression(of, `${path}[]`)
-    if (item.fixedSize === 0) throw new TypeError(`The items of ${path} take no bytes`)
-    return item
-  }
-
-  function array(type: ArrayExpression, path: string): ArrayPlan {
-    const item = itemOf(type, path)
-    if (item.kind === "basic" && item.fixedSize === undefined) {
-      throw new TypeError(`The items of ${path} must have a size`)
-    }
-    return arrayOf(path, item, type.length, type.stride)
-  }
-
-  function sequence(type: SequenceExpression, path: string): SequencePlan {
-    const item = itemOf(type, path)
-    if (item.kind === "basic") {
-      throw new TypeError(`The items of ${path} are values, which only an array can have`)
-    }
-    return sequenceOf(path, item, type.length, hook(type.onNext, path))
-  }
-
-  function struct(type: StructExpression, name: string): StructPlan {
-    checkOptions(name, type, ["type", "fields", "size", "onLayout", "onFinish"])
-    const onLayout = hook(type.onLayout, name)
-    const entries = Object.entries(type.fields).map(([key, field], index) =>
-      entry(key, index, field, `${name}.${key}`, type),
-    )
-    const extents =
-      onLayout === undefined
-        ? entries.map((e) => ({ at: e.at!, size: e.plan.fixedSize! }))
-        : undefined
-    const fixedSize = structSize(type, name)
-    for (const [i, { at, size }] of (extents ?? []).entries()) {
-      if (fixedSize! < at + size) {
-        throw new RangeError(
-          `${entries[i]!.path} ends at ${at + size}, but ${name} at ${fixedSize}`,
-        )
-      }
-    }
-    return {
-      kind: "struct",
-      path: name,
-      entries,
-      extents,
-      fixedSize,
-      onLayout,
-      onFinish: hook(type.onFinish, name),
-      expects: type.onFinish !== undefined || entries.some((e) => expectsSomething(e.plan)),
-    }
-  }
-
-  /** What a struct says its size is: `undefined` if a hook does */
-  function structSize({ size, onLayout }: StructExpression, name: string): number | undefined {
-    if (onLayout !== undefined) {
-      if (size === undefined) return undefined
-      throw new TypeError(`${name} says its size, but its onLayout hook gives where it ends`)
-    }
-    if (size !== undefined) return sizeOf(size, `The size of ${name}`)
-    throw new TypeError(`${name} must say its size, or have an onLayout hook`)
-  }
-
-  function hook(name: string | undefined, what: string): Hook | undefined {
-    if (name === undefined) return undefined
-    const { hooks } = environment
-    if (typeof hooks?.[name] !== "function") {
-      throw new TypeError(`The environment has no hook ${name}, which ${what} names`)
-    }
-    return { name, run: (...args) => hooks[name]!(...args) }
-  }
-
-  function entry(
-    name: string,
-    index: number,
-    field: FieldDeclaration,
-    what: string,
-    { onLayout }: StructExpression,
-  ): Entry {
-    // JavaScript puts such keys before the others, whatever order they were written in
-    if (/^\d+$/.test(name)) throw new TypeError(`The name of ${what} is a number`)
-    const plan = expression(field, what, ["at", "optional"])
-    const at = field.at === undefined ? undefined : sizeOf(field.at, `The offset of ${what}`)
-    // The hook of its struct could only say more of it with its place
-    if (at !== undefined) checkArrays(plan)
-    if (at === undefined && onLayout === undefined) {
-      throw new TypeError(
-        `${what} does not say where it is: it needs an "at", or its struct an onLayout hook`,
-      )
-    }
-    if (at !== undefined && takesRest(plan)) {
-      throw new TypeError(`${what} does not say its size: leave its "at" to a hook too`)
-    }
-    if (at !== undefined && plan.fixedSize === undefined && onLayout === undefined) {
-      throw new TypeError(`${what} has no fixed size, so its struct needs an onLayout hook`)
-    }
-    if (at !== undefined && field.optional === true) {
-      throw new TypeError(`${what} is optional, so its "at" is for a hook to give`)
-    }
-    return {
-      name,
-      path: what,
-      index,
-      plan,
-      at,
-      optional: field.optional === true,
-    }
-  }
-
-  for (const name of Object.keys(library.types)) named(name)
-  return plans
-}
-
-const isStruct = (type: StructExpression | TypeExpression): type is StructExpression =>
-  type?.type === "struct"
-const isArray = (type: TypeExpression): type is ArrayExpression => type.type === "array"
-const isSequence = (type: TypeExpression): type is SequenceExpression => type.type === "sequence"
-
-function checkOptions(what: string, type: { type: string }, takes: readonly string[]): void {
-  for (const [name, value] of Object.entries(type)) {
-    if (value === undefined || takes.includes(name)) continue
-    throw new TypeError(`${what} has ${name}, which the type ${type.type} does not take here`)
-  }
-}
-
-/** A type with the size and the value that a use of it gives */
-function narrowed(plan: Plan, { size, value }: NamedExpression, what: string): Plan {
-  if (size === undefined && value === undefined) return plan
-  if (plan.kind !== "basic") {
-    throw new TypeError(
-      `${what} gives a ${value === undefined ? "size" : "value"} to ${plan.path}, which is not a basic type`,
-    )
-  }
-  if ((size !== undefined && plan.fixedSize !== undefined) || plan.fixed !== undefined) {
-    throw new TypeError(
-      `${what} is given a ${size === undefined ? "value" : "size"}, but its type has one`,
-    )
-  }
-  const { type } = plan
-  const fixedSize = size === undefined ? plan.fixedSize : sizeOf(size, `The size of ${what}`)
-  if (value === undefined) return { ...plan, fixedSize }
-  if (fixedSize === undefined) throw new TypeError(`${what} has a value, so it needs a size`)
-  const fixed = type.parse === undefined ? value : type.parse(value)
-  // An error now, if it cannot be written
-  writeValue(type, new DataView(new ArrayBuffer(fixedSize)), fixed, what)
-  return { ...plan, fixedSize, fixed }
 }
 
 export function expectsSomething(plan: Plan): boolean {
@@ -417,6 +209,244 @@ export function expectsSomething(plan: Plan): boolean {
 
 export function sizeOf(value: unknown, what: string): number {
   if (typeof value === "number" && Number.isSafeInteger(value) && 0 <= value) return value
-  const given = typeof value === "number" ? value : JSON.stringify(value)
+  const given = typeof value === "string" ? JSON.stringify(value) : String(value)
   throw new RangeError(`${what} is ${given}, which is not a non-negative integer`)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Declaring
+
+export function basicPlan(type: BasicType): BasicPlan {
+  if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
+  const { size } = type
+  if (size !== undefined) sizeOf(size, "The size of a basic type")
+  return { kind: "basic", type, fixedSize: size, fixed: undefined }
+}
+
+export function arrayPlan(
+  item: Plan,
+  { length, stride: given }: ListOptions = {},
+  id: Identity = { path: undefined },
+): ArrayPlan {
+  const stride = given ?? item.fixedSize
+  const plan: ArrayPlan = {
+    kind: "array",
+    id,
+    item,
+    length,
+    stride,
+    fixedSize: length === undefined || stride === undefined ? undefined : length * stride,
+    expects: expectsSomething(item),
+  }
+  if (length !== undefined) sizeOf(length, `The length of ${nameOf(plan)}`)
+  const least = item.fixedSize || 1
+  if (stride !== undefined && sizeOf(stride, `The stride of ${nameOf(plan)}`) < least) {
+    throw new RangeError(`The stride of ${nameOf(plan)} must be at least ${least}, not ${stride}`)
+  }
+  return plan
+}
+
+export function sequencePlan(
+  item: Plan,
+  next: Hook | undefined,
+  { length }: ListOptions = {},
+  fixedSize?: number,
+  id: Identity = { path: undefined },
+): SequencePlan {
+  // That its items fill its place is something to expect too, if both say how long it is
+  const expects = true
+  const plan: SequencePlan = { kind: "sequence", id, item, length, next, fixedSize, expects }
+  if (length !== undefined) sizeOf(length, `The length of ${nameOf(plan)}`)
+  return plan
+}
+
+/** Check what a list is declared to be of */
+export function checkItem(kind: ListPlan["kind"], item: Plan): Plan {
+  if (item.fixedSize === 0) throw new TypeError("The items of a list must take some bytes")
+  if (kind === "array" && item.kind === "basic" && takesRest(item)) {
+    throw new TypeError("The items of an array must have a size")
+  }
+  if (kind === "sequence" && takesRest(item)) {
+    throw new TypeError("The items of a sequence must say where they end")
+  }
+  return item
+}
+
+export function prefixedPlan(prefix: Plan, item: Plan): PrefixedPlan {
+  if (prefix.kind !== "basic" || prefix.fixedSize === undefined || prefix.fixed !== undefined) {
+    throw new TypeError("What is before something is its size: a number, that is not fixed")
+  }
+  checkArrays(item)
+  return {
+    kind: "prefixed",
+    prefix,
+    item: ownLists(item),
+    fixedSize: undefined,
+    expects: expectsSomething(item),
+  }
+}
+
+/** What declares a struct */
+export interface StructOptions {
+  readonly fields: { readonly [name: string]: AnyType }
+  readonly size?: number | undefined
+  readonly open?: boolean | undefined
+  readonly layout?: Hook | undefined
+  readonly finish?: Hook | undefined
+}
+
+export function structPlan({ fields, size, open, layout, finish }: StructOptions): StructPlan {
+  if (size !== undefined) sizeOf(size, "The size of a struct")
+  const isOpen = open === true
+  if (size !== undefined && isOpen) {
+    throw new TypeError("An open struct ends where its place does: say its size there")
+  }
+  if (size === undefined && !isOpen && layout === undefined) {
+    throw new TypeError(
+      "Something must say where a struct ends: its size, its layout, or its place, if it is open",
+    )
+  }
+  const entries = Object.entries(fields).map(([name, type], index): Entry => {
+    if (type?.[TYPE] === undefined) throw new TypeError(`The field ${name} has no type`)
+    const { plan, params } = type[TYPE]
+    const { at, optional = false } = params
+    const entry: Entry = {
+      name,
+      index,
+      plan: ownLists(plan),
+      at,
+      optional,
+      extent: optional ? undefined : extentOf(at, plan.fixedSize),
+    }
+    checkEntry(entry, { size, isOpen, layout })
+    return entry
+  })
+  const extents = entries.flatMap(({ extent }) => extent ?? [])
+  return {
+    kind: "struct",
+    id: { path: undefined },
+    entries,
+    extents: extents.length === entries.length ? extents : undefined,
+    fixedSize: size,
+    isOpen,
+    layout,
+    finish,
+    expects: finish !== undefined || entries.some((e) => expectsSomething(e.plan)),
+  }
+}
+
+function extentOf(at: number | undefined, size: number | undefined): Extent | undefined {
+  if (at === undefined || size === undefined) return undefined
+  return { at, size, start: at, end: at + size }
+}
+
+function checkEntry(
+  { name, plan, at, optional }: Entry,
+  {
+    size: end,
+    isOpen,
+    layout,
+  }: { size: number | undefined; isOpen: boolean; layout: Hook | undefined },
+): void {
+  // JavaScript puts such keys before the others, whatever order they were written in
+  if (/^\d+$/.test(name)) throw new TypeError(`The name of the field ${name} is a number`)
+  if (at === undefined) {
+    if (layout !== undefined) return
+    throw new TypeError(
+      `${name} does not say where it is: it needs an "at", or its struct a layout that places it`,
+    )
+  }
+  sizeOf(at, `The offset of ${name}`)
+  checkArrays(plan)
+  if (takesRest(plan)) {
+    throw new TypeError(`${name} does not say where it ends: give it a size, or have it placed`)
+  }
+  const { fixedSize } = plan
+  if (optional && !isOpen) {
+    throw new TypeError(
+      `${name} is optional, so its "at" is for the layout to give: only an open struct can end before it`,
+    )
+  }
+  if (optional && fixedSize === undefined) {
+    throw new TypeError(
+      `${name} is optional, and has no fixed size to tell if it is there: have it placed`,
+    )
+  }
+  if (end !== undefined && fixedSize !== undefined && end < at + fixedSize) {
+    throw new RangeError(`${name} ends at ${at + fixedSize}, but its struct at ${end}`)
+  }
+}
+
+/** Lists have an identity for each place they are used in, so that errors can say which */
+function ownLists(plan: Plan): Plan {
+  if (plan.kind === "basic" || plan.kind === "struct") return plan
+  const item = ownLists(plan.item)
+  return plan.kind === "prefixed" ? { ...plan, item } : { ...plan, item, id: { path: undefined } }
+}
+
+/** What each kind of type takes when it is called, besides what is for a field: its place */
+const TAKES = {
+  basic: ["value", "size"],
+  struct: ["size"],
+  array: ["length", "stride", "size"],
+  sequence: ["length", "size"],
+  prefixed: [],
+} as const satisfies { [K in Plan["kind"]]: readonly (keyof Params)[] }
+
+/** The plan of a type that more is said of */
+export function withParams(base: Plan, params: Params): Plan {
+  const takes: readonly string[] = TAKES[base.kind]
+  let isSame = true
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined || name === "at" || name === "optional") continue
+    if (!takes.includes(name)) throw new TypeError(`${nameOf(base)} does not take ${name}`)
+    isSame = false
+  }
+  if (isSame) return base
+  const { size, length, stride, value } = params
+  if (size !== undefined) {
+    sizeOf(size, `The size of ${nameOf(base)}`)
+    if (base.fixedSize !== undefined && base.fixedSize !== size) {
+      throw new RangeError(`The size of ${nameOf(base)} is ${base.fixedSize}, not ${size}`)
+    }
+  }
+  if (base.kind === "struct") {
+    if (!base.isOpen && base.fixedSize === undefined) {
+      throw new TypeError(`${nameOf(base)} says itself where it ends, so it does not take a size`)
+    }
+    return { ...base, fixedSize: size }
+  }
+  if (base.kind === "sequence") return sequencePlan(base.item, base.next, { length }, size)
+  if (base.kind === "array") {
+    const plan = arrayPlan(base.item, { length, stride })
+    return size === undefined ? plan : filling(plan, size)
+  }
+  if (base.kind === "prefixed" || value === undefined) return { ...base, fixedSize: size } as Plan
+  const fixedSize = base.fixedSize ?? size ?? sizeOfValue(base.type, value, "A fixed value")
+  // An error now, if it cannot be written
+  writeValue(base.type, new DataView(new ArrayBuffer(fixedSize)), value, "A fixed value")
+  return { ...base, fixedSize, fixed: value }
+}
+
+/** An array of as many items as fill its place */
+export function filling(plan: ArrayPlan, size: number): ArrayPlan {
+  checkArrays(plan)
+  const { length: given, stride } = plan
+  const length = sizeOf(size / stride!, `The length of ${nameOf(plan)}`)
+  if (given !== undefined && given !== length) {
+    throw new RangeError(`${nameOf(plan)} is ${given * stride!} bytes, but its place is ${size}`)
+  }
+  return { ...plan, length, fixedSize: size }
+}
+
+/** The plan of an array or a sequence with what a layout says of it; of any other type, as it is */
+export function arranged<P extends Plan>(plan: P, options: ListOptions): P
+export function arranged(plan: Plan, { length, stride, of }: ListOptions): Plan {
+  if (plan.kind !== "array" && plan.kind !== "sequence") return plan
+  if ((length ?? stride ?? of) === undefined) return plan
+  const item = of === undefined ? plan.item : arranged(plan.item, of)
+  const count = length ?? plan.length
+  return plan.kind === "sequence"
+    ? sequencePlan(item, plan.next, { length: count }, plan.fixedSize, plan.id)
+    : arrayPlan(item, { length: count, stride: stride ?? plan.stride }, plan.id)
 }

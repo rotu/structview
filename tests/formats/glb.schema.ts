@@ -1,89 +1,57 @@
 /**
  * @file A binary glTF 2.0 file (`.glb`): a header, a chunk of JSON, and the chunks after it, the
- *   first of which holds the buffer that the JSON describes, if there is one. The library is plain
- *   data, and what it needs of its environment, which JSON cannot hold, is beside it: `bind(glb,
- *   extend(standard, glbEnvironment))`.
+ *   first of which holds the buffer that the JSON describes, if there is one
  */
-import type { LayoutContext } from "#src/library-standard.ts"
+import { le } from "#src/library-tools.ts"
+import { library } from "#src/library-types.ts"
 
-/** The format, as data */
-export const glb = {
-  types: {
-    Glb: {
-      type: "struct",
-      onLayout: "glb_chunks",
-      fields: {
-        magic: { at: 0, type: "utf8", size: 4, value: "glTF" },
-        version: { at: 4, type: "u32le", value: 2 },
-        length: { at: 8, type: "u32le" },
-        json: { at: 12, type: "JsonChunk" },
-        chunks: { type: "sequence", of: "Chunk" },
+export const { Glb, JsonChunk, Chunk } = library(
+  le,
+  ({ struct, sequence, basic, u32, utf8, bytes }) => {
+    /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
+    const json = basic({
+      get: (dataView: DataView, at: number, size: number): string =>
+        new TextDecoder().decode(bytes.get(dataView, at, size)).trimEnd(),
+      set(dataView: DataView, at: number, value: string, size: number): void {
+        const text = new TextEncoder().encode(value)
+        if (size < text.length) {
+          throw new RangeError(`The JSON is ${text.length} bytes, too long for ${size}`)
+        }
+        const place = bytes.get(dataView, at, size)
+        place.set(text)
+        place.fill(0x20, text.length)
       },
-    },
-    JsonChunk: {
-      type: "struct",
-      onLayout: "glb_chunk_data",
-      onFinish: "glb_padding",
-      fields: {
-        length: { at: 0, type: "u32le" },
-        type: { at: 4, type: "utf8", size: 4, value: "JSON" },
-        data: { type: "glb.json" },
-      },
-    },
-    /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
-    Chunk: {
-      type: "struct",
-      onLayout: "glb_chunk_data",
-      onFinish: "glb_padding",
-      fields: {
-        length: { at: 0, type: "u32le" },
-        type: { at: 4, type: "utf8", size: 4 },
-        data: { type: "bytes" },
-      },
-    },
-  },
-} as const
-
-/** The type that is this format's own */
-const types = {
-  /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
-  "glb.json": {
-    get: (dataView: DataView, byteOffset: number, byteLength: number): string =>
-      new TextDecoder()
-        .decode(new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength))
-        .trimEnd(),
-    set(dataView: DataView, byteOffset: number, value: string, byteLength: number): void {
-      const text = new TextEncoder().encode(value)
-      if (byteLength < text.length) {
-        throw new RangeError(`The JSON is ${text.length} bytes, too long for ${byteLength}`)
-      }
-      const bytes = new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, byteLength)
-      bytes.set(text)
-      bytes.fill(0x20, text.length)
-    },
-  },
-}
-
-/** What `glb` needs of its environment, besides the standard types */
-export const glbEnvironment = {
-  types,
-  hooks: {
-    /** The chunks after the JSON are as many as fill the file */
-    glb_chunks(c: LayoutContext<typeof glb, "Glb">): { end: number } {
-      const { length, json, chunks } = c.fields
-      chunks.place({ at: json.end, to: length.value })
-      return { end: length.value }
-    },
-    glb_chunk_data(c: LayoutContext<typeof glb, "JsonChunk" | "Chunk">): { end: number } {
-      const { length, type, data } = c.fields
-      return { end: data.place({ at: type.end, size: length.value }).end }
-    },
+    })
     /**
      * Every chunk is padded to a multiple of 4 bytes, and its length counts the padding. For one
      * that is not, there is no telling which is wrong.
      */
-    glb_padding: ({ length }: { readonly length: number }): { length: number | undefined } => ({
+    const padded = ({ length }: { readonly length: number }) => ({
       length: length % 4 === 0 ? length : undefined,
-    }),
+    })
+    const JsonChunk = struct({
+      fields: { length: u32({ at: 0 }), type: utf8({ at: 4, value: "JSON" }), data: json },
+      layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
+      finish: padded,
+    })
+    /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
+    const Chunk = struct({
+      fields: { length: u32({ at: 0 }), type: utf8({ at: 4, size: 4 }), data: bytes },
+      layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
+      finish: padded,
+    })
+    const Glb = struct({
+      fields: {
+        magic: utf8({ at: 0, value: "glTF" }),
+        version: u32({ at: 4, value: 2 }),
+        length: u32({ at: 8 }),
+        json: JsonChunk({ at: 12 }),
+        chunks: sequence(Chunk),
+      },
+      /** The chunks after the JSON are as many as fill the file */
+      layout: ({ fields: { length, json, chunks } }) =>
+        chunks.place({ at: json.end, to: length.value }),
+    })
+    return { Glb, JsonChunk, Chunk }
   },
-}
+)

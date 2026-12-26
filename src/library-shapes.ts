@@ -11,25 +11,29 @@ import {
   OFFSET as importedOFFSET,
   registerArrayView,
 } from "./internals.ts"
-import type { BasicType, SequenceView, StructSource } from "./library.ts"
+import type { BasicType, SequenceView } from "./library.ts"
 import {
   fieldFrame,
   isList,
-  itemFrame,
+  itemPart,
   itemStart,
   type ArrayFrame,
   type Frame,
   type ListFrame,
+  type Part,
   type StructFrame,
 } from "./library-frame.ts"
-import type {
-  ArrayPlan,
-  BasicPlan,
-  Entry,
-  Extent,
-  ListPlan,
-  Plan,
-  StructPlan,
+import {
+  contentOf,
+  type ArrayPlan,
+  type BasicPlan,
+  type Entry,
+  type Extent,
+  type Identity,
+  type ListPlan,
+  type Plan,
+  type StructPlan,
+  type ViewedPlan,
 } from "./library-plan.ts"
 import { endOf, itemsOf } from "./library-step.ts"
 
@@ -71,32 +75,32 @@ function framedMaker(
 
 /** Makes a view of what is at a frame, and is the class of those */
 interface ViewType {
-  readonly View: ReturnType<typeof structClass>
+  readonly View: { readonly prototype: object }
   readonly make: (frame: Frame) => Struct
 }
-const viewTypes = new WeakMap<Plan, ViewType>()
+const viewTypes = new WeakMap<Identity, ViewType>()
 
-/** The views of a plan: made once for each */
-export function viewsOf(plan: StructPlan | ListPlan): ViewType {
-  let type = viewTypes.get(plan)
+/** The views of a type: made once for each */
+export function viewsOf(plan: ViewedPlan): ViewType {
+  let type = viewTypes.get(plan.id)
   if (type === undefined) {
     const View = plan.kind === "struct" ? structClass(plan) : listClass(plan)
     if (plan.kind !== "struct") registerArrayView(View.prototype)
-    const Maker = framedMaker(View.prototype as object, DATAVIEW, OFFSET, LENGTH, FRAME)
+    const Maker = framedMaker(View.prototype, DATAVIEW, OFFSET, LENGTH, FRAME)
     // The same function twice on purpose: V8 shares what it learns about one among all the closures
     // made from it, and items are made faster when lists and structs do not share
     const make: ViewType["make"] =
       plan.kind === "struct" ? (frame) => new Maker(frame) : (frame) => new Maker(frame)
-    type = { View: View as ReturnType<typeof structClass>, make }
-    viewTypes.set(plan, type)
+    type = { View, make }
+    viewTypes.set(plan.id, type)
   }
   return type
 }
 
-/** @throws {TypeError} If it is not a view that `bind` makes */
+/** @throws {TypeError} If it is not a view of a library's type */
 export function frameOfView(view: Struct): Frame {
   const frame = (view as unknown as Partial<Framed>)[FRAME]
-  if (frame === undefined) throw new TypeError("Expected a struct view that bind made")
+  if (frame === undefined) throw new TypeError("Expected a view of a library's type")
   return frame
 }
 
@@ -104,16 +108,10 @@ export function frameOfView(view: Struct): Frame {
 const canSet = ({ type, fixed }: BasicPlan): boolean =>
   fixed === undefined && type.set !== undefined
 
-/**
- * A member: a getter, and a setter if it can be set, which read and write the bytes
- *
- * @param extent Where it is, if that is the same in every struct
- */
-function memberOf(
-  e: Entry,
-  extent: Extent | undefined,
-): PropertyDescriptor & ThisType<Framed<StructFrame>> {
-  const { name, plan, index } = e
+/** A member: a getter, and a setter if it can be set, which read and write the bytes */
+function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
+  const { name, index, extent } = e
+  const plan = contentOf(e.plan)
   if (plan.kind !== "basic") {
     const { make } = viewsOf(plan)
     return {
@@ -165,54 +163,12 @@ function fixedMember(
   }
 }
 
-/** Where a class gets the bytes of its views from: given once the library is bound */
-export interface Source {
-  /** Where everything is in the bytes it is read from, which it must fill if `exact` */
-  readonly locate: (source: StructSource, exact: boolean) => Frame
-  /** How many bytes the struct at the start of it takes, as far as they tell */
-  readonly measure: (source: StructSource) => number
-  /** The bytes of a new one */
-  readonly allocate: (values?: object, size?: number) => Uint8Array<ArrayBuffer>
-}
-export const SOURCE: unique symbol = Symbol("structview.source")
-
-/**
- * The class of a struct type. `new` views a source that holds exactly one; views nested in others
- * are made without it, as those of other classes are (`viewMaker` in internals.ts).
- */
-function structClass({ path, entries, extents }: StructPlan) {
-  class View extends Struct {
-    static [SOURCE]: Source | undefined
-
-    constructor(source: StructSource) {
-      const frame = View[SOURCE]!.locate(source, true)
-      const { dataView, byteOffset, byteLength } = frame
-      super({ buffer: dataView.buffer, byteOffset, byteLength })
-      ;(this as unknown as Framed)[FRAME] = frame
-    }
-    static view(source: StructSource): unknown {
-      return new this(source)
-    }
-    static viewPrefix(source: StructSource): unknown {
-      const { dataView, byteOffset, byteLength } = View[SOURCE]!.locate(source, false)
-      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
-    }
-    static measure(source: StructSource): number {
-      return View[SOURCE]!.measure(source)
-    }
-  }
-  // In place of Struct's, which takes a size: not a method, since TypeScript wants one to fit that
-  Object.defineProperty(View, "alloc", {
-    value(this: typeof View, values?: object, size?: number) {
-      return new this(View[SOURCE]!.allocate(values, size))
-    },
-    writable: true,
-    configurable: true,
-  })
-  Object.defineProperty(View, "name", { value: path, configurable: true })
+/** The class of a struct type: one that is made with a function, and not with `new` */
+function structClass({ entries }: StructPlan): { readonly prototype: object } {
+  class View extends Struct {}
   for (const e of entries) {
     Object.defineProperty(View.prototype, e.name, {
-      ...memberOf(e, extents?.[e.index]),
+      ...memberOf(e),
       enumerable: true,
       configurable: true,
     })
@@ -220,35 +176,43 @@ function structClass({ path, entries, extents }: StructPlan) {
   return View
 }
 
+/** Make an instance of a class that extends that of a struct type a view of what is at a frame */
+export function initialize(instance: object, frame: Frame): void {
+  const view = instance as Framed
+  view[DATAVIEW] = frame.dataView
+  view[OFFSET] = frame.byteOffset
+  view[LENGTH] = frame.byteLength
+  view[FRAME] = frame
+}
+
 function listClass(plan: ListPlan): { readonly prototype: object } {
   const read = itemReader(plan.item)
   class SequenceView extends Struct {
     *[Symbol.iterator](): Generator<unknown, void, undefined> {
       const list = (this as unknown as Framed<ListFrame>)[FRAME]
-      for (const { at, size, frame } of itemsOf(list)) {
-        yield read(list.dataView, list.byteOffset + at, size, frame)
-      }
+      for (const part of itemsOf(list)) yield read(list.dataView, list.byteOffset, part)
     }
   }
   Object.defineProperty(SequenceView.prototype, IS_SEQUENCE, { value: true })
   return plan.kind === "array" ? arrayClass(plan, SequenceView) : SequenceView
 }
 
-/** What reads an item: a value, or the view of one that has a frame */
+/** What reads an item: a value, or a view */
 export function itemReader(
-  item: Plan,
-): (dataView: DataView, start: number, size: number, frame: Frame | undefined) => unknown {
+  plan: Plan,
+): (dataView: DataView, origin: number, part: Part) => unknown {
+  const item = contentOf(plan)
   if (item.kind === "basic") {
     const { type } = item
-    return (dataView, start, size) => type.get(dataView, start, size)
+    return (dataView, origin, { at, size }) => type.get(dataView, origin + at, size)
   }
   const { make } = viewsOf(item)
-  return (_dataView, _start, _size, frame) => make(frame!)
+  return (_dataView, _origin, { frame }) => make(frame!)
 }
 
 /**
  * The bytes that a sequence was given and that are not part of it: those after its last item, if
- * its length or its hook ends it before its place does. It goes through the items to find out.
+ * its length or its `next` ends it before its place does. It goes through the items to find out.
  *
  * @throws {RangeError} If the items are not what they should be
  */
@@ -276,9 +240,9 @@ function arrayClass(
     const size = item.fixedSize!
     get = (list, i) => type.get(list.dataView, itemStart(list, i), size)
   } else {
-    // Looked up once, and not for each item
-    const { make } = viewsOf(item)
-    get = (list, i) => make(itemFrame(list, i))
+    // Made once, and not for each item
+    const read = itemReader(item)
+    get = (list, i) => read(list.dataView, list.byteOffset, itemPart(list, i))
   }
   /** The frame of an array, if it has an item `index` */
   const frameAt = (list: object, index: number): ArrayFrame => {
