@@ -42,15 +42,16 @@ export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
-A field's place comes from one of three things:
+A field's place comes from one of these:
 
 | What says it | How | When it is known |
 | --- | --- | --- |
 | you | `u16.at(2)` | when the struct is declared |
+| the order | [`struct((e) => ({ fields: { … } }))`](#fields-in-order) | when the struct is declared, or a view is made |
 | a rule | [`packed({ kind: u8, length: u16 })`](#rules-that-place-fields) | when the struct is declared |
 | what other fields hold | a type alone, that the struct's [`layout`](#layouts) places | when a view is made |
 
-So a field either has a place or does not, and one that does not is for the layout. A rule is no third kind of field: it fills in the places, before the struct is given them.
+So a field either has a place or does not. One that does not is for the layout, or comes after the one before it if the struct is given a function. A rule fills in the places before the struct is given them.
 
 A field can say more than its place, as options: `utf8.at(8, { size: 4 })`. For one that something else places, that is `utf8.field({ size: 4 })`.
 
@@ -100,13 +101,35 @@ Another combinator is an ordinary function that takes types and gives one.
 
 - **The first two are closed:** bytes after the end are not the struct's, and are an error if its place is larger. **An open one can hold more than its fields,** such as those of a later version.
 - **Fields can overlap, and there can be holes, at the end too.** Nothing needs a field for padding, and a format of which only a part is known can be written down as it is. So a field that should have moved when another grew, and did not, is not caught. Where fields overlap, writing one changes the others.
-- **A field without a place is for the layout,** and never means "after the one before", but in `packed`, which says so. To `struct`, the order of the fields means nothing.
+- **A field without a place is for the layout.** It never means "after the one before", and the order of the fields means nothing, but where the declaration says so: in [a function](#fields-in-order), and in `packed`.
 - **A struct type is a class.** `new Point(bytes)` is a view, `class Vector extends Point { … }` adds members to it, and it is a type like any other, `Point.at(4)`. It is not called without `new`. A struct nested in another is a plain view, not an instance of a class that extends its type's.
 - **It needs no name.** One used once can be written where it is used.
 
+### Fields in order
+
+**A struct that is given a function has its fields in order:** each starts where the one written before it ends, and the struct ends where the last one does. The function is run once, when the struct is declared.
+
+```ts
+const Chunk = struct((e) => {
+  const [length, items] = e.sized(u32, utf8)
+  return { fields: { length, type: utf8.field({ size: 4 }), items } }
+})
+
+Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
+```
+
+- **`e` makes two fields that belong together:** a number, and what it says the size or the count of. `e.sized(size, content)` and `e.counted(count, list)` are what `sized` and `counted` are for numbers that are right before their content. These can have other fields between them, and cross others of the same kind. The number has to be first.
+- **It works both ways.** When a struct is read, the number says how large the other is. When one is made, it is written from what the other is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`.
+- **`{ from: "start" }` counts from the start of the struct,** for a number that says where its content ends, such as the total length of a packet.
+- **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
+- **A field with an `at` is there,** and the one after it starts where that ends. So there can be holes, and fields that overlap, such as the two halves of a byte.
+- **What is wrong with it is found when it is declared:** one of the two without the other, or before it, and a field that does not say where it ends.
+- **`finish` is a second argument,** `struct((e) => …, { finish })`. TypeScript knows the fields only when it is through with the function, so one that the function gave could not have the type of its view.
+- **It has no layout.** For a place, a stride, or whether a field is there at all, that is worked out from values, a struct needs [one](#layouts), and is declared with an object.
+
 ### Rules that place fields
 
-**A rule is a function that takes fields, and gives them with their places, and the size of them all.** That is what `struct` takes, so `struct` knows no rules. `packed` is the only one so far: each field starts where the one before it ends.
+**A rule is a function that takes fields, and gives them with their places, and the size of them all.** That is what an object for `struct` has, so `struct` knows no rules. `packed` is the only one so far: each field starts where the one before it ends.
 
 ```ts
 const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 bytes
@@ -123,7 +146,7 @@ const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 by
   })
   ```
 
-- **It takes fields whose size is always the same.** Where a field comes after one whose size is in the bytes, its place is not known before they are, so that is for a layout.
+- **It takes fields whose size is always the same.** For others, give `struct` [a function](#fields-in-order). It goes on from a field with an `at`, as that does.
 - **The order in which the fields are written counts here.** JavaScript puts a name that is a number first, wherever it is written, so that is an error.
 - **C's rules, and WGSL's,** can be functions like it, once a type says its alignment: see [later](later.md#the-layouts-of-c-and-wgsl).
 
@@ -329,6 +352,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Topic | Decision |
 | --- | --- |
 | Declaring types | **In JavaScript, as values** (see [Types](#types)). JSON was tried, with functions that it named (last in commit `ec6301c`), and before that, combinators in a scope (last in `78d100a`), where a field was a function of the ones before it. |
+| Numbers that say a size | **Two fields that are made together,** in a function that is run when the struct is declared. A layout cannot do it: it is given what a number holds, so it goes only from numbers to places. A second hook, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | Places that a rule gives | **Worked out before `struct`,** and not by a rule given as its `layout`, which would run for every view, and leave the struct without a known size. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |

@@ -21,6 +21,8 @@ export const { Glb, JsonChunk, Chunk } = namespace(
         place.set(text)
         place.fill(0x20, text.length)
       },
+      /** With what pads it */
+      sizeOf: (value: string) => Math.ceil(new TextEncoder().encode(value).length / 4) * 4,
     })
     /**
      * Every chunk is padded to a multiple of 4 bytes, and its length counts the padding. For one
@@ -29,28 +31,33 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     const padded = ({ length }: { readonly length: number }) => ({
       length: length % 4 === 0 ? length : undefined,
     })
-    const JsonChunk = struct({
-      fields: { length: u32.at(0), type: utf8.at(4, { value: "JSON" }), data: json },
-      layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
-      finish: padded,
-    })
-    /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
-    const Chunk = struct({
-      fields: { length: u32.at(0), type: utf8.at(4, { size: 4 }), data: bytes },
-      layout: ({ fields: { length, data } }) => data.place({ at: 8, size: length.value }),
-      finish: padded,
-    })
-    const Glb = struct({
-      fields: {
-        magic: utf8.at(0, { value: "glTF" }),
-        version: u32.at(4, { value: 2 }),
-        length: u32.at(8),
-        json: JsonChunk.at(12),
-        chunks: sequence(Chunk),
+    const JsonChunk = struct(
+      (e) => {
+        const [length, data] = e.sized(u32, json)
+        return { fields: { length, type: utf8.field({ value: "JSON" }), data } }
       },
-      /** The chunks after the JSON are as many as fill the file */
-      layout: ({ fields: { length, json, chunks } }) =>
-        chunks.place({ at: json.end, to: length.value }),
+      { finish: padded },
+    )
+    /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
+    const Chunk = struct(
+      (e) => {
+        const [length, data] = e.sized(u32, bytes)
+        return { fields: { length, type: utf8.field({ size: 4 }), data } }
+      },
+      { finish: padded },
+    )
+    const Glb = struct((e) => {
+      /** That of the file. The chunks after the JSON are as many as fill it. */
+      const [length, chunks] = e.sized(u32, sequence(Chunk), { from: "start" })
+      return {
+        fields: {
+          magic: utf8.field({ value: "glTF" }),
+          version: u32.field({ value: 2 }),
+          length,
+          json: JsonChunk,
+          chunks,
+        },
+      }
     })
     return { Glb, JsonChunk, Chunk }
   },

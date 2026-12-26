@@ -15,10 +15,12 @@ import {
   FIELD,
   fieldOf,
   fit,
-  inOrder,
   nameOf,
   nameType,
+  packedFields,
+  pairOf,
   prefixedPlan,
+  rowPlan,
   say,
   structOf,
   sequencePlan,
@@ -27,6 +29,7 @@ import {
   type FieldInfo,
   type FieldParams,
   type FieldsInfo,
+  type Pair,
   type Plan,
   type StructOptions,
   type ViewedPlan,
@@ -512,16 +515,45 @@ interface StructDeclaration<F, Size, IsOpen> {
       ? unknown
       : { readonly space: number }),
   ) => LayoutEnd | void
-  /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
-  readonly finish?: (
-    view: StructView<NoInfer<F>>,
-    bytes: Uint8Array,
-  ) => {
-    readonly [K in keyof F as F[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
-      | Reads<F[K]>
-      | undefined
-  }
+  readonly finish?: Finish<F>
 }
+/** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
+type Finish<F> = (
+  view: StructView<NoInfer<F>>,
+  bytes: Uint8Array,
+) => {
+  readonly [K in keyof F as F[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
+    | Reads<F[K]>
+    | undefined
+}
+/**
+ * Makes two fields that belong together, for a struct whose fields are in order: a number, and what
+ * it says the size or the count of. They can have others between them, but the number is first. It
+ * is read to find the other, and written from it.
+ */
+export interface Pairs {
+  /**
+   * A size in bytes, and what has that size
+   *
+   * @param options.from `"start"`, if the number counts from the start of the struct: it is where
+   *   `content` ends. Without it, it counts `content` alone.
+   */
+  sized<N extends TypeOf<BasicOf<number, true>>, T extends AnyType>(
+    size: N,
+    content: T,
+    options?: { readonly from?: "start" },
+  ): readonly [size: Half<N>, content: Half<T>]
+  /** A number of items, and the list of them */
+  counted<
+    N extends TypeOf<BasicOf<number, true>>,
+    T extends TypeOf<ListOf | PrefixedOf<TypeOf<ListOf>>>,
+  >(
+    count: N,
+    list: T,
+  ): readonly [count: Half<N>, list: Half<T>]
+}
+type Half<T> = T extends Field<infer D, any> ? Field<D, {}> : never
+
 /** What a struct must say of its end */
 type SaysEnd<Size, IsOpen> = IsOpen extends true
   ? { readonly size?: never }
@@ -534,6 +566,10 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  * place. A layout runs each time a struct is read or made, and can run more than once, so it must
  * do the same for the same values.
  *
+ * Or it is given a function, that gives fields in order: each starts where the one written before
+ * it ends, unless it has an `at`, and the struct ends where the last one does. The function is run
+ * once, and is given what makes fields that belong together.
+ *
  * It gives a class, which can be extended.
  *
  * @example
@@ -541,10 +577,24 @@ type SaysEnd<Size, IsOpen> = IsOpen extends true
  *     fields: { length: u8.at(0), data: utf8 },
  *     layout: ({ fields: { length, data } }) => data.place({ at: 1, size: length.value }),
  *   })
+ *   const Chunk = struct((e) => {
+ *     const [length, data] = e.sized(u32, bytes)
+ *     return { fields: { length, type: u32, data } }
+ *   })
  *
  * @throws {TypeError} If a field does not say where it is, and there is no layout to
  * @throws {RangeError} If a field goes past the end of the struct
  */
+export function struct<const F extends { readonly [name: string]: AnyField }>(
+  declare: (e: Pairs) => { readonly fields: F } & {
+    readonly [K in "size" | "open" | "layout" | "finish"]?: never
+  },
+  // Apart, since TypeScript knows the fields only once it is through with `declare`
+  options?: {
+    // Of any fields, for a function that is declared elsewhere: TypeScript looks at that first
+    readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F>
+  },
+): StructType<F>
 export function struct<
   const F extends { readonly [name: string]: AnyField },
   const Size extends number | undefined = undefined,
@@ -552,8 +602,14 @@ export function struct<
 >(
   declaration: StructDeclaration<F, Size, IsOpen> & SaysEnd<NoInfer<Size>, NoInfer<IsOpen>>,
 ): StructType<F>
-export function struct(declaration: StructOptions): unknown {
-  const plan = structPlan(declaration)
+export function struct(
+  declaration: StructOptions | ((e: Pairs) => StructOptions),
+  options?: Pick<StructOptions, "finish">,
+): unknown {
+  const plan =
+    typeof declaration === "function"
+      ? rowPlan(declaration(pairs), options?.finish)
+      : structPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
     initialize(this, locate(plan, source, true))
@@ -582,6 +638,16 @@ export function struct(declaration: StructOptions): unknown {
   }
   return View
 }
+
+const halves = (says: Pair["says"], number: AnyType, content: AnyType): never => {
+  const pair = pairOf(says, planOf(number), planOf(content))
+  return [{ [FIELD]: pair.number }, { [FIELD]: pair.content }] as never
+}
+const pairs: Pairs = Object.freeze({
+  sized: (size, content, options) =>
+    halves(options?.from === "start" ? "end" : "size", size, content),
+  counted: (count, list) => halves("count", count, list),
+} satisfies Pairs)
 
 /** What every type has, and what a list does by itself */
 function typeOf(plan: Plan): object {
@@ -613,9 +679,9 @@ export interface Packed<F> {
 }
 
 /**
- * Give fields their places: each where the one before it ends, in the order they are written. It
- * takes those whose size is always the same, and gives what `struct` takes. For one that has others
- * after them, use its `fields` and its `size`.
+ * Give fields their places: each where the one before it ends, in the order they are written, but
+ * for those that have an `at`. It takes those whose size is always the same, and gives what
+ * `struct` takes. For one that has others after them, use its `fields` and its `size`.
  *
  * @example
  *   const Header = struct(packed({ kind: u8, length: u16 })) // at 0 and 1, and 3 bytes
@@ -626,11 +692,11 @@ export interface Packed<F> {
  *     layout: ({ fields: { length, data } }) => data.place({ at: head.size, size: length.value }),
  *   })
  *
- * @throws {TypeError} If a field has a place already, or its size is not always the same
+ * @throws {TypeError} If the size of a field is not always the same
  */
 export const packed = <const F extends { readonly [name: string]: AnyField }>(
   fields: F,
-): Packed<F> => inOrder(fields as FieldsInfo) as never
+): Packed<F> => packedFields(fields as FieldsInfo) as never
 
 /**
  * The types of a format. It gives those that `declare` does, which have their names in errors. The

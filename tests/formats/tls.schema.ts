@@ -18,31 +18,25 @@ export const { ClientHello, Extension } = namespace(
       },
     })
     const opaque = sized(u8, bytes)
-    const Extension = struct({
-      fields: { type: u16.at(0), data: sized(u16, bytes).at(2) },
-      layout: ({ fields: { data } }) => data,
-    })
-    const ClientHello = struct({
-      fields: {
-        type: u8.at(0, { value: 1 }),
-        length: u24.at(1),
-        legacy_version: u16.at(4, { value: 0x0303 }),
-        random: bytes.at(6, { size: 32 }),
-        legacy_session_id: opaque.at(38),
-        cipher_suites: sized(u16, array(u16)),
-        legacy_compression_methods: opaque,
-        extensions: sized(u16, sequence(Extension)),
+    const Extension = struct(() => ({ fields: { type: u16, data: sized(u16, bytes) } }))
+    const ClientHello = struct(
+      () => ({
+        fields: {
+          type: u8.field({ value: 1 }),
+          length: u24,
+          legacy_version: u16.field({ value: 0x0303 }),
+          random: bytes.field({ size: 32 }),
+          legacy_session_id: opaque,
+          cipher_suites: sized(u16, array(u16)),
+          legacy_compression_methods: opaque,
+          extensions: sized(u16, sequence(Extension)),
+        },
+      }),
+      {
+        /** What follows it */
+        finish: (_hello, message) => ({ length: message.length - 4 }),
       },
-      layout({
-        fields: { legacy_session_id, cipher_suites, legacy_compression_methods, extensions },
-      }) {
-        const suites = cipher_suites.place({ at: legacy_session_id.end })
-        const methods = legacy_compression_methods.place({ at: suites.end })
-        return extensions.place({ at: methods.end })
-      },
-      /** What follows it */
-      finish: (_hello, message) => ({ length: message.length - 4 }),
-    })
+    )
     return { ClientHello, Extension }
   },
 )

@@ -1,8 +1,8 @@
 /**
  * @file An IPv4 packet (RFC 791), read and written through its schema file. The header's length, in
- *   32-bit words, is the low nibble of its first byte, and its layout works out from it where the
- *   header ends. The total length is the packet's size, so the payload is the rest of the packet.
- *   In a minimum-size Ethernet frame, padding follows it: read the packet by prefix.
+ *   32-bit words, is the low nibble of its first byte, and says where its options end. The total
+ *   length is the packet's size, so the payload is the rest of the packet. In a minimum-size
+ *   Ethernet frame, padding follows it: read the packet by prefix.
  */
 import { structByteLength } from "#src/mod.ts"
 import { check, update } from "#src/library-views.ts"
@@ -43,7 +43,7 @@ function ipv4Bytes({
 describe("IPv4", () => {
   test("reads a header without options", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
-    expect(ip.version_ihl).toBe(0x45)
+    expect([ip.version, ip.header_length]).toEqual([4, 20])
     expect(ip.total_length).toBe(28)
     expect(ip.ttl).toBe(64)
     expect(ip.protocol).toBe(17)
@@ -65,7 +65,7 @@ describe("IPv4", () => {
   test("reads options, whose length comes from the header's length", () => {
     const routerAlert = [0x94, 0x04, 0x00, 0x00]
     const ip = new Ipv4(ipv4Bytes({ options: routerAlert, payload: udpHeader }))
-    expect(ip.version_ihl).toBe(0x46)
+    expect(ip.header_length).toBe(24)
     expect([...ip.options]).toEqual(routerAlert)
     expect([...ip.payload]).toEqual(udpHeader)
     expect(structByteLength(ip)).toBe(32)
@@ -74,8 +74,22 @@ describe("IPv4", () => {
   test("a header length, or a total length, too short for the header is an error", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(RangeError)
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
-    // The header's length is not worked out from anything
-    expect(() => Ipv4.alloc({ version_ihl: 0x45 })).toThrow(/The size of Ipv4\.payload is -20/)
+    // One that is given is what it is, if nothing is there to work it out from
+    expect(() => Ipv4.alloc({ total_length: 16 })).toThrow(/The size of Ipv4\.payload is -4/)
+  })
+
+  test("its lengths are written from its options and its payload", () => {
+    const options = new Uint8Array([0x94, 0x04, 0x00, 0x00])
+    const bytes = Ipv4.encode({ options, payload: new Uint8Array(udpHeader), ttl: 64 })
+    expect([...bytes.subarray(0, 4)]).toEqual([0x46, 0, 0, 32])
+    const value = Ipv4.read(bytes)
+    expect(value).toMatchObject({ version: 4, header_length: 24, total_length: 32, options })
+    // What was read has those of what was there: they follow a payload that is changed
+    const shorter = Ipv4.encode({ ...value, payload: new Uint8Array(1) })
+    expect(Ipv4.read(shorter).total_length).toBe(25)
+    expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/words of 4 bytes, not 23/)
+    const other = ipv4Bytes({ payload: [], versionIhl: 0x65 })
+    expect(check(new Ipv4(other))).toEqual(["version", "header_checksum"])
   })
 
   test("the header's checksum counts itself as 0", () => {
@@ -94,7 +108,7 @@ describe("IPv4", () => {
     // The payload is not in it, and the options are
     ip.payload[0] = 1
     expect(check(ip)).toEqual([])
-    const withOptions = update(Ipv4.alloc({ version_ihl: 0x46, total_length: 24 }))
+    const withOptions = update(Ipv4.alloc({ header_length: 24, total_length: 24 }))
     withOptions.options[3] = 1
     expect(check(withOptions)).toEqual(["header_checksum"])
   })

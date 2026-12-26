@@ -64,7 +64,7 @@ const allocated = (() => {
     extensions: [{ data: new Uint8Array(3) }, {}],
   })
   return [
-    ["IPv4", Ipv4, Ipv4.alloc({ version_ihl: 0x46, total_length: 28 })],
+    ["IPv4", Ipv4, Ipv4.alloc({ header_length: 24, total_length: 28 })],
     ["TLS", ClientHello, hello],
     ["BMP", Bitmap, Bitmap.alloc({ file: { pixel_offset: 56 }, info: { width: 3, height: 2 } })],
     ["WAV", Wave, Wave.alloc({ format: { channels: 2, block_align: 4 }, data_size: 8 })],

@@ -139,6 +139,13 @@ describe("GLB", () => {
     expect(() => (glb.json.data = `${text}      `)).toThrow(/too long/)
   })
 
+  test("encode writes the length of each chunk, and of the file", () => {
+    const json = JSON.stringify(asset)
+    const chunks = [{ type: "BIN", data: vertexBytes() }]
+    expect(Glb.encode({ json: { data: json }, chunks })).toEqual(triangle)
+    expect(Glb.encode(Glb.read(triangle))).toEqual(triangle)
+  })
+
   test("what a file should hold is checked, and not needed to read it", () => {
     const bytes = glbBytes("{}  ", [])
     bytes[4] = 1

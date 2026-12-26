@@ -19,6 +19,7 @@ import {
   type Extent,
   type ListPlan,
   type Params,
+  type Pair,
   type Plan,
   type PrefixedPlan,
   type StructPlan,
@@ -97,7 +98,7 @@ function structFrame(
   most: number,
   filling: Filling | undefined,
 ): StructFrame {
-  const { entries, layout, fixedSize, extents } = plan
+  const { entries, layout, fixedSize, extents, isRow } = plan
   const { dataView, byteOffset } = region
   const byteLength = fixedSize ?? most
   if (extents !== undefined && layout === undefined && filling === undefined) {
@@ -112,22 +113,34 @@ function structFrame(
     const isThere = at !== undefined && !(optional === true && byteLength < at + field.fixedSize!)
     parts.push(isThere ? fieldPart(frame, e, field, at, filling) : undefined)
   }
+  if (isRow) {
+    let end = 0
+    for (const e of entries) {
+      const part = (parts[e.index] ??= nextPart(frame, e, end, filling))
+      ;({ end } = part)
+    }
+    frame.byteLength = end
+  }
   if (layout !== undefined) {
     const put = (e: Entry, options: PlaceOptions) =>
       (parts[e.index] = placeField(frame, e, options, filling))
     const given = layout({ fields: fieldsOf(frame, put), space: fixedSize })
     const end = fixedSize ?? endGiven(plan, given)
     if (most < end) throwTooShort(nameOf(plan), end, most)
+    frame.byteLength = end
+  }
+  if (extents === undefined) {
     for (const { plan: field, index, optional } of entries) {
       const part = parts[index]
-      if (part === undefined && optional !== true) {
+      if (part === undefined) {
+        if (optional === true) continue
         throw new TypeError(`The layout must place ${nameOf(field)}`)
       }
-      if (part !== undefined && end < part.end) {
-        throw new RangeError(`${nameOf(field)} ends at ${part.end}, but ${nameOf(plan)} at ${end}`)
-      }
+      if (part.end <= frame.byteLength) continue
+      throw new RangeError(
+        `${nameOf(field)} ends at ${part.end}, but ${nameOf(plan)} at ${frame.byteLength}`,
+      )
     }
-    frame.byteLength = end
   }
   if (filling?.values !== undefined) {
     for (const { name, index } of entries) {
@@ -145,6 +158,24 @@ function endGiven(plan: StructPlan, given: unknown): number {
   throw new TypeError(
     `The layout must give where ${nameOf(plan)} ends, as { end: 8 }, not ${JSON.stringify(given)}`,
   )
+}
+
+/** A field that starts where the one before it ends, and may have another that says its size */
+function nextPart(struct: StructFrame, e: Entry, at: number, filling: Filling | undefined): Part {
+  if (e.number === undefined) return fieldPart(struct, e, e.plan, at, filling)
+  const number = struct.plan.entries[e.number]!
+  const place = struct.parts[e.number]!
+  const own = filling && fillingFor(filling, e.name)
+  // What it is made from says how large it is, whatever the number is given as. Without that, the
+  // number does, for something to fill in.
+  const isMade =
+    filling !== undefined &&
+    (own!.values !== undefined || fillingFor(filling, number.name).values === undefined)
+  return measuredPart(e.pair!.says, e.plan, e.plan, struct, at, struct.byteLength - at, own, {
+    isMade,
+    read: () => valueAt(number.plan, struct, place),
+    write: (values) => partAt(number.plan, struct, place.at, place.size, { ...own!, values }),
+  })
 }
 
 /** @param plan That of the field, with what a layout says of it */
@@ -209,18 +240,49 @@ function prefixedPart(
 ): Part {
   const { says, prefix, item, fixedSize } = plan
   const number = partAt(prefix, region, start, most)
-  const at = number.end
   const left = (fixedSize ?? most) - number.size
-  /** How many bytes the item must take, if something says */
-  let size = fixedSize === undefined ? undefined : left
+  const size = fixedSize === undefined ? undefined : left
+  const part = measuredPart(says, plan, item, region, number.end, left, filling, {
+    isMade: filling !== undefined,
+    size,
+    read: () => valueAt(prefix, region, number),
+    write: (values) => partAt(prefix, region, start, most, { ...filling!, values }),
+  })
+  return { ...part, start }
+}
+
+/**
+ * Something whose size or count is a number that is somewhere before it: that is read, or if the
+ * thing is being made, written
+ *
+ * @param plan What it is called in errors
+ * @param number.isMade Whether it is as large as what it is made from
+ * @param number.size How many bytes it must take, if something else says
+ */
+function measuredPart(
+  says: Pair["says"],
+  plan: Plan,
+  item: Plan,
+  region: Region,
+  at: number,
+  left: number,
+  filling: Filling | undefined,
+  number: {
+    readonly isMade: boolean
+    readonly size?: number | undefined
+    readonly read: () => unknown
+    readonly write: (value: number | undefined) => void
+  },
+): Part {
+  let { size } = number
   let content = item
-  if (filling !== undefined) {
-    if (says === "count") content = say(item, { length: itemsIn(filling)?.length ?? 0 })
-    else content = fitTo(item, filling)
+  if (number.isMade) {
+    if (says === "count") content = say(item, { length: itemsIn(filling!)?.length ?? 0 })
+    else content = fitTo(item, filling!)
   } else {
-    const value = valueAt(prefix, region, number)
+    const value = number.read()
     if (says === "count") content = say(item, { length: sizeOf(value, "count", plan) })
-    else size = sizeOf(value, "size", plan)
+    else size = sizeOf(says === "end" ? sizeOf(value, "end", plan) - at : value, "size", plan)
   }
   if (size !== undefined) {
     if (left < size) throwTooShort(nameOf(plan), size, left)
@@ -231,11 +293,11 @@ function prefixedPart(
   if (taken !== (size ?? taken)) {
     throw new RangeError(`${nameOf(plan)} is ${taken} bytes, but should be ${size}`)
   }
-  if (filling !== undefined) {
-    const values = says === "count" ? (contentOf(content) as ListPlan).length : taken
-    partAt(prefix, region, start, most, { ...filling, values })
+  if (number.isMade) {
+    const { length } = contentOf(content) as ListPlan
+    number.write(says === "count" ? length : says === "end" ? part.end : taken)
   }
-  return { ...part, start }
+  return part
 }
 
 /** Something that is as large as what it is made from, if nothing else says its size */

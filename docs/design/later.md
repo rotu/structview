@@ -102,7 +102,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 2. **How `finish` finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again, though the layout has. It could be given the fields as the layout is, with their places.
 3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker.
-5. **Bitfields.** IPv4's header length is a nibble, read here in its layout. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
+5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
 
    ```ts
    version: bits(u8, { from: 4, count: 4 }).at(0),
@@ -119,7 +119,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 11. **Less to write:** a way to work a length out from what it is the length of, where that is not right before it, as `sized` and `counted` do where it is.
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
-14. **Several parts in a row, each of its own size,** as in TLS, are placed one by one in a layout, each at the `end` of the one before. A function could do that for a list of them.
+14. **A layout for a struct whose fields are in order.** Now a struct is given a function, or an object with a `layout`. The function could be given a way to register one, `e.onLayout(…)`, for the few fields whose place, stride or presence depends on a value. It is not settled which fields that would place, and TypeScript does not know the fields while the function runs, so the hook could use only those that are in variables.
 15. **Names:** `namespace`, `sized`, `counted`, `value`, `layout`, `finish`, `open`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
 17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be something that `place` gives to the layout of what it places.
