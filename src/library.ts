@@ -24,12 +24,14 @@ import {
 import {
   chosenInfo,
   fieldOf,
+  Overlap,
   sayFields,
   StructPlan,
   type FieldParams,
+  type LayoutItem,
+  type Owner,
   type StructOptions,
 } from "./library-struct.ts"
-import { UnionPlan } from "./library-union.ts"
 import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -46,6 +48,10 @@ export interface Field<D> {
 /** A field that takes all that the ones before it leave of its struct, so that has no end itself */
 export interface RestField<D> extends Field<D> {
   readonly [FIELD]: FieldInfo<D> & { readonly isRest: true }
+}
+/** One that a struct can end before, so that has no end itself */
+export interface OptionalField<D> extends Field<D> {
+  readonly isOptional: true
 }
 /** Anything that `struct` takes as a field: a type can be one that says no more */
 export type AnyField = Field<any>
@@ -69,7 +75,7 @@ type Flat<T> = { [K in keyof T]: T[K] }
 // What a type can be: the `D` of a `Type`. Each says what it reads as, and what it can be set to:
 // `never`, if it cannot be.
 interface Kind {
-  readonly kind: "basic" | "struct" | "array" | "sequence" | "union"
+  readonly kind: "basic" | "struct" | "array" | "sequence"
   readonly reads: unknown
   readonly sets: unknown
 }
@@ -81,12 +87,6 @@ export interface BasicOf<Value, CanSet> extends Kind {
 export interface StructOf<F> extends Kind {
   readonly kind: "struct"
   readonly reads: StructView<F>
-  readonly sets: never
-}
-/** @template Branch The types, or the groups of fields, that it can be: a union of them */
-export interface UnionOf<Branch> extends Kind {
-  readonly kind: "union"
-  readonly reads: Branch extends AnyType ? Reads<Branch> : StructView<Branch>
   readonly sets: never
 }
 export interface ArrayOf<Item> extends Kind {
@@ -128,13 +128,15 @@ interface Stride<N = number> {
 export type Reads<T> = T extends Field<infer D extends Kind> ? D["reads"] : never
 /** What it can be set to: `never`, if it cannot be */
 type Sets<T> = T extends Field<infer D extends Kind> ? D["sets"] : never
+/** What a member of a view for a field reads as */
+type Member<T> = T extends OptionalField<any> ? Reads<T> | undefined : Reads<T>
 /** What a struct of the fields `F` reads as */
 export type StructView<F> = Struct &
   Flat<
     {
-      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Reads<F[K]>
+      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Member<F[K]>
     } & {
-      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Reads<F[K]>
+      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Member<F[K]>
     }
   >
 
@@ -275,7 +277,7 @@ interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
    */
   alloc<T>(this: new (source: StructSource) => T, values?: Assignable<NoInfer<View>>): T
 }
-/** What one has in place of that if its last field is the rest of it */
+/** What one has in place of that if it does not say itself where it ends */
 interface OpenClass<View> {
   /** As that of a struct that says where it ends, of `size` bytes */
   alloc<T>(
@@ -294,18 +296,17 @@ type ListType<D extends Kind, Open> = Type<D> &
 export type ArrayType<Item, Open = false> = ListType<ArrayOf<Item>, Open>
 /** @template Open Whether something else has to say where it ends: it has no `length` or `until` */
 export type SequenceType<Item, Open = false> = ListType<SequenceOf<Item>, Open>
-/** @template Open Whether something else has to say where it ends: it has a `rest` */
-export type StructType<F, Open = HasRest<F>> = Type<StructOf<F>> &
+/** @template Open Whether something else has to say where it ends */
+export type StructType<F, Open = IsOpen<F>> = Type<StructOf<F>> &
   StructClass<StructView<F>> &
   Values<StructView<F>> &
   ([Open] extends [false] ? ClosedClass<StructView<F>> : OpenClass<StructView<F>>)
-type HasRest<F> = true extends {
-  [K in keyof F]: F[K] extends RestField<any> ? true : false
+/** Whether a struct has a field that is optional, or the rest */
+type IsOpen<F> = true extends {
+  [K in keyof F]: F[K] extends RestField<any> | OptionalField<any> ? true : false
 }[keyof F]
   ? true
   : false
-/** Something else always has to say where it ends */
-export type UnionType<Branch> = ListType<UnionOf<Branch>, true>
 
 // ---------------------------------------------------------------------------------------------
 // Basic types
@@ -424,8 +425,8 @@ type FieldGroup = { readonly [name: string]: AnyField }
 /** What declares a struct */
 interface StructDeclaration<F> {
   /**
-   * Its fields, by name: each starts where the one written before it ends, unless it has an `at`.
-   * They can overlap, and bytes that are in none are left alone.
+   * What a view of it has, by name. Each starts where the one written before it ends, unless it has
+   * an `at`, or `layout` places them. They can overlap, and bytes that are in none are left alone.
    */
   readonly fields: F
   /** Its size in bytes, if that is not where the last field ends */
@@ -506,6 +507,36 @@ export interface FieldMaker {
    */
   rest<T extends AnyType>(choose: (get: Get) => T): RestOfType<T>
   rest<D>(type: TypeOf<D>): RestField<D>
+  /**
+   * What places the fields, if that is not the order in which the struct has them: each starts
+   * where the one before it ends. It can have fields that the struct does not, and so a view does
+   * not either. It has all that the struct has, but for those with an `at`. It is called once.
+   *
+   * @example
+   *   e.layout(kind, e.union([code], [ratio]), sum)
+   *   return { fields: { kind, code, ratio, sum } }
+   */
+  layout(...items: readonly LayoutPart[]): void
+  /**
+   * Fields that have the same bytes, for a `layout`: each branch starts at the same place, and what
+   * is after them starts where the longest ends. A view has the fields of every branch, since
+   * nothing says which is there. If a field does, each can go by that: see `field`.
+   */
+  union(...branches: readonly (readonly LayoutPart[])[]): Union
+  /**
+   * For the `fields` of a struct: one that is `undefined` if it would end after the struct does. It
+   * has its place, whether it is there or not. What takes such a struct must say its size.
+   *
+   * @example
+   *   return { fields: { id: u8, angle: e.optional(u16) } }
+   */
+  optional<D>(field: Field<D>): OptionalField<D>
+}
+/** A field that an `e` made, or a union of them */
+export type LayoutPart = (AnyField & { readonly [TYPE]?: never }) | Union
+/** What `union` gives: it has a place, and no name */
+export interface Union {
+  readonly branches: readonly (readonly LayoutPart[])[]
 }
 
 /**
@@ -542,10 +573,9 @@ export function struct(
   declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,
 ): unknown {
-  const owner = {}
   const plan =
     typeof declaration === "function"
-      ? new StructPlan({ ...declaration(makerOf(owner)), ...options }, owner)
+      ? declaredBy(declaration, options)
       : new StructPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
@@ -578,8 +608,18 @@ export function struct(
   return View
 }
 
+function declaredBy(
+  declare: (e: FieldMaker) => StructOptions,
+  options: Pick<StructOptions, "finish"> | undefined,
+): StructPlan {
+  const owner: Owner = {}
+  const declaration = declare(makerOf(owner))
+  owner.isDeclared = true
+  return new StructPlan({ ...declaration, ...options }, owner)
+}
+
 /** What makes the fields of one struct, which `owner` stands for */
-const makerOf = (owner: object): FieldMaker => {
+const makerOf = (owner: Owner): FieldMaker => {
   type Source = AnyType | ((get: Get) => AnyType)
   const infoOf = (type: Source): FieldInfo<unknown> =>
     typeof type === "function" && !(TYPE in type)
@@ -590,38 +630,14 @@ const makerOf = (owner: object): FieldMaker => {
       [FIELD]: fieldOf(infoOf(type), options),
     }),
     rest: (type: Source) => ({ [FIELD]: { ...infoOf(type), isRest: true } }),
+    optional: (field: AnyField) => ({ [FIELD]: field[FIELD], isOptional: true }),
+    union: (...branches: readonly (readonly LayoutItem[])[]) => new Overlap(branches),
+    layout: (...items: readonly LayoutItem[]) => {
+      if (owner.isDeclared === true) throw new TypeError("The struct is declared already")
+      if (owner.layout !== undefined) throw new TypeError("A struct has one layout")
+      owner.layout = items
+    },
   } as unknown as FieldMaker
-}
-
-/**
- * One of several structs, in a place whose size something else says. That says which it is: the one
- * that takes exactly that. It is an error if none does, or more than one, since nothing in the
- * bytes says that they are a union. If a field does, choose by that: see `field`.
- *
- * Each is a type, or a group of fields. In a struct that is given a function, those can be fields
- * that its `e` made, and depend on others before the union. A field has one place, so one cannot be
- * in two branches.
- *
- * To write one takes every field of one of them, but for what is written anyway: a constant, or a
- * number that says something of another field in it.
- *
- * @example
- *   const Profile = union([{ id: u8 }, { id: u8, angle: u16 }])
- *   const Block = struct((e) => {
- *     const size = e.field(u8)
- *     return { fields: { size, profile: e.field(Profile, { size }) } }
- *   })
- */
-export function union<const Branch extends TypeOf<StructOf<any>> | FieldGroup>(
-  branches: readonly Branch[],
-): UnionType<Branch> {
-  const plans = branches.map((branch) => {
-    if (!(TYPE in branch)) return new StructPlan({ fields: branch as FieldGroup }, undefined, true)
-    const plan = planOf(branch as AnyType)
-    if (plan instanceof StructPlan) return plan
-    throw new TypeError(`${nameOf(plan)} is not a struct, so it cannot be a branch of a union`)
-  })
-  return listOf(new UnionPlan(plans), false) as never
 }
 
 const listOf = (plan: ViewedPlan, saysEnd: boolean) => ({

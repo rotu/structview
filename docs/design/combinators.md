@@ -45,7 +45,7 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 
 |  | What it says | Of which types |
 | --- | --- | --- |
-| `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, a list, a union, a struct with a `rest` |
+| `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, a list, a struct with a `rest` or optional fields |
 | `length` | how many items it has | arrays and sequences |
 | `stride` | how far apart its items are | arrays |
 
@@ -54,14 +54,13 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
-Types are made of others by functions, the **combinators**. The core has six:
+Types are made of others by functions, the **combinators**. The core has five:
 
 |                                | What it makes                                        |
 | ------------------------------ | ---------------------------------------------------- |
 | `struct({ fields, … })`        | fields by name, one after another, or where they say |
 | `array(item, options?)`        | items at equal distances                             |
 | `sequence(item, { until }?)`   | items that each start where the one before ends      |
-| `union([one, another])`        | one of several structs, by the size of its place     |
 | `basic({ size, get, set, … })` | a type from functions that read and write its values |
 | `constant(type, value)`        | one that always holds that value                     |
 
@@ -84,6 +83,7 @@ Another combinator is an ordinary function that takes types and gives one.
   | nothing | where the last field written does | most structs |
   | `size: 8` | always there | one with a hole at the end, or whose fields overlap |
   | `e.rest(bytes)`, as the last field | where its place does | one that ends with whatever is left |
+  | `e.optional(field)` | where its place does | one whose size says which fields it has |
 
 - **Bytes after the end are not the struct's,** and are an error if its place is larger. One that is to hold more than its fields, such as those of a later version, says so with a [`rest`](#the-rest-of-a-struct).
 - **Fields can overlap, and there can be holes, at the end too.** Nothing needs a field for padding, and a format of which only a part is known can be written down as it is. So a field that should have moved when another grew, and did not, is not caught. Where fields overlap, writing one changes the others.
@@ -160,47 +160,76 @@ const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
 
 - **Such a struct is not a whole type by itself,** as `bytes` is not: something else has to say its size. That is its place, an array's stride, a field, or the bytes it is read from or written to. So it has `read`, `write` and `view`, and `alloc` with a size, but no `encode`, `viewPrefix` or `measure`, and TypeScript knows that. It cannot be an item of a sequence, either.
 - **A field that says its size is written from its value,** as for any other. If the rest has no value, that has to be given.
-- **It is for a type that does not say where it ends.** That can be `bytes`, a list without a length, a union, or another such struct, or a type that a function gives.
+- **It is for a type that does not say where it ends.** That can be `bytes`, a list without a length, or another such struct, or a type that a function gives.
 - **Nothing is ignored.** What is not known of a block is in its rest, so it is still there when the block is read and written again.
+
+### Layout
+
+**Where fields are is apart from which of them a view has.** The `fields` of a struct are what a view has. They are placed in that order, unless `e.layout` says how:
+
+```ts
+const Message = struct((e) => {
+  const kind = e.field(u8)
+  const code = e.field(u16)
+  const ratio = e.field(f32)
+  const sum = e.field(u8)
+  e.layout(kind, e.union([code], [ratio]), sum)
+  return { fields: { kind, code, ratio, sum } }
+})
+```
+
+- **It is called, and not part of what the function gives,** since TypeScript has no use for it. It is called once.
+- **A field has one place,** so to put one in two branches is an error.
+- **It has every field that a view has,** but for those that say where they are, with an `at` that is a number. Those can overlap others, and do not move them.
+- **It can have fields that a view does not.** Such a field has no name, so it cannot be given a value. It is for a constant, or a number that something else is written from. A `rest` cannot be one, or what is in it would be lost.
 
 ### Unions
 
-In some formats, the size of a block is all that says which fields it has. Then its type is a union:
+**The branches of `e.union` start at the same place,** and what is after them starts where the longest ends.
+
+- **Nothing picks a branch.** Nothing in the bytes says which is there, so a view has the fields of all of them, and each reads those bytes in its own way. Those of the wrong branch read as something too. For the program to know which is right is up to the format.
+- **If a field says which, the others can go by it:** `e.field((get) => (get(kind) === 1 ? u16 : none))`. One that is `none` takes no bytes, so what is after the union is after the right branch.
+- **What is written is what is given.** A branch that is given nothing is left alone, its constants too, unless its types go by a tag. If two fields are given values that do not agree about the same bytes, that is an error, and not for the last of them to win. So to change a value that is read, and write it, leave out the other branches. That is so for all fields that overlap.
+- **`assign` and the setters of a view do not look for that.** They write one field after another.
+- **`check` and `update` leave the branches alone too,** if no tag says which is there: a constant in one, or the `finish` of a struct in one, is not wrong if another branch is there. They can be given that struct itself: `update(view.inner)`. Encoding writes those of the branch it is given, but not of a struct in a list whose items have a union.
+
+### Optional fields
+
+In some formats, the size of a block is all that says which fields it has:
 
 ```ts
-const Profile = union([{ id: u8 }, { id: u8, angle: u16 }])
-
+const Profile = struct((e) => ({
+  fields: { id: u8, angle: e.optional(u16), gain: e.optional(u8) },
+}))
 const Block = struct((e) => {
   const size = e.field(u8)
   return { fields: { size, profile: e.field(Profile, { size }) } }
 })
+Block.read(bytes) // { size: 3, profile: { id: 7, angle: 90, gain: undefined } }
 Block.encode({ profile: { id: 7, angle: 90 } }) // the size is written: 3
 ```
 
-- **It is the branch that takes exactly the size of its place.** Nothing in the bytes says that there is a union. If no branch takes that, it is an error, and so is a field that is cut off.
-- **It never guesses.** Branches can have the same size. But then the size does not tell them apart, and it is an error to view one, unless only one of them is right for what the bytes say. If a field says which it is, [choose by that](#fields-that-depend-on-others) in place of a union, or among unions.
-- **To write one takes every field of one branch,** and no others. Nothing that is left out is taken to be 0, as it is in a struct, since that could be another branch. A constant can be left out, and so can a number that another field in the branch is written from.
-- **It has no size by itself,** so what is said above of a struct with a rest is so for it too.
-- **A branch is a struct type, or a group of fields.** To TypeScript a view is of any of them, and `"angle" in view` tells them apart.
-- **For later versions, give the last branch a `rest`.** It takes the place of the same one without it: with both, a block with nothing more could be either.
+- **It is `undefined` if it would end after the struct does.** That is about the view, and not the layout: a field has its place, whether it is there or not. So a small one is never taken to be where a large one does not fit.
+- **Such a struct does not say where it ends,** so what is said above of one with a rest is so for it too.
+- **`check` tells if the size fits.** Reading does not mind a field that is cut off, or bytes after the last. `check` reports the struct for them.
+- **To keep them, end with a rest:** `more: e.rest(bytes)`. It starts after the last field that is there.
+- **A field that says its size is written from what it is given.** The struct ends after the last of that, and any field before it is there too, as 0. But a size that is given itself is used, since there can be more than what is known.
+- **It works in a union.** Here there is a heading if there is space for one before the results, and then there are `results` too:
 
-**In a struct that is given a function, a branch can have fields of that struct,** that its `e` made. So they can depend on fields before the union. Here there is a heading if there is space for one:
+  ```ts
+  const Profile = struct((e) => {
+    const count = e.field(u16)
+    const plain = e.field(array(u16), { length: count })
+    const heading = e.field(f32)
+    const results = e.field(array(u16), { length: count })
+    e.layout(count, e.union([plain], [heading, results]))
+    return {
+      fields: { count, plain, heading: e.optional(heading), results: e.optional(results) },
+    }
+  })
+  ```
 
-```ts
-const Profile = struct((e) => {
-  const count = e.field(u16)
-  const plain = e.field(array(u16), { length: count })
-  const results = e.field(array(u16), { length: count })
-  const body = e.rest(union([{ results: plain }, { heading: f32, results }]))
-  return { fields: { count, body } }
-})
-Profile.read(bytes) // { count: 2, body: { heading: 0.5, results: [1, 2] } }
-```
-
-- **A field has one place,** so to put one in two branches is an error. Make one for each.
-- **What is in a branch is not known outside it,** so a field after the union cannot depend on it. Those in the same branch can.
-- **Such a union is a part of its struct,** and not for the items of a list.
-- **A field that `e` made cannot say where it is there,** with `at` or `to`, as it would not be plain what that is from the start of. A type's own `at` is from the start of the branch.
+- **How large it is must be known before what is in it is read.** It can be a list whose length is another field, but not a sequence.
 
 ### Arrays and sequences
 
@@ -312,7 +341,7 @@ check(p) // [], or the paths of the fields that do not hold what they should: ["
 - **Making a struct is reading one from bytes that are 0,** where each value that is given is written as soon as its field has a place. So making one cannot disagree with reading it.
 - **`alloc` takes any of the values that `encode` does,** and gives a view. A count without its items is a struct to fill in, with room for as many.
 - **A view keeps its fields where they were when it was made,** whatever is written later. Write a count of 3 where there were 2, and the view has 2 items still, inside the same bounds. View the bytes again to see what they say now. So a number that others depend on can be written like any other.
-- **A struct with a rest needs a size,** which is the second argument: `Block.alloc({ kind: 3 }, 22)`.
+- **A struct with a rest, or with optional fields, needs a size,** which is the second argument: `Block.alloc({ kind: 3 }, 22)`.
 - **`update` writes what is in nested structs first,** and then what the struct's own `finish` gives, which sees the struct as it is before that. So if one of the values it gives depends on another, it has to work out both. `check` reports it if it does not.
 - **`update` can write a number that others depend on.** The view keeps its fields where they are then too, so what it wrote may not be one that can be read: `Packet.view(structBytes(p))` tells.
 
@@ -335,7 +364,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 - **It is an asynchronous generator, and not a transform stream,** which would be about as fast, but could not read a header first, or leave what follows. `ReadableStream.from(input.readAll(Packet))` is a stream of packets, where there is such a function.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first number that something depends on and that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
 - **`input.readItems(Options)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
-- **A struct with a rest, or a union, cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Block)` waits for the end. One in a struct that says its size can.
+- **A struct with a rest, or with optional fields, cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Block)` waits for the end. One in a struct that says its size can.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`.
 - **Leaving a loop early leaves the stream open,** since something else may be read next. `cancel` ends it.
@@ -358,14 +387,15 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
-| Fields that are there if there is space | **A union of the structs that it can be.** They were optional fields: of each field (last in `56fc736`), and then of the struct, which was `open`, with its size as `e.space` for any other rule (last in `22d6b0d`). So one type stood for several, and what its size did not fit was ignored. |
-| What a union goes by | **Its size, or nothing.** It has no tag and no default. What says more is outside it, and so can choose its type. |
+| Fields that are there if there is space | **`e.optional`, which is about the view.** Before, it was an option of each field (last in `56fc736`), so each was there if it fit, and could be read from the bytes of another before it that did not. |
+| What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
+| Unions | **Of places, and not of types.** A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
-| Where a struct ends | **Where its last field does,** or it says so, or that is the `rest`. A hole at the end is there only if a `size` says so. |
+| Where a struct ends | **Where its last field does,** or it says so, or its last field is the `rest`, or some are optional. A hole at the end is there only if a `size` says so. |
 | Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
 | Where the rules of a type are | **With the type.** Each step of finding where things are once had a case for each kind of type (last in `fe34c82`), and a struct worked out the numbers of the lists in it, and of those in them. |
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |
@@ -383,7 +413,7 @@ What it leaves out, and what is not decided, is in [what may come later](later.m
 
 `src/library.ts` and the files beside it. The package does not export it; `toObject` and `assign` it does.
 
-**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the four that there are, a value, a list, a struct and a union, is in a file of its own:
+**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own:
 
 |  |  |
 | --- | --- |

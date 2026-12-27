@@ -70,11 +70,6 @@ export class SequencePlan extends ViewedPlan {
 
   constructor(item: Plan, until?: Until) {
     super()
-    if (item.isLocal) {
-      throw new TypeError(
-        `${nameOf(item)} has fields of a struct, which have one place, so it is not for a list`,
-      )
-    }
     this.item = item
     this.until = until
     this.settle()
@@ -191,7 +186,7 @@ export class SequencePlan extends ViewedPlan {
     }
   }
 
-  *expectedIn(list: ListFrame, prefix: string): Generator<Expected> {
+  protected *expectedIn(list: ListFrame, prefix: string): Generator<Expected> {
     // The size of an array follows from its length. One that `until` ends says itself what is not
     // part of it.
     const { length, stride } = list.shape

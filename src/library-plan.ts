@@ -1,12 +1,12 @@
 /**
  * @file What a type is when a program runs: a `Plan`. This says what every one can be asked, and
- *   nothing of which there are. Each is in a file of its own: `library-basic.ts`,
- *   `library-list.ts`, `library-struct.ts` and `library-union.ts`. One that is made of others asks
- *   them the same. Where things are is found in two steps, on the way down and on the way up.
- *   Something is told how large it is to be, if anything says, and gives its `Shape`; then it is
- *   given a place, and says where it ends. Making one is the same, over bytes that are 0, where
- *   each value is written as soon as it has a place: so what depends on a field reads what was
- *   written there, and making a struct cannot disagree with reading it.
+ *   nothing of which there are. Each is in a file of its own: `library-basic.ts`, `library-list.ts`
+ *   and `library-struct.ts`. One that is made of others asks them the same. Where things are is
+ *   found in two steps, on the way down and on the way up. Something is told how large it is to be,
+ *   if anything says, and gives its `Shape`; then it is given a place, and says where it ends.
+ *   Making one is the same, over bytes that are 0, where each value is written as soon as it has a
+ *   place: so what depends on a field reads what was written there, and making a struct cannot
+ *   disagree with reading it.
  */
 
 /** What a field has; and a type, which can be a field that says no more */
@@ -102,32 +102,6 @@ export interface Scope {
    * @returns `undefined`, if the field that would say it is not there
    */
   number(link: Link, plan: Plan, made?: number | null): number | undefined
-  /** What a field holds, for one whose type is chosen by that */
-  ask(field: FieldInfo<unknown>): unknown
-  /** What a field holds, and whether that is not to be worked out from anything else */
-  find(field: FieldInfo<unknown>): Found
-}
-export interface Found {
-  readonly value: unknown
-  readonly isKnown: boolean
-}
-/** A field that was made for a struct, and the name that it has where it is */
-export interface Held {
-  readonly name: string
-  readonly info: FieldInfo<unknown>
-}
-/** @throws {TypeError} If one field has two places */
-export function checkHeld(holds: readonly Held[]): void {
-  for (const [i, { name, info }] of holds.entries()) {
-    const first = holds.findIndex((other) => other.info === info)
-    if (first === i) continue
-    const other = holds[first]!.name
-    throw new TypeError(
-      other === name
-        ? `${name} is one field, but it has two places`
-        : `${name} is the same field as ${other}`,
-    )
-  }
 }
 
 /** Something that should hold in a struct or a list */
@@ -169,10 +143,6 @@ export abstract class Plan {
   abstract readonly isSettable: boolean
   /** The numbers that it takes from fields, which make it one for their struct alone */
   readonly links: readonly Link[] = []
-  /** The fields in it that were made for the struct that it is in */
-  readonly holds: readonly Held[] = []
-  /** Whether it is a part of the struct that it is in, and has one place, there */
-  readonly isLocal: boolean = false
 
   /** Which of `Params` it takes */
   protected abstract readonly takes: readonly (keyof Params)[]
