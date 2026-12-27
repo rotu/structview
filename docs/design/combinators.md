@@ -49,7 +49,7 @@ A layout cannot be used as a type, or a type as a layout: both are errors, in Ty
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
-**Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. It is known when the struct is declared, unless something before it has a size that its bytes say.
+**Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. What is the same in every struct is worked out once, when it is declared, and is not again for each view. So a place is known then, unless something before it has a size that its bytes say.
 
 A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others).
 
@@ -141,7 +141,7 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 - **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
 - **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
-- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, and a field that nothing says the size of.
+- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
 - **`finish` is a second argument,** `struct((e) => …, { finish })`. TypeScript knows the fields only when it is through with the function, so one that the function gave could not have the type of its view.
 
 **A field's type can depend on the fields before it.** Then `e.field` is given a function, in place of a type:
@@ -155,6 +155,7 @@ const Option = struct((e) => {
 ```
 
 - **`get` gives what a field holds.** The function runs for each struct, and `kind` is the same in all of them, so it is not a value.
+- **It cannot be looked into, so little is known before it runs:** where its field starts, but not where what is after that does, even if all it can give are of one size. What it does wrong is found then too, and not when the struct is declared. It runs once for each view that is made, so types that it makes, such as an `array`, are better made outside it.
 - **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
 - **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. If it is a number that something else is said by, it has to be right, since the type went by it. A value for a field that is `none` is an error.
 - **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.

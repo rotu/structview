@@ -44,11 +44,14 @@ import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
  * @template D What its type is: one of those below
  */
 export interface Field<D> {
-  readonly [FIELD]: FieldInfo<D>
+  readonly [FIELD]: FieldInfo
+  /** For TypeScript alone: it is not there */
+  readonly [KNOWN]?: D
 }
+declare const KNOWN: unique symbol
 /** A field that takes all that the ones before it leave of its struct, so that has no end itself */
 export interface RestField<D> extends Field<D> {
-  readonly [FIELD]: FieldInfo<D> & { readonly isRest: true }
+  readonly isRest: true
 }
 /** One that a struct can end before, so that has no end itself */
 export interface OptionalField<D> extends Field<D> {
@@ -628,7 +631,7 @@ function declaredBy(
 const makerOf = (owner: Owner): FieldMaker => {
   type Source = AnyType | ((get: Get) => AnyType)
   type Item = LayoutOf<FieldsInfo[string]>
-  const infoOf = (type: Source): FieldInfo<unknown> =>
+  const infoOf = (type: Source): FieldInfo =>
     typeof type === "function" && !(TYPE in type)
       ? chosenInfo(type, owner)
       : { plan: planOf(type as AnyType), owner }
@@ -636,8 +639,12 @@ const makerOf = (owner: Owner): FieldMaker => {
     field: (type: Source, options: FieldParams = {}) => ({
       [FIELD]: fieldOf(infoOf(type), options),
     }),
-    rest: (type: Source) => ({ [FIELD]: { ...infoOf(type), isRest: true } }),
-    optional: (field: AnyField) => ({ [FIELD]: field[FIELD], isOptional: true }),
+    rest: (type: Source) => ({ [FIELD]: infoOf(type), isRest: true }),
+    optional: (field: AnyField) => ({
+      [FIELD]: field[FIELD],
+      isRest: (field as FieldsInfo[string]).isRest,
+      isOptional: true,
+    }),
     seq: (...items: readonly Item[]) => new Seq(items),
     par: (...items: readonly Item[]) => new Par(items),
     layout: (layout: Item) => {

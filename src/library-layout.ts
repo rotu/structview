@@ -21,7 +21,7 @@ import {
 // Fields
 
 /** What can be said of a field */
-export interface FieldParams extends Pick<FieldInfo<unknown>, "align"> {
+export interface FieldParams extends Pick<FieldInfo, "align"> {
   readonly at?: unknown
   /** Where it ends, which only another field says */
   readonly to?: unknown
@@ -57,9 +57,9 @@ export const sayFields = <P extends Plan>(
 
 /** @param options What a field says beside its type */
 export function fieldOf(
-  { plan, choose, owner }: FieldInfo<unknown>,
+  { plan, choose, owner }: FieldInfo,
   { at, to, size, align, ...others }: FieldParams,
-): FieldInfo<unknown> {
+): FieldInfo {
   const links: Link[] = []
   /** Whatever is another field is a link, and `undefined` in what is given back */
   const unlink = (says: Link["says"], value: unknown): number | undefined => {
@@ -103,7 +103,7 @@ class UnknownPlan extends BasicPlan {
   }
 }
 /** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown> => ({
+export const chosenInfo = (choose: Hook, owner: object): FieldInfo => ({
   plan: new UnknownPlan(NONE),
   choose,
   owner,
@@ -112,9 +112,11 @@ export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown> => (
 /** Fields, by name: each a type, or a field */
 export interface FieldsInfo {
   readonly [name: string]: {
-    readonly [FIELD]: FieldInfo<unknown>
+    readonly [FIELD]: FieldInfo
     /** Whether the struct can end before it does */
     readonly isOptional?: boolean
+    /** Whether it takes all that its struct has after the field before it */
+    readonly isRest?: boolean
   }
 }
 // ---------------------------------------------------------------------------------------------
@@ -155,10 +157,11 @@ export interface Placed {
   /** `undefined` if a view does not have it */
   readonly name: string | undefined
   readonly isOptional: boolean
+  readonly isRest: boolean
   /** Whether it is in parallel with others, so that its bytes may not be its own */
   readonly isInPar: boolean
   /** What it was declared as, which others mean it by */
-  readonly info: FieldInfo<unknown>
+  readonly info: FieldInfo
 }
 /** What a field is called in errors */
 export const labelOf = ({ name, info }: Placed): string => name ?? nameOf(info.plan)
@@ -171,7 +174,7 @@ export interface Places {
   readonly apart: readonly number[]
 }
 
-function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<unknown> {
+function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo {
   if (field?.[FIELD] === undefined) throw new TypeError(`The field ${name} has no type`)
   return field[FIELD]
 }
@@ -182,9 +185,10 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     name,
     info: infoOf(name, field),
     isOptional: field.isOptional === true,
+    isRest: field.isRest === true,
     isInPar: false,
   }))
-  const checkOwner = (info: FieldInfo<unknown>, name: string) => {
+  const checkOwner = (info: FieldInfo, name: string) => {
     if (info.owner === owner) return
     throw new TypeError(`${name} is a field that was made for another struct`)
   }
@@ -220,10 +224,11 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     if (placed.some((other) => other.info === info)) {
       throw new TypeError(`${name} is one field, but it has two places in the layout`)
     }
-    if (info.isRest === true && view === undefined) {
+    const isRest = item.isRest === true
+    if (isRest && view === undefined) {
       throw new TypeError(`The rest of a struct must be one of its fields, or it would be lost`)
     }
-    placed.push({ name: view?.name, info, isOptional: view?.isOptional === true, isInPar })
+    placed.push({ name: view?.name, info, isOptional: view?.isOptional === true, isRest, isInPar })
     return placed.length - 1
   }
   const layout = take(declared, false)
@@ -243,7 +248,7 @@ function checkRest(layout: Layout<number>, placed: readonly Placed[], isLast: bo
     for (const [i, item] of layout.items.entries()) checkRest(item, placed, isLast && i === last)
   } else if (layout instanceof Par) {
     for (const item of layout.items) checkRest(item, placed, isLast)
-  } else if (placed[layout]!.info.isRest === true && !isLast) {
+  } else if (placed[layout]!.isRest && !isLast) {
     throw new TypeError(`${labelOf(placed[layout]!)} is the rest of its struct, so it must be last`)
   }
 }

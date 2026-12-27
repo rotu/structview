@@ -577,6 +577,15 @@ describe("a struct", () => {
     expect(read).toEqual({ n: 1, kind: 1, items: [5] })
   })
 
+  test("a number can have a place that another field says", () => {
+    const S = struct((e) => {
+      const start = e.field(u8)
+      return { fields: { start, value: e.field(u16, { at: start }) } }
+    })
+    expect(S.read(bytesOf(3, 0, 0, 7, 1))).toEqual({ start: 3, value: 0x107 })
+    expect(S.read(bytesOf(1, 5, 0))).toEqual({ start: 1, value: 5 })
+  })
+
   test("a field can have a type that depends on another", () => {
     const Tagged = struct((e) => {
       const tag = e.field(u8)
@@ -954,6 +963,17 @@ describe("a struct", () => {
       [() => struct({ fields: { b: u8, 1: u8 } }), /its order is lost/],
       [() => struct({ fields: { a: array(array(u8), { length: 2 }) } }), /a does not say where it/],
       [() => struct({ size: 1, fields: { a: u16 } }), /a ends at 2, but its struct at 1/],
+      // Whatever its bytes hold
+      [
+        () =>
+          struct((e) => {
+            const n = e.field(u8)
+            const text = e.field(utf8, { size: n })
+            const more = e.field((get) => (get(n) ? u8 : none))
+            return { size: 2, fields: { n, text, more, end: u16 } }
+          }),
+        /end ends at 3 or after, but its struct at 2/,
+      ],
       [() => struct({ size: 4, fields: { a: bytes.at(0) } }), /a does not say where it ends/],
       // @ts-expect-error not a type
       [() => struct({ fields: { a: "u8" } }), /a has no type/],
@@ -1566,11 +1586,18 @@ describe("an optional field", () => {
           }),
         /a is optional, so other fields cannot say/,
       ],
+      [
+        () => struct((e) => ({ fields: { a: e.optional(sequence(u8, { length: 1 })) } })),
+        /its size must be known before/,
+      ],
     ] as const) {
       expect(wrong).toThrow(message)
     }
-    const Unknown = struct((e) => ({ fields: { a: e.optional(sequence(u8, { length: 1 })) } }))
-    expect(() => Unknown.view(bytesOf(1))).toThrow(/its size must be known before/)
+    // A class can be optional too, though it is a function
+    const Point = struct({ fields: { x: u8, y: u8 } })
+    const Maybe = struct((e) => ({ fields: { id: u8, at: e.optional(Point) } }))
+    expect(Maybe.read(bytesOf(1))).toEqual({ id: 1, at: undefined })
+    expect(Maybe.read(bytesOf(1, 2, 3))).toEqual({ id: 1, at: { x: 2, y: 3 } })
   })
 })
 

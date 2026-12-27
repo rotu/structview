@@ -14,8 +14,7 @@ export const FIELD: unique symbol = Symbol("structview.field")
 /** What a type has, and a field does not */
 export const TYPE: unique symbol = Symbol("structview.type")
 
-/** @template D What its type is */
-export interface FieldInfo<D> {
+export interface FieldInfo {
   readonly plan: Plan
   /** Where it starts in its struct. Without one, where the field before it ends. */
   readonly at?: number | undefined
@@ -25,27 +24,23 @@ export interface FieldInfo<D> {
   readonly align?: number | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
   readonly owner?: object | undefined
-  /** Whether it takes all that its struct has after the field before it */
-  readonly isRest?: boolean | undefined
   /** Gives its type, in place of `plan`, from the fields before it */
   readonly choose?: Hook | undefined
-  /** For TypeScript alone: it is not there */
-  readonly known?: D
 }
 export type Hook = (...args: any[]) => unknown
 
 /** A number that a field, or something in its type, takes from another field */
 export interface Link {
   readonly says: "at" | "to" | "size" | "length" | "stride"
-  readonly number: FieldInfo<unknown>
+  readonly number: FieldInfo
 }
 
 /** What can be said of a type. Each takes some of it. */
 export interface Params {
   readonly size?: number | undefined
   /** This and `stride` can be another field, of the struct that the list is for */
-  readonly length?: number | FieldInfo<unknown> | undefined
-  readonly stride?: number | FieldInfo<unknown> | undefined
+  readonly length?: number | FieldInfo | undefined
+  readonly stride?: number | FieldInfo | undefined
   /** What the stride is a multiple of, if that is not said */
   readonly align?: number | undefined
 }
