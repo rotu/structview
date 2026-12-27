@@ -71,9 +71,9 @@ function scalarField<T>(
   decode: ScalarType<T>["decode"],
   encode: ScalarType<T>["encode"],
 ): ScalarField<T> {
-  // A method of an object literal, so that the function is named after the type (`u8.name`)
+  // A member of an object literal, so that the function is named after the type (`u8.name`)
   const field = {
-    [name](fieldOffset: number): StructPropertyDescriptor<T> {
+    [name]: (fieldOffset: number): StructPropertyDescriptor<T> => {
       checkInteger(fieldOffset, "fieldOffset", 0)
       return scalarAccessors(decode, encode, fieldOffset, DATAVIEW, OFFSET)
     },

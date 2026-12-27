@@ -8,7 +8,9 @@
     "reportUnusedDisableDirectives": "error"
   },
   "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "jsPlugins": ["./scripts/lint.ts"],
   "rules": {
+    "structview/arrow-members": "warn",
     "import/no-relative-parent-imports": "warn",
     "no-console": "error"
   },

@@ -301,7 +301,7 @@ test("typedArray", () => {
 test("getter-only properties inferred as readonly", () => {
   class S extends defineStruct({
     y: {
-      get() {
+      get: () => {
         return 42
       },
     },
@@ -330,31 +330,31 @@ test("a property's type follows its descriptor", () => {
   class S extends defineStruct({
     both: {
       get: () => 1,
-      set(value: number) {
+      set: (value: number) => {
         last = value
       },
     },
     wider: {
       get: () => "a",
-      set(value: string | number) {
+      set: (value: string | number) => {
         last = value
       },
     },
     other: {
       get: () => new Date(0),
-      set(value: number) {
+      set: (value: number) => {
         last = value
       },
     },
     setOnly: {
-      set(value: number) {
+      set: (value: number) => {
         last = value
       },
     },
     constant: { value: 1 },
     variable: { value: 1 as number, writable: true },
     method: {
-      value(): number {
+      value: (): number => {
         return 2
       },
     },
