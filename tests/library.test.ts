@@ -297,7 +297,7 @@ describe("a type", () => {
   })
 
   test("a struct that says itself where it ends can be given the size that has to be", () => {
-    const S = struct({ fields: { text: Text.at(0, { size: 3 }), end: u8 } })
+    const S = struct({ fields: { text: Text.at(0, { size: 3 }), end: u8.at(3) } })
     expect(S.encode({ text: { text: "AB" }, end: 9 })).toEqual(bytesOf(2, 65, 66, 9))
     expect(S.read(bytesOf(2, 65, 66, 9))).toMatchObject({ text: { text: "AB" }, end: 9 })
     expect(() => S.view(bytesOf(1, 65, 66, 9)).text).toThrow(
@@ -450,9 +450,9 @@ describe("a struct", () => {
   })
   const encoded = bytesOf(4, 0, 0, 0, 84, 69, 88, 84, 104, 0xc3, 0xa9, 121)
 
-  test("has its fields in order, but for those that say where they are, and ends where the last does", () => {
+  test("has its fields in order, but for those that say where they are, and ends where the last of all does", () => {
     const Header = struct({
-      fields: { kind: u8, length: u16, name: utf8.at(3, { size: 3 }), Point },
+      fields: { Point: Point.at(6), kind: u8, length: u16, name: utf8.at(3, { size: 3 }) },
     })
     const bytes = bytesOf(1, 2, 0, 97, 98, 99, 3, 4)
     const value = { kind: 1, length: 2, name: "abc", Point: { x: 3, y: 4 } }
@@ -463,7 +463,34 @@ describe("a struct", () => {
     expect(array(Header).view(new Uint8Array(16)).length).toBe(2)
     // There can be holes, and fields that overlap; and a size can leave one at the end
     const S = struct({ size: 9, fields: { a: u32, low: u8.at(0), b: u8.at(6), c: u8 } })
-    expect(S.read(bytesOf(1, 2, 0, 0, 0, 0, 3, 4, 5))).toEqual({ a: 513, low: 1, b: 3, c: 4 })
+    const read = S.read(bytesOf(1, 2, 0, 0, 5, 0, 3, 4, 5))
+    expect(read).toEqual({ a: 513, low: 1, b: 3, c: 5 })
+    expect(Object.keys(read)).toEqual(["a", "low", "b", "c"])
+  })
+
+  test("a number with a place can be of any other field, wherever each is declared", () => {
+    const S = struct((e) => {
+      const size = e.field(u8, { at: 1 })
+      const data = e.field(bytes, { size })
+      const word = e.field(u16)
+      e.layout(e.seq(word, data))
+      return { fields: { data, word, size } }
+    })
+    const encoded = bytesOf(7, 2, 5, 6)
+    expect(S.encode({ data: bytesOf(5, 6) })).toEqual(bytesOf(0, 2, 5, 6))
+    expect(S.read(encoded)).toEqual({ data: bytesOf(5, 6), word: 0x207, size: 2 })
+    // One whose place is in the bytes is found after those that follow each other
+    const by = (isLater: boolean) =>
+      struct((e) => {
+        const [at, first] = [e.field(u8), e.field(u8)]
+        const size = e.field(u8, { at })
+        const data = e.field(bytes, isLater ? { at: 2, size } : { size })
+        return { fields: { at, first, size, data } }
+      })
+    const data = bytesOf(8, 9)
+    expect(by(true).read(bytesOf(4, 0, 8, 9, 2))).toEqual({ at: 4, first: 0, size: 2, data })
+    expect(by(true).encode({ at: 4, data })).toEqual(bytesOf(4, 0, 8, 9, 2))
+    expect(() => by(false)).toThrow(/^data: It must be after size, which is read first/)
   })
 
   test("a number that says a size can have others between them, and is written from what it is of", () => {
@@ -522,9 +549,23 @@ describe("a struct", () => {
     expect(S.encode({ kind: 1, data: bytesOf(5, 6), tail: 9 })).toEqual(bytesOf(1, 4, 5, 6, 9))
     expect(S.read(bytesOf(1, 3, 5, 9))).toEqual({ kind: 1, end: 3, data: bytesOf(5), tail: 9 })
     expect(() => S.read(bytesOf(1, 1, 5, 9))).toThrow(/data: The size of .* is -1/)
-    // The struct ends where the last one does, and another cannot be past that
-    const Over = struct(() => ({ fields: { wide: u32.at(0), low: u8.at(0), text: Text } }))
-    expect(() => Over.view(bytesOf(1, 0, 2, 3))).toThrow(/wide: It ends at 4, but .* at 2/)
+    // The struct ends where the last of them does, if that has a place too
+    const Over = struct(() => ({ fields: { wide: u32.at(0), text: Text } }))
+    expect(Over.read(bytesOf(1, 65, 2, 3))).toMatchObject({ text: { text: "A" } })
+    expect(Over.measure(bytesOf(1, 65))).toBe(4)
+    expect(Over.measure(bytesOf(4, 65))).toBe(5)
+    const Mixed = struct({ fields: { word: u16, text: Text.at(3), low: u8.at(1), next: u8 } })
+    expect(Mixed.read(bytesOf(1, 2, 9, 1, 65))).toEqual({
+      word: 0x201,
+      text: { n: 1, text: "A" },
+      low: 2,
+      next: 9,
+    })
+    const Short = struct((e) => {
+      const at = e.field(u8)
+      return { size: 2, fields: { at, far: e.field(u8, { at }) } }
+    })
+    expect(() => Short.view(bytesOf(2, 0, 3))).toThrow(/far: .* needs 1 bytes, but only 0/)
   })
 
   test("is a type like any other, with the same size if its fields have", () => {
@@ -651,13 +692,19 @@ describe("a struct", () => {
       const size = e.field(u8)
       const at = e.field(u8)
       const placed = e.field(sequence(Text, { until: () => true }), { size, at, align: 4 })
-      return { fields: { at, size, placed, tail: u8 } }
+      return { fields: { at, size, placed, next: u8 } }
     })
     const placed = [{ n: 1, text: "A" }]
-    expect(S.encode({ placed, tail: 9 })).toEqual(bytesOf(2, 4, 1, 65, 0, 0, 9))
-    expect(S.encode({ at: 3, placed, tail: 9 })).toEqual(bytesOf(3, 4, 0, 1, 65, 0, 0, 9))
-    expect(S.read(bytesOf(3, 4, 0, 1, 65, 0, 0, 9))).toEqual({ at: 3, size: 4, placed, tail: 9 })
+    // If nothing says where it is, that is after all the others
+    expect(S.encode({ placed, next: 9 })).toEqual(bytesOf(3, 4, 9, 1, 65, 0, 0))
+    expect(S.encode({ at: 4, placed, next: 9 })).toEqual(bytesOf(4, 4, 9, 0, 1, 65, 0, 0))
+    expect(S.read(bytesOf(4, 4, 9, 0, 1, 65, 0, 0))).toEqual({ at: 4, size: 4, placed, next: 9 })
     expect(() => S.read(bytesOf(9, 4, 0, 1))).toThrow(/only 0 are left/)
+    const Two = struct((e) => {
+      const [a, b] = [e.field(u8), e.field(u8)]
+      return { fields: { a, x: e.field(u16, { at: a }), b, y: e.field(u8, { at: b }) } }
+    })
+    expect(Two.encode({ x: 1, y: 2 })).toEqual(bytesOf(2, 4, 1, 0, 2))
     // Both from the start, whichever is said first
     const T = struct((e) => {
       const [at, end] = [e.field(u8), e.field(u8)]
@@ -1225,7 +1272,7 @@ describe("a layout", () => {
     expect(() => Text.encode({ n: 2 } as never)).toThrow(/n: It is not a member/)
     // Something in it is wrong that has no name
     expect(check(Text.view(bytesOf(9, 0)))).toEqual([""])
-    // Those with a place of their own need not be in it, and do not say where the struct ends
+    // Those with a place of their own are not in it, and can be past it
     const Apart = struct((e) => {
       const a = e.field(u8)
       const b = e.field(u16)
@@ -1233,6 +1280,13 @@ describe("a layout", () => {
       return { fields: { 1: a, b, low: u8.at(0) } }
     })
     expect(Apart.read(bytesOf(1, 2, 3))).toEqual({ 1: 3, b: 0x201, low: 1 })
+    expect(() =>
+      struct((e) => {
+        const [a, b] = [e.field(u8), e.field(u8, { at: 4 })]
+        e.layout(e.seq(a, b))
+        return { fields: { a, b } }
+      }),
+    ).toThrow(/b has a place of its own, so it cannot be in the layout/)
   })
 
   test("has each field in one place, and is said once", () => {
@@ -1493,19 +1547,11 @@ describe("fields in parallel", () => {
     })
     expect(() => Over.encode({ data: "AB" })).toThrow(/^data: It does not hold what it is given/)
     const Moved = struct((e) => {
-      const [at, to] = [e.field(u8), e.field(u8)]
-      const data = e.field(utf8, { at, to })
-      e.layout(e.seq(at, to, data))
-      return { fields: { at, to, data, other: u8.at(0) } }
+      const [a, b] = [e.field(u8), e.field(u8)]
+      return { fields: { a, b, x: e.field(u16, { at: a }), y: e.field(u8, { at: b }) } }
     })
-    expect(() => Moved.encode({ data: "AB", other: 3 })).toThrow(/data: It is not where it is read/)
-    // What is after a field that starts before others is over those
-    const Back = struct((e) => {
-      const [at, n] = [e.field(u8), e.field(u8)]
-      const first = e.field(u8, { at })
-      return { fields: { at, n, first, data: e.field(bytes, { size: n }), last: u8 } }
-    })
-    expect(() => Back.encode({ last: 1 })).toThrow(/last: .* needs 1 bytes, but only 0 are left/)
+    expect(Moved.encode({ x: 1, y: 9 })).toEqual(bytesOf(2, 4, 1, 0, 9))
+    expect(() => Moved.encode({ x: 1, b: 0, y: 1 })).toThrow(/x: It is not where it is read/)
   })
 
   test("can be groups of others, and lists by a number outside", () => {

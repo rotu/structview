@@ -29,7 +29,7 @@ export const { Point, Text, Shape } = namespace(
       const count = e.field(u8)
       const points = e.field(array(Point, { length: count }))
       return {
-        fields: { magic: constant(u16, 0x5348), count, origin: Point.at(4), points, name: Text },
+        fields: { magic: constant(u16, 0x5348), count, points, name: Text },
       }
     })
     return { Point, Text, Shape }
@@ -49,7 +49,9 @@ A layout cannot be used as a type, or a type as a layout: both are errors, in Ty
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
-**Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. What is the same in every struct is worked out once, when it is declared, and is not again for each view. So a place is known then, unless something before it has a size that its bytes say.
+**Each field starts where the one written before it ends.** What is the same in every struct is worked out once, when it is declared, and is not again for each view. So a place is known then, unless something before it has a size that its bytes say.
+
+**A field with an `at` is where that says, and moves no other.** The others follow each other as if it were not there: in `{ a: u8, far: u8.at(8), b: u8 }`, `b` is right after `a`. It can overlap them, and leave holes. To have fields that follow one that has a place, put them in a struct and give that the place. The struct ends where the last of all its fields does.
 
 **A field says where it is, and how large.** That is its `at`, and a `size` if its type does not say it: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others). Nothing else is for a field to say.
 
@@ -112,7 +114,7 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 
 - **What `e` makes is one field, of that struct.** The function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(utf8, { size: 4 })` says more of it.
 - **It is of no other struct.** Each has its own `e`, so where one is declared inside another, it is plain whose field each one is. To put a field in a struct that it was not made for is an error, and so is to depend on one there, or to give one two names. That is what `e.field` is for: a `field` that belonged to nothing could be put in two structs, and would then say nothing of which one is meant.
-- **Where a field takes a number, it takes a field that holds one,** if that is before it. It can be any number of fields before, and cross others of the same kind. More than one can take the same.
+- **Where a field takes a number, it takes a field that holds one,** if that has its place already. Those whose `at` is a number, and of which nothing else is said, have theirs first, then those that follow each other, and last the others with an `at`. So it does not matter which is declared first. More than one can take the same.
 
   |  | What the number says |
   | --- | --- |
@@ -121,7 +123,7 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
   | `{ at: offset }` | where it starts, from the start of the struct |
 
 - **It works both ways.** When a struct is read, the number says how large the other field is. When one is made, it is written from what that is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If neither is, it is 0. So a header whose `to` says where its options end needs one of them, if only `options: []`. If two fields take the same number, they have to agree.
-- **A place that is given is used,** as it is not known from what is there. Otherwise it is where the field before ends.
+- **A place that is given is used,** as it is not known from what is there. Otherwise the field is put after all that is placed before it, and its place is written.
 - **A list takes them too,** as its `length` or its `stride`, wherever it is. So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
 
   ```ts
@@ -135,7 +137,7 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 - **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
 - **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
-- **What is wrong with it is found when it is declared:** a number that is not in the struct, or comes after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
+- **What is wrong with it is found when it is declared:** a number that is not in the struct, or has its place after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
 
 **A field's type can depend on the fields before it.** Then `e.field` is given a function, in place of a type:
 
@@ -185,7 +187,7 @@ const Message = struct((e) => {
 - **It is called, and not part of what the function gives,** since TypeScript has no use for it. It is called once.
 - **`e.seq` is for fields one after another, and `e.par` for fields in parallel,** which start at the same place. What is after those starts where the longest ends. Each takes fields, and other layouts: `e.par(plain, e.seq(heading, results))`.
 - **A field has one place,** so to put one in a layout twice is an error.
-- **It has every field that a view has,** but for those that say where they are, with an `at` that is a number. Those can overlap others, and do not move them.
+- **It has every field that a view has,** but for those with an `at`. Those are where that says whatever the layout is, so one in a layout is an error.
 - **It can have fields that a view does not.** Such a field has no name, so it cannot be given a value. It is for a number that something else is written from. A `rest` cannot be one, or what is in it would be lost.
 
 ### Fields in parallel
@@ -410,6 +412,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | How many items a list has | **It is said in its type.** A field could say it too, for its list (last in `01d5b46`), so there were two ways to say one thing, and each took a copy of the type. |
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
+| Fields with an `at` | **They are no part of the layout.** One once moved those written after it (last in `6c44cfb`), so whether a field was where it said, or also said where others are, was for the order to tell. |
 | Where a struct ends | **Where its last field does,** or it says so, or its last field is the `rest`, or some are optional. A hole at the end is there only if a `size` says so. |
 | Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
 | Where the rules of a type are | **With the type.** Each step of finding where things are once had a case for each kind of type (last in `fe34c82`), and a struct worked out the numbers of the lists in it, and of those in them. |

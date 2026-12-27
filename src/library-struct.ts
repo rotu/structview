@@ -37,6 +37,7 @@ import {
 import {
   labelOf,
   Par,
+  isSaid,
   placesOf,
   Seq,
   type FieldsInfo,
@@ -92,13 +93,20 @@ export class StructPlan extends ViewedPlan {
   readonly entries: readonly Entry[]
   /** Where they are. Each stands for itself by its index. */
   readonly layout: Layout<number>
-  /** Those that say themselves where they are, and are not in the layout */
-  readonly apart: readonly number[]
-  /** What is always the same at the start of it: those fields, where they end, and what is after */
+  /** Those with an `at`, which are not in the layout: some have their places before it */
+  readonly before: readonly number[]
+  readonly after: readonly number[]
+  /** Those that a view has, as they were declared */
+  readonly members: readonly Entry[]
+  /**
+   * What is always the same at the start of it: those fields, where the layout is by then, and the
+   * rest of that
+   */
   readonly lead: {
     readonly parts: readonly Part[]
     readonly after: End
     readonly reach: number
+    readonly before: readonly number[]
     readonly rest: Layout<number>
   }
   /** Where each field is, if that is the same in every struct */
@@ -118,14 +126,9 @@ export class StructPlan extends ViewedPlan {
   /** @param owner For one that is given a function: what its fields were made for */
   constructor({ fields, size }: StructOptions, owner?: Owner) {
     super()
-    const { placed, layout, apart } = placesOf(fields, owner)
+    const { placed, layout, before, after } = placesOf(fields, owner)
     /** Which of them depend on what the bytes hold: what is after those has no place yet */
-    const isFree = placed.map(
-      ({ info: { choose, at, size, to, plan } }) =>
-        choose !== undefined ||
-        [at, size, to].some((from) => typeof from === "object") ||
-        plan.numbers.length > 0,
-    )
+    const isFree = placed.map(({ info }) => isSaid(info))
     /** The size of a field, if nothing but its type or itself says it */
     const sizeAt = ({ plan, size: own }: FieldInfo) =>
       typeof own === "number" ? own : plan.fixedSize
@@ -148,8 +151,9 @@ export class StructPlan extends ViewedPlan {
       const isKnown = from.at !== undefined && size !== undefined && !isFree[item]
       return { at: isKnown ? least : undefined, least }
     }
-    const { at: last } = place(layout, { at: 0, least: 0 })
-    for (const index of apart) place(index, { at: 0, least: 0 })
+    const ends = [layout, ...before, ...after].map((item) => place(item, { at: 0, least: 0 }))
+    const isKnown = ends.every(({ at }) => at !== undefined)
+    const last = isKnown ? Math.max(...ends.map(({ least }) => least)) : undefined
     const entries: Entry[] = []
     const made = new Map<FieldInfo, Entry>()
     for (const [index, field] of placed.entries()) {
@@ -184,8 +188,10 @@ export class StructPlan extends ViewedPlan {
     const extents = entries.flatMap(({ extent }) => extent ?? [])
     this.entries = entries
     this.layout = layout
-    this.lead = leadOf(layout, entries)
-    this.apart = apart
+    this.lead = leadOf(layout, before, entries)
+    this.before = before
+    this.after = after
+    this.members = Object.keys(fields).map((name) => entries.find((e) => e.name === name)!)
     this.extents = extents.length === entries.length ? extents : undefined
     this.hasOptional = entries.some((e) => e.isOptional)
     this.isOpen = this.hasOptional || entries.some((e) => e.isRest)
@@ -268,10 +274,9 @@ export class StructPlan extends ViewedPlan {
 
   protected makeViews(): ViewType {
     class View extends Struct {}
-    for (const e of this.entries) {
-      if (e.name === undefined) continue
+    for (const e of this.members) {
       const member = { ...memberOf(e), enumerable: true, configurable: true }
-      Object.defineProperty(View.prototype, e.name, member)
+      Object.defineProperty(View.prototype, e.name!, member)
     }
     const { prototype } = View
     const Maker = framedMaker(prototype)
@@ -305,18 +310,29 @@ function numberFor(
   throw new TypeError(`It must be after ${labelOf(later)}, which is read first`)
 }
 
-function leadOf(layout: Layout<number>, entries: readonly Entry[]): StructPlan["lead"] {
-  const parts: Part[] = []
+function leadOf(
+  layout: Layout<number>,
+  before: readonly number[],
+  entries: readonly Entry[],
+): StructPlan["lead"] {
   const items = layout instanceof Seq ? layout.items : [layout]
-  for (const item of items) {
-    const e = typeof item === "number" ? entries[item]! : undefined
-    // Fields are in the order of the layout, so these are the first
-    if (e?.extent === undefined) break
-    parts.push(e.extent)
+  const parts: Part[] = []
+  // They have their places in this order
+  for (const item of [...before, ...items]) {
+    const extent = typeof item === "number" ? entries[item]!.extent : undefined
+    if (extent === undefined) break
+    parts.push(extent)
   }
-  const end = parts.at(-1)?.end ?? 0
+  const count = Math.max(0, parts.length - before.length)
+  const end = count === 0 ? 0 : parts.at(-1)!.end
   const reach = Math.max(0, ...parts.map((part) => part.end))
-  return { parts, after: { end, there: end }, reach, rest: new Seq(items.slice(parts.length)) }
+  return {
+    parts,
+    after: { end, there: end },
+    reach,
+    before: before.slice(parts.length),
+    rest: new Seq(items.slice(count)),
+  }
 }
 
 /** @param end Where it ends, or the least that can be */
@@ -426,13 +442,13 @@ class Placing implements StructFrame {
     const { plan: struct, parts } = this
     const { entries, extents } = struct
     if (this.#filling !== undefined) checkMembers(struct, this.#filling)
-    const { end } = this.#placeFields()
+    this.#placeFields()
     if (this.#size === undefined && struct.isOpen) {
       // Now that it is known how large it is, so is which fields are there
       const { dataView, byteOffset } = this
       return new Placing(struct, dataView, byteOffset, this.#reach, this.#most, this.#filling).run()
     }
-    this.byteLength = this.#size ?? end
+    this.byteLength = this.#size ?? this.#reach
     for (const e of this.byteLength < this.#reach && extents === undefined ? entries : []) {
       const part = parts[e.index]
       if (part === undefined || part.end <= this.byteLength) continue
@@ -461,12 +477,23 @@ class Placing implements StructFrame {
     }
   }
 
-  /** Give all of them their places, and say where the last of the layout ends */
-  #placeFields(): End {
+  /** Give all of them their places */
+  #placeFields(): void {
+    const { layout, before, after, lead } = this.plan
+    const start = { end: 0, there: 0 }
     try {
-      const end = this.#placeLayout()
-      for (const index of this.plan.apart) this.#placeAll(index, { end: 0, there: 0 })
-      return end
+      // One that does not fit is an error, which that finds
+      if (this.#filling !== undefined || this.byteLength < lead.reach) {
+        for (const index of before) this.#placeAll(index, start)
+        this.#placeAll(layout, start)
+      } else {
+        for (let i = 0; i < lead.parts.length; i++) this.parts[i] = lead.parts[i]
+        this.#reach = lead.reach
+        for (const index of lead.before) this.#placeAll(index, start)
+        this.#placeAll(lead.rest, lead.after)
+      }
+      // One whose place is not said is after all that is there
+      for (const index of after) this.#placeAll(index, { end: this.#reach, there: this.#reach })
     } catch (error) {
       throw tell(error, () => this.#pathOf(this.#now!))
     }
@@ -477,15 +504,6 @@ class Placing implements StructFrame {
   #pathOf(e: Entry): string {
     if (this.#filling === undefined) return this.plan.labelOf(e)
     return inside(this.#filling.path, labelOf(e))
-  }
-  #placeLayout(): End {
-    const { layout, lead } = this.plan
-    // One that does not fit is an error, which that finds
-    if (this.#filling !== undefined || this.byteLength < lead.reach)
-      return this.#placeAll(layout, { end: 0, there: 0 })
-    for (let i = 0; i < lead.parts.length; i++) this.parts[i] = lead.parts[i]
-    this.#reach = lead.reach
-    return this.#placeAll(lead.rest, lead.after)
   }
   /**
    * Give the fields of a layout their places
@@ -688,11 +706,7 @@ class Placing implements StructFrame {
       return plan.place(this, at, left, plan.shape(FITTING, own, scope), own)
     }
     if (typeof start === "object") {
-      const from = this.#number(e, "at", start, plan, own && at)
-      if (own !== undefined && from !== undefined && from < end) {
-        throw new RangeError(`It is to start at ${from}, before the last ends at ${end}`)
-      }
-      at = from ?? at
+      at = this.#number(e, "at", start, plan, own && at) ?? at
     }
     const left = this.#left(at)
     /** The number that says how large it is, or where it ends */

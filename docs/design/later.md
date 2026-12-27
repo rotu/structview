@@ -102,11 +102,12 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 2. **What a checksum covers.** A function that computes one has a view, and its bytes. Where a field after a part of variable size starts, it has to work out again. The library could give the places of the fields.
 3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. Proposed: a function of a basic type that finds how many bytes its value takes. That could be for numbers of a variable size too, and for a text whose size is right before it, which would make a list of those read as `["a", "bc"]`.
-5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
+5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are in parallel, so what follows them is after that byte:
 
    ```ts
-   version: bits(u8, { from: 4, count: 4 }).at(0),
-   ihl: bits(u8, { from: 0, count: 4 }).at(0),
+   const version = e.field(bits(u8, { from: 4, count: 4 }))
+   const ihl = e.field(bits(u8, { from: 0, count: 4 }))
+   e.layout(e.seq(e.par(version, ihl), length))
    ```
 
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.

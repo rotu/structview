@@ -159,12 +159,21 @@ export interface Placed {
 /** What a field is called in errors */
 export const labelOf = ({ name, info }: Placed): string => name ?? nameOf(info.plan)
 
+/** Whether other fields say where something is, or how large, or what */
+export const isSaid = ({ choose, at, size, to, plan }: FieldInfo): boolean =>
+  choose !== undefined ||
+  [at, size, to].some((from) => typeof from === "object") ||
+  plan.numbers.length > 0
+
 /** Where the fields of a struct are, each of which is its index in `placed` */
 export interface Places {
+  /** In the order that they have their places */
   readonly placed: readonly Placed[]
   readonly layout: Layout<number>
-  /** Those that say themselves where they are, and are not in the layout */
-  readonly apart: readonly number[]
+  /** Those with an `at` that nothing else is said of, so they can be read before the layout */
+  readonly before: readonly number[]
+  /** The others with an `at`: they can go by any field that is in the layout */
+  readonly after: readonly number[]
 }
 
 function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo {
@@ -191,19 +200,9 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     const first = views.find((other) => other.info === info)!
     if (first.name !== name) throw new TypeError(`${name} is the same field as ${first.name}`)
   }
-  const declared = owner?.layout
-  if (declared === undefined) {
-    for (const { name, info } of views) {
-      // JavaScript puts these first, wherever they are written
-      if (info.at === undefined && /^(0|[1-9]\d*)$/.test(name)) {
-        throw new TypeError(`${name} is a number, so its order is lost`)
-      }
-    }
-    const layout = new Seq(views.map((_, i) => i))
-    checkRest(layout, views, true)
-    return { placed: views, layout, apart: [] }
-  }
-  const placed: Placed[] = []
+  const isEarly = ({ info }: Placed) => typeof info.at === "number" && !isSaid(info)
+  const placed: Placed[] = views.filter(isEarly)
+  const before = placed.map((_, i) => i)
   const take = (item: Layout<FieldsInfo[string]>, isInPar: boolean): Layout<number> => {
     if (item instanceof Seq) return new Seq(item.items.map((each) => take(each, isInPar)))
     if (item instanceof Par) return new Par(item.items.map((each) => take(each, true)))
@@ -214,6 +213,9 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     const view = views.find((other) => other.info === info)
     const name = view?.name ?? nameOf(info.plan)
     checkOwner(info, name)
+    if (info.at !== undefined) {
+      throw new TypeError(`${name} has a place of its own, so it cannot be in the layout`)
+    }
     if (placed.some((other) => other.info === info)) {
       throw new TypeError(`${name} is one field, but it has two places in the layout`)
     }
@@ -224,14 +226,21 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     placed.push({ name: view?.name, info, isOptional: view?.isOptional === true, isRest, isInPar })
     return placed.length - 1
   }
-  const layout = take(declared, false)
+  const flow = views.filter(({ info }) => info.at === undefined)
+  let layout: Layout<number>
+  if (owner?.layout === undefined) {
+    // JavaScript puts these first, wherever they are written
+    const lost = flow.find(({ name }) => /^(0|[1-9]\d*)$/.test(name))
+    if (lost !== undefined) throw new TypeError(`${lost.name} is a number, so its order is lost`)
+    layout = new Seq(flow.map((field) => placed.push(field) - 1))
+  } else {
+    layout = take(owner.layout, false)
+    const missing = flow.find(({ info }) => !placed.some((other) => other.info === info))
+    if (missing !== undefined) throw new TypeError(`${missing.name} is not in the layout`)
+  }
   checkRest(layout, placed, true)
-  const others = views.filter(({ info }) => !placed.some((other) => other.info === info))
-  const apart = others.map((field) => {
-    if (field.info.at === undefined) throw new TypeError(`${field.name} is not in the layout`)
-    return placed.push(field) - 1
-  })
-  return { placed, layout, apart }
+  const late = views.filter((field) => field.info.at !== undefined && !isEarly(field))
+  return { placed, layout, before, after: late.map((field) => placed.push(field) - 1) }
 }
 
 /** @param isLast Whether nothing comes after it */

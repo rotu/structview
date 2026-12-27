@@ -431,8 +431,9 @@ type FieldGroup = { readonly [name: string]: AnyField }
 /** What declares a struct */
 interface StructDeclaration<F> {
   /**
-   * What a view of it has, by name. Each starts where the one written before it ends, unless it has
-   * an `at`, or `layout` places them. They can overlap, and bytes that are in none are left alone.
+   * What a view of it has, by name. Each starts where the one written before it ends, or `layout`
+   * says where. One with an `at` is there, and moves no other. They can overlap, and bytes that are
+   * in none are left alone.
    */
   readonly fields: F
   /** Its size in bytes, if that is not where the last field ends */
@@ -508,7 +509,7 @@ export interface FieldMaker {
   /**
    * Says where the fields are, if that is not one after another in the order of `fields`. It can
    * have fields that those do not, so that a view does not have them either. It has all of those,
-   * but for any with an `at`. It is called once.
+   * but none with an `at`. It is called once.
    *
    * @example
    *   e.layout(e.seq(kind, e.par(code, ratio), sum))
