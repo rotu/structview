@@ -187,7 +187,7 @@ Profile.read(bytes) // of 12 bytes: it has a mounting, and no heading
 | A view of it has | an iterator, `length`, and `item(i)` | an iterator |
 
 - **An array's stride is the size of its items,** unless it is said: for the padded rows of an image, or for WGSL, where a `vec3f` takes 12 bytes and an array has one every 16. Items without a size of their own need it said.
-- **Without a `length`, both take as many items as fill their size.** One that does not divide evenly is an error, and so is an item that is cut off.
+- **Without a `length`, both take as many items as fill their size.** One that does not divide evenly is an error, and so is an item that is cut off. Such a list is not a whole type by itself, as [an open struct](#open-structs) is not: it has no `encode`, `viewPrefix` or `measure`. To make one alone, say how many it has: `array(u16, { length: values.length }).encode(values)`. In a struct, a field that says its size or its length is still written from it, as a list's value says how many items it has.
 - **A list of bytes is usually better as `bytes`,** which reads as a `Uint8Array`.
 - **An array is a sequence that can do more,** so code that takes a sequence takes an array too.
 - **Whether items can be set is apart from both.** `setItem` and `set` are there only for values that can be written and are not fixed, on the view and in its type. Structs and lists are changed in place, through what the iterator gives.
@@ -265,7 +265,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.view(bytes)`, or `new` | bytes | a view | shows the bytes as they are, and changes them |
 | `Packet.read(bytes)` | bytes | a value | plain objects and arrays, that nothing done to the bytes changes |
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
-| `Packet.encode(value)` | a value | new bytes | as `write` does, for one that is not [open](#open-structs) |
+| `Packet.encode(value)` | a value | new bytes | as `write` does, for one that says where it ends |
 
 - **Structs and lists can be viewed, read and written.** A field whose type has no `set` is left out of what is written, and stays 0 unless another field is in the same bytes: to give it a value is an error. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.

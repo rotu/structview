@@ -206,14 +206,13 @@ export interface Measurer {
    * How many bytes the one at the start of `source` takes. They need not all be there: if there are
    * too few to tell, this is more than there are, and with that many it can tell more.
    *
-   * @throws {RangeError} If it does not say where it ends, or a size or an offset read from
-   *   `source` is not a non-negative integer
+   * @throws {RangeError} If a size or an offset read from `source` is not a non-negative integer
    */
   measure(source: StructSource): number
 }
 
 /** Makes views of a type: they show the bytes as they are, and change them */
-export interface Viewer<View> extends Measurer {
+export interface Viewer<View> {
   /**
    * A view of `source`, which must hold exactly one
    *
@@ -221,11 +220,14 @@ export interface Viewer<View> extends Measurer {
    *   is not a non-negative integer
    */
   view(source: StructSource): View
-  /**
-   * As `view`, for the start of a `source` that may hold more
-   *
-   * @throws {RangeError} Also if it does not say where it ends
-   */
+}
+
+/**
+ * What a type has if it says itself where it ends. One that does not can only be found in bytes
+ * that hold no more, and made in bytes that are there: something else has to say its size.
+ */
+export interface Whole<View> extends Measurer, ValueEncoder<Assignable<View>> {
+  /** As `view`, for the start of a `source` that may hold more */
   viewPrefix(source: StructSource): View
 }
 
@@ -248,7 +250,7 @@ export interface StructClass<View> {
   readonly prototype: View
   view<T>(this: new (source: StructSource) => T, source: StructSource): T
 }
-/** What a struct type has if it says itself where it ends */
+/** As `Whole`, for a struct */
 interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
   viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
@@ -262,10 +264,7 @@ interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
    */
   alloc<T>(this: new (source: StructSource) => T, values?: Assignable<NoInfer<View>>): T
 }
-/**
- * What an open one has: its size is for something outside it to say, so it cannot be found in bytes
- * that hold more, or made from a value alone
- */
+/** What an open one has in place of that */
 interface OpenClass<View> {
   /** As that of a struct that is not open, of `size` bytes */
   alloc<T>(
@@ -276,12 +275,14 @@ interface OpenClass<View> {
 }
 
 type Values<View> = ValueReader<Plain<View>> & ValueWriter<Assignable<View>>
-type ListType<D extends Kind> = Type<D> &
+type ListType<D extends Kind, Open> = Type<D> &
   Viewer<D["reads"]> &
   Values<D["reads"]> &
-  ValueEncoder<Assignable<D["reads"]>>
-export type ArrayType<Item> = ListType<ArrayOf<Item>>
-export type SequenceType<Item> = ListType<SequenceOf<Item>>
+  ([Open] extends [false] ? Whole<D["reads"]> : {})
+/** @template Open Whether something else has to say where it ends: it has no `length` */
+export type ArrayType<Item, Open = false> = ListType<ArrayOf<Item>, Open>
+/** @template Open Whether something else has to say where it ends: it has no `length` or `until` */
+export type SequenceType<Item, Open = false> = ListType<SequenceOf<Item>, Open>
 /** @template Open Whether it is `open`, as it is too if it has fields that are `optional` */
 export type StructType<F, O = {}, Open = false> = Type<StructOf<F, O>> &
   StructClass<StructView<F, O>> &
@@ -351,6 +352,11 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
 // ---------------------------------------------------------------------------------------------
 // Types that are made of others
 
+type HasLength = Required<Length<Count>>
+type ArrayOptions = Length<Count> & Stride<Count> & { readonly align?: number }
+type Until<T> = { readonly until?: (item: Reads<NoInfer<T>>) => boolean }
+type SequenceOptions<T> = Length<Count> & Until<T>
+
 /**
  * Items of one type at equal distances, so that where each one is follows from its index. As many
  * as fill its place, unless its `length` says. The distance is the size of an item, unless its
@@ -366,11 +372,10 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
  * @param options.align What the stride is a multiple of, in place of a `stride`: the size of an
  *   item is rounded up to that
  */
-export const array = <T extends AnyType>(
-  item: T,
-  options: Length<Count> & Stride<Count> & { readonly align?: number } = {},
-): ArrayType<T> => {
-  return listOf(sayFields(new ArrayPlan(planOf(item)), options)) as never
+export function array<T extends AnyType>(item: T, options: ArrayOptions & HasLength): ArrayType<T>
+export function array<T extends AnyType>(item: T, options?: ArrayOptions): ArrayType<T, true>
+export function array(item: AnyType, options: ArrayOptions = {}): unknown {
+  return listOf(sayFields(new ArrayPlan(planOf(item)), options), options.length !== undefined)
 }
 
 /**
@@ -381,18 +386,22 @@ export const array = <T extends AnyType>(
  * @param options.length Its number of items, or a field that holds it, as for an array
  * @param options.until Whether an item is the last. It can run more than once.
  */
-export const sequence = <T extends AnyType>(
+export function sequence<T extends AnyType>(
   item: T,
-  {
-    until,
-    ...options
-  }: Length<Count> & {
-    readonly until?: (item: Reads<NoInfer<T>>) => boolean
-  } = {},
-): SequenceType<T> => {
+  options: SequenceOptions<T> & (HasLength | Required<Until<T>>),
+): SequenceType<T>
+export function sequence<T extends AnyType>(
+  item: T,
+  options?: SequenceOptions<T>,
+): SequenceType<T, true>
+export function sequence<T extends AnyType>(
+  item: T,
+  { until, ...options }: SequenceOptions<T> = {},
+): unknown {
   const plan = planOf(item)
   const isLast = until && ((list: Region, part: Part) => until(plan.get(list, part) as never))
-  return listOf(sayFields(new SequencePlan(plan, isLast), options)) as never
+  const saysEnd = (options.length ?? until) !== undefined
+  return listOf(sayFields(new SequencePlan(plan, isLast), options), saysEnd)
 }
 
 type FieldGroup = { readonly [name: string]: AnyField }
@@ -547,7 +556,7 @@ export function struct(
   Object.defineProperty(View, "name", { get: () => nameOf(plan), configurable: true })
   const own = {
     ...typeOf(plan),
-    ...offersOf(plan),
+    ...offersOf(plan, !plan.isOpen),
     view(this: typeof View, from: StructSource) {
       return new this(from)
     },
@@ -555,20 +564,18 @@ export function struct(
     alloc(this: typeof View, values?: object, size?: number) {
       return new this(allocate(plan, values, size, false))
     },
-    viewPrefix(this: typeof View, from: StructSource) {
-      const { dataView, byteOffset, byteLength } = locate(plan, from, false)
-      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
-    },
+    ...(!plan.isOpen && {
+      viewPrefix(this: typeof View, from: StructSource) {
+        const { dataView, byteOffset, byteLength } = locate(plan, from, false)
+        return new this({ buffer: dataView.buffer, byteOffset, byteLength })
+      },
+    }),
   }
   for (const key of Reflect.ownKeys(own)) {
-    if (plan.isOpen && NEEDS_END.has(key)) continue
     Object.defineProperty(View, key, { value: own[key as "view"], configurable: true })
   }
   return View
 }
-
-/** What only a struct that says where it ends has */
-const NEEDS_END: ReadonlySet<unknown> = new Set(["encode", "measure", "viewPrefix"])
 
 /** What makes the fields of one struct */
 const makerOf = (owner: object): FieldMaker =>
@@ -581,7 +588,10 @@ const makerOf = (owner: object): FieldMaker =>
     },
   }) as unknown as FieldMaker
 
-const listOf = (plan: ViewedPlan) => ({ ...typeOf(plan), ...offersOf(plan) })
+const listOf = (plan: ViewedPlan, saysEnd: boolean) => ({
+  ...typeOf(plan),
+  ...offersOf(plan, saysEnd),
+})
 /** What every type has */
 function typeOf(plan: Plan): object {
   return {
@@ -644,16 +654,21 @@ function regionOf(source: StructSource): Struct {
   return new Struct("buffer" in source ? source : { buffer: source })
 }
 
-interface Offered extends Viewer<Struct>, ValueWriter<unknown>, ValueEncoder<unknown> {
+interface Offered extends Viewer<Struct>, ValueWriter<unknown>, Partial<Whole<Struct>> {
   read(source: StructSource): any
 }
 
-function offersOf(plan: ViewedPlan): Offered {
-  const view = (source: StructSource, isExact: boolean) =>
-    plan.views.make(locate(plan, source, isExact))
-  return {
-    view: (source: StructSource) => view(source, true),
-    viewPrefix: (source: StructSource) => view(source, false),
+/** What a type is used by, and what it is too if it says where it ends */
+const offersOf = (plan: ViewedPlan, saysEnd: boolean): Offered => ({
+  view: (source: StructSource) => plan.views.make(locate(plan, source, true)),
+  read: (source: StructSource) => toObject(plan.views.make(locate(plan, source, true))),
+  write(target: StructSource, value: unknown) {
+    const bytes = structBytes(regionOf(target))
+    bytes.set(allocate(plan, value, bytes.length, true))
+  },
+  ...(saysEnd && {
+    encode: (value: unknown) => allocate(plan, value, undefined, true),
+    viewPrefix: (source: StructSource) => plan.views.make(locate(plan, source, false)),
     measure(source: StructSource): number {
       // A DataView of these bytes alone, so that it ends where they do
       const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
@@ -665,11 +680,5 @@ function offersOf(plan: ViewedPlan): Offered {
         throw error
       }
     },
-    read: (source: StructSource) => toObject(view(source, true)),
-    write(target: StructSource, value: unknown) {
-      const bytes = structBytes(regionOf(target))
-      bytes.set(allocate(plan, value, bytes.length, true))
-    },
-    encode: (value: unknown) => allocate(plan, value, undefined, true),
-  }
-}
+  }),
+})

@@ -5,10 +5,10 @@ import { check, update } from "#src/library-views.ts"
 import { be, le, type Tools } from "#src/library-tools.ts"
 import {
   namespace,
-  type ValueEncoder,
   type ValueReader,
   type ValueWriter,
   type Viewer,
+  type Whole,
 } from "#src/library.ts"
 import type {
   AnyField,
@@ -88,7 +88,7 @@ const packetValue = {
 
 /** A type that says where it ends, the bytes of one, and its value */
 type Case = readonly [
-  type: Viewer<Struct> & ValueReader<unknown> & ValueWriter<never> & ValueEncoder<never>,
+  type: Viewer<Struct> & ValueReader<unknown> & ValueWriter<never> & Whole<Struct>,
   bytes: Uint8Array,
   value: unknown,
 ]
@@ -364,7 +364,7 @@ describe("a type", () => {
         }
       }
     }
-    expect(() => array(u8).encode([1.5])).toThrow(RangeError)
+    expect(() => array(u8, { length: 1 }).encode([1.5])).toThrow(RangeError)
   })
 
   test("text does not hold what reads as its end", () => {
@@ -402,7 +402,9 @@ describe("a type", () => {
     // What it is in can be written, but for that
     expect(Hex.encode({})).toEqual(bytesOf(0))
     expect(() => Hex.encode({ a: "ff" })).toThrow(/^a: .* cannot be written/)
-    expect(() => array(Hex).encode([{ a: "ff" }])).toThrow(/^0\.a: .* cannot be written/)
+    expect(() => array(Hex, { length: 1 }).encode([{ a: "ff" }])).toThrow(
+      /^0\.a: .* cannot be written/,
+    )
   })
 })
 
@@ -431,7 +433,9 @@ describe("a type by itself", () => {
       fields: { tag: constant(u8, 7).at(0), n: u8.at(1), sum: u8.at(2) },
       finish: ({ n }) => ({ sum: 7 + n }),
     })
-    expect(array(Item).encode([{ n: 1 }, { n: 2 }])).toEqual(bytesOf(7, 1, 8, 7, 2, 9))
+    expect(array(Item, { length: 2 }).encode([{ n: 1 }, { n: 2 }])).toEqual(
+      bytesOf(7, 1, 8, 7, 2, 9),
+    )
   })
 
   test("does not give its name to the types it is made of", () => {
@@ -734,9 +738,40 @@ describe("a struct", () => {
     expect(() => S.read(bytesOf(1, 2, 1, 2, 3, 4))).toThrow(/stride of rows must be at least 2/)
   })
 
+  test("only a list that says where it ends can be made, or found, without being given its size", () => {
+    const isLast = (n: number) => n === 0
+    const whole = [
+      array(u8, { length: 2 }),
+      sequence(u8, { length: 2 }),
+      sequence(u8, { until: isLast }),
+    ]
+    for (const list of whole) {
+      expect(list.encode([1, 0])).toEqual(bytesOf(1, 0))
+      expect([...list.viewPrefix(bytesOf(1, 0, 3))]).toEqual([1, 0])
+      expect(list.measure(bytesOf(1, 0, 3))).toBe(2)
+    }
+    for (const list of [array(u8), array(u8, { stride: 1 }), sequence(u8)]) {
+      for (const name of ["encode", "viewPrefix", "measure"]) expect(name in list).toBe(false)
+      const bytes = new Uint8Array(2)
+      list.write(bytes, [1, 0])
+      expect(list.read(bytes)).toEqual([1, 0])
+    }
+    // @ts-expect-error it does not say how many
+    expect(() => array(u8, { stride: 1 }).encode([1])).toThrow(TypeError)
+    // @ts-expect-error nor does this
+    expect(() => sequence(u8).encode([1])).toThrow(TypeError)
+    // A field that says how large it is, or how many, is written from it
+    const Counted = struct((e) => {
+      const [count, size] = [e.field(u8), e.field(u8)]
+      const rest = e.field(array(u8), { size })
+      return { fields: { count, size, items: array(u8, { length: count }), rest } }
+    })
+    expect(Counted.encode({ items: [5], rest: [6, 7] })).toEqual(bytesOf(1, 2, 5, 6, 7))
+  })
+
   test("a list of what has no size needs no stride if it is empty", () => {
     expect(array(utf8).read(bytesOf())).toEqual([])
-    expect(array(utf8).encode([])).toEqual(bytesOf())
+    expect(array(utf8, { length: 0 }).encode([])).toEqual(bytesOf())
     expect(() => array(utf8).read(bytesOf(65))).toThrow(/does not say where it ends/)
   })
 
@@ -1071,8 +1106,6 @@ describe("a list", () => {
     // Items that take no bytes would never end
     const Nothing = struct({ size: 0, fields: {} })
     expect(() => sequence(Nothing).read(bytesOf(1))).toThrow(RangeError)
-    // It would take whatever follows it for its own
-    expect(() => Texts.viewPrefix(bytesOf(1, 65))).toThrow(/does not say where it ends/)
   })
 
   test("a sequence can end before its place does", () => {
@@ -1176,7 +1209,7 @@ describe("an open struct", () => {
     const S = struct({ size: 5, fields: { info: Info.at(1, { size: 4 }) } })
     expect(S.read(bytesOf(9, 1, 0, 3, 0))).toEqual({ info: value })
     expect(array(Info, { stride: 4 }).read(bytesOf(1, 0, 3, 0))).toEqual([value])
-    expect(array(Info, { stride: 4 }).encode([value])).toEqual(bytesOf(1, 0, 3, 0))
+    expect(array(Info, { length: 1, stride: 4 }).encode([value])).toEqual(bytesOf(1, 0, 3, 0))
     const alloc = Info.alloc({ id: 1 }, 3)
     expect(structBytes(alloc)).toEqual(bytesOf(1, 0, 0))
 
@@ -1220,7 +1253,9 @@ describe("an open struct", () => {
     })
     expect(To.encode({ end: 3, info: { id: 1 } })).toEqual(bytesOf(3, 1, 0))
     expect(() => To.encode({ info: { id: 1 } })).toThrow(/info does not say its size, so end must/)
-    expect(() => le.sequence(Info).encode([{ id: 1 }])).toThrow(/does not say where it ends/)
+    expect(() => le.sequence(Info, { length: 1 }).encode([{ id: 1 }])).toThrow(
+      /does not say where it ends/,
+    )
   })
 
   test("can have a field that takes the rest, and others that depend on how much there is", () => {
