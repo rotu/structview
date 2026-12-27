@@ -22,7 +22,7 @@ export const { Tcp, Options, Option } = namespace(
     const dataOffset = basic({
       size: 1,
       get: (dataView: DataView, at: number): number => (dataView.getUint8(at) >> 4) * 4,
-      set(dataView: DataView, at: number, value: number): void {
+      set: (dataView: DataView, at: number, value: number): void => {
         if (value % 4 !== 0 || value < 0 || 60 < value) {
           throw new RangeError(`A header is up to 15 words of 4 bytes, not ${value} bytes`)
         }

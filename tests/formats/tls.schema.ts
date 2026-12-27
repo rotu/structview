@@ -12,7 +12,7 @@ export const { ClientHello, Extension } = namespace(
       size: 3,
       get: (dataView: DataView, at: number): number =>
         dataView.getUint8(at) * 0x10000 + dataView.getUint16(at + 1),
-      set(dataView: DataView, at: number, value: number): void {
+      set: (dataView: DataView, at: number, value: number): void => {
         dataView.setUint8(at, value >>> 16)
         dataView.setUint16(at + 1, value)
       },

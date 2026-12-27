@@ -55,7 +55,7 @@ function int<T extends number | bigint>(name: string, type: ScalarType<T>): Basi
   return basic<T>({
     size: type.BYTE_LENGTH,
     get: (dataView, byteOffset) => type.decode(dataView, byteOffset),
-    set(dataView, byteOffset, value) {
+    set: (dataView, byteOffset, value) => {
       const isInteger = isBig ? typeof value === "bigint" : Number.isInteger(value)
       if (!(isInteger && min <= value && value <= max)) throwCannotHold(name, value)
       type.encode(dataView, byteOffset, value)
@@ -79,11 +79,11 @@ function encoded(value: unknown): Uint8Array {
 function text(name: string, endOf: (bytes: Uint8Array) => number): Basic<string> {
   return basic({
     sizeOf: (value: string) => encoded(value).length,
-    get(dataView: DataView, byteOffset: number, byteLength: number) {
+    get: (dataView: DataView, byteOffset: number, byteLength: number) => {
       const bytes = region(dataView, byteOffset, byteLength)
       return textDecoder.decode(bytes.subarray(0, endOf(bytes)))
     },
-    set(dataView: DataView, byteOffset: number, value: string, byteLength: number) {
+    set: (dataView: DataView, byteOffset: number, value: string, byteLength: number) => {
       const text = encoded(value)
       if (byteLength < text.length) {
         throw new RangeError(`The text is ${text.length} bytes, too long for ${byteLength}`)
@@ -112,7 +112,7 @@ function endOfCString(bytes: Uint8Array): number {
 const bytes = basic<Uint8Array>({
   /** The bytes themselves, to change in place */
   get: region,
-  set(dataView, byteOffset, value, byteLength) {
+  set: (dataView, byteOffset, value, byteLength) => {
     if (byteLength !== lengthOf(value)) {
       throw new RangeError(`It is ${byteLength} bytes, but its value is ${value.length}`)
     }

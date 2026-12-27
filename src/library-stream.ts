@@ -197,7 +197,7 @@ function chunksOf(source: ByteSource): AsyncIterator<Uint8Array> | Iterator<Uint
     const reader = source.getReader()
     return {
       next: () => reader.read() as Promise<IteratorResult<Uint8Array>>,
-      async return() {
+      return: async () => {
         await reader.cancel()
         reader.releaseLock()
         return { done: true, value: undefined }

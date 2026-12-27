@@ -543,7 +543,7 @@ describe("a struct", () => {
         return { fields: { n, sum: u8, data } }
       },
       {
-        finish({ n, data }) {
+        finish: ({ n, data }) => {
           expectTypeOf(data).toEqualTypeOf<Uint8Array>()
           return { sum: n + sum(data) }
         },
@@ -1110,7 +1110,7 @@ describe("a list", () => {
 
   test("a sequence can end before its place does", () => {
     const Ended = sequence(u8, {
-      until(n) {
+      until: (n) => {
         expectTypeOf(n).toEqualTypeOf<number>()
         return n === 0
       },

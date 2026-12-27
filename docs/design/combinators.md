@@ -226,7 +226,7 @@ Two things can be said of how long a list is: its size in bytes, and how many it
 const u24 = basic({
   size: 3,
   get: (dv, at) => dv.getUint8(at) * 0x10000 + dv.getUint16(at + 1),
-  set(dv, at, value: number) {
+  set: (dv, at, value: number) => {
     dv.setUint8(at, value >>> 16)
     dv.setUint16(at + 1, value)
   },

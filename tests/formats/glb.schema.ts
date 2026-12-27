@@ -12,7 +12,7 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     const json = basic({
       get: (dataView: DataView, at: number, size: number): string =>
         new TextDecoder().decode(bytes.get(dataView, at, size)).trimEnd(),
-      set(dataView: DataView, at: number, value: string, size: number): void {
+      set: (dataView: DataView, at: number, value: string, size: number): void => {
         const text = new TextEncoder().encode(value)
         if (size < text.length) {
           throw new RangeError(`The JSON is ${text.length} bytes, too long for ${size}`)

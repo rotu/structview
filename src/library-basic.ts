@@ -107,13 +107,13 @@ export class BasicPlan extends Plan {
     return {
       path,
       /** Whether writing it would change nothing */
-      isMet() {
+      isMet: () => {
         if (value === undefined) return false
         const written = bytes.slice()
         writeValue(type, new DataView(written.buffer), value, path)
         return written.every((x, i) => x === bytes[i])
       },
-      write() {
+      write: () => {
         if (value !== undefined) writeValue(type, place, value, path)
       },
     }
@@ -124,7 +124,7 @@ export class BasicPlan extends Plan {
 export const NONE: BasicType<undefined> = {
   size: 0,
   get: () => undefined,
-  set(_dataView, _offset, value) {
+  set: (_dataView, _offset, value) => {
     if (value !== undefined) throw new RangeError("It is not in this struct")
   },
 }

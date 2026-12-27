@@ -192,7 +192,7 @@ export class SequencePlan extends ViewedPlan {
     const { length, stride } = list.shape
     if (length !== undefined && stride === undefined && this.until === undefined) {
       const isMet = () => this.endOf(list) === list.byteLength
-      yield { path: prefix.slice(0, -1), isMet, write() {} }
+      yield { path: prefix.slice(0, -1), isMet, write: () => {} }
     }
     if (!this.item.expects) return
     let i = 0

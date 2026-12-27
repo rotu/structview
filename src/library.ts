@@ -581,7 +581,7 @@ export function struct(
 const makerOf = (owner: object): FieldMaker =>
   ({
     space: { [FIELD]: spaceInfo(owner) },
-    field(type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}) {
+    field: (type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}) => {
       const isChosen = typeof type === "function" && !(TYPE in type)
       const info = isChosen ? chosenInfo(type, owner) : { plan: planOf(type as AnyType), owner }
       return { [FIELD]: fieldOf(info, options) }
@@ -662,14 +662,14 @@ interface Offered extends Viewer<Struct>, ValueWriter<unknown>, Partial<Whole<St
 const offersOf = (plan: ViewedPlan, saysEnd: boolean): Offered => ({
   view: (source: StructSource) => plan.views.make(locate(plan, source, true)),
   read: (source: StructSource) => toObject(plan.views.make(locate(plan, source, true))),
-  write(target: StructSource, value: unknown) {
+  write: (target: StructSource, value: unknown) => {
     const bytes = structBytes(regionOf(target))
     bytes.set(allocate(plan, value, bytes.length, true))
   },
   ...(saysEnd && {
     encode: (value: unknown) => allocate(plan, value, undefined, true),
     viewPrefix: (source: StructSource) => plan.views.make(locate(plan, source, false)),
-    measure(source: StructSource): number {
+    measure: (source: StructSource): number => {
       // A DataView of these bytes alone, so that it ends where they do
       const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
       try {

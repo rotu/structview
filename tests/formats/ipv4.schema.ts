@@ -6,7 +6,7 @@ export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, 
   const version = basic({
     size: 1,
     get: (dataView: DataView, at: number): number => dataView.getUint8(at) >> 4,
-    set(dataView: DataView, at: number, value: number): void {
+    set: (dataView: DataView, at: number, value: number): void => {
       dataView.setUint8(at, (value << 4) | (dataView.getUint8(at) & 0xf))
     },
   })
@@ -14,7 +14,7 @@ export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, 
   const headerLength = basic({
     size: 1,
     get: (dataView: DataView, at: number): number => (dataView.getUint8(at) & 0xf) * 4,
-    set(dataView: DataView, at: number, value: number): void {
+    set: (dataView: DataView, at: number, value: number): void => {
       if (value % 4 !== 0 || value < 0 || 60 < value) {
         throw new RangeError(`A header is up to 15 words of 4 bytes, not ${value} bytes`)
       }
@@ -48,7 +48,7 @@ export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, 
     },
     {
       /** The ones' complement of the header's sum in 16-bit words, with the checksum as 0 */
-      finish({ header_length, header_checksum }, packet) {
+      finish: ({ header_length, header_checksum }, packet) => {
         let sum = -header_checksum
         for (let i = 0; i < header_length; i += 2) sum += packet[i]! * 256 + packet[i + 1]!
         while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)

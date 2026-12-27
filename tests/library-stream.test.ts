@@ -129,10 +129,10 @@ describe("a StreamReader", () => {
     let cancelled = false
     const bytes = join([structBytes(Header.alloc()), messageBytes])
     const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
+      start: (controller) => {
         for (const chunk of split(bytes, 4)) controller.enqueue(chunk)
       },
-      cancel() {
+      cancel: () => {
         cancelled = true
       },
     })
