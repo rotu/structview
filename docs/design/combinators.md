@@ -341,6 +341,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
 | Where a struct ends | **Where its last field does,** or it says so, or is open. A hole at the end is there only if a `size` says so. |
 | Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
+| Where the rules of a type are | **With the type.** Each step of finding where things are once had a case for each kind of type (last in `fe34c82`), and a struct worked out the numbers of the lists in it, and of those in them. |
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |
 | Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its fields depend on each other, and not on what is in the structs among them. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring` with a `size` of 16 is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
@@ -355,6 +356,17 @@ What a type reads as follows from its declaration, with nothing written twice: `
 What it leaves out, and what is not decided, is in [what may come later](later.md).
 
 `src/library.ts` and the files beside it. The package does not export it; `toObject` and `assign` it does.
+
+**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own:
+
+|  |  |
+| --- | --- |
+| `shape` | what it knows of its size before it has a place, given how large it is to be, if anything says |
+| `place` | where it ends, given where it starts and how much space there is; and writes it, if it is being made |
+| `get`, `set` | what it reads as, and changing that |
+| `expected` | what should hold in it, for `check` and `update` |
+
+A list that takes its `length` from a field asks the struct that it is in, its `Scope`, what that field holds, or says what it should. So a struct does not know what its lists do with a number, and a list does not know where one is.
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is.

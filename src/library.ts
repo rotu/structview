@@ -7,29 +7,30 @@
 import { toObject, type Assignable, type Plain } from "./copy.ts"
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
-import { frameOf, NeedsBytes, type Frame, type Part } from "./library-layout.ts"
+import { BasicPlan, NONE } from "./library-basic.ts"
+import { ArrayPlan, SequencePlan } from "./library-list.ts"
 import {
-  basicPlan,
-  constantPlan,
-  chosenInfo,
   FIELD,
-  fieldOf,
-  fit,
-  listPlan,
   nameOf,
   nameType,
-  sayFields,
-  NONE,
-  spaceInfo,
-  structPlan,
+  NeedsBytes,
   TYPE,
   type FieldInfo,
-  type FieldParams,
+  type Frame,
+  type Part,
   type Plan,
-  type StructOptions,
-  type ViewedPlan,
+  type Region,
 } from "./library-plan.ts"
-import { allocate, initialize, itemReader, viewsOf } from "./library-views.ts"
+import {
+  chosenInfo,
+  fieldOf,
+  sayFields,
+  spaceInfo,
+  StructPlan,
+  type FieldParams,
+  type StructOptions,
+} from "./library-struct.ts"
+import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -307,7 +308,7 @@ export function basic<Value>(type: SettableType<Value>): Basic<Value>
 export function basic<Value>(type: BasicType<Value>): Type<BasicOf<Value, false>> & BasicType<Value>
 export function basic(type: BasicType<unknown>): unknown {
   if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
-  return { ...type, ...typeOf(basicPlan(type)) }
+  return { ...type, ...typeOf(new BasicPlan(type)) }
 }
 
 /**
@@ -322,7 +323,11 @@ export function basic(type: BasicType<unknown>): unknown {
 export const constant = <Value>(
   type: TypeOf<BasicOf<Value, true>>,
   value: NoInfer<Value>,
-): Type<BasicOf<Value, false>> => typeOf(constantPlan(planOf(type), value)) as never
+): Type<BasicOf<Value, false>> => {
+  const plan = planOf(type)
+  if (!(plan instanceof BasicPlan)) throw new TypeError(`${nameOf(plan)} cannot be a constant`)
+  return typeOf(plan.constant(value)) as never
+}
 
 /** The type of a field that is not there: it takes no bytes, and is always `undefined` */
 export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
@@ -348,7 +353,9 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
 export const array = <T extends AnyType>(
   item: T,
   options: Length<Count> & Stride<Count> & { readonly align?: number } = {},
-): ArrayType<T> => typeOf(sayFields(listPlan("array", planOf(item)), options)) as never
+): ArrayType<T> => {
+  return listOf(sayFields(new ArrayPlan(planOf(item)), options)) as never
+}
 
 /**
  * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
@@ -368,9 +375,8 @@ export const sequence = <T extends AnyType>(
   } = {},
 ): SequenceType<T> => {
   const plan = planOf(item)
-  const read = until && itemReader(plan)
-  const isLast = read && ((list: Frame, part: Part) => until(read(list, part) as never))
-  return typeOf(sayFields(listPlan("sequence", plan, isLast), options)) as never
+  const isLast = until && ((list: Region, part: Part) => until(plan.get(list, part) as never))
+  return listOf(sayFields(new SequencePlan(plan, isLast), options)) as never
 }
 
 type FieldGroup = { readonly [name: string]: AnyField }
@@ -502,14 +508,14 @@ export function struct(
   const owner = {}
   const plan =
     typeof declaration === "function"
-      ? structPlan({ ...declaration(makerOf(owner)), ...options }, owner)
-      : structPlan(declaration)
+      ? new StructPlan({ ...declaration(makerOf(owner)), ...options }, owner)
+      : new StructPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
     initialize(this, locate(plan, source, true))
   } as unknown as new (source: StructSource) => Struct
   Object.setPrototypeOf(View, Struct)
-  View.prototype = viewsOf(plan).prototype
+  View.prototype = plan.views.prototype
   Object.defineProperty(View.prototype, "constructor", { value: View })
   Object.defineProperty(View, "name", { get: () => nameOf(plan), configurable: true })
   const own = {
@@ -544,13 +550,13 @@ const makerOf = (owner: object): FieldMaker =>
     },
   }) as unknown as FieldMaker
 
-/** What every type has, and what a list does by itself */
+const listOf = (plan: ViewedPlan) => ({ ...typeOf(plan), ...offersOf(plan) })
+/** What every type has */
 function typeOf(plan: Plan): object {
   return {
     [TYPE]: true,
     [FIELD]: { plan },
     at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf({ plan }, { ...options, at }) }),
-    ...((plan.kind === "array" || plan.kind === "sequence") && offersOf(plan)),
   }
 }
 
@@ -586,11 +592,11 @@ export function namespace<Tools, Types extends { readonly [name: string]: AnyTyp
 
 /** Where everything is in the bytes that something is read from, which it must fill if `isExact` */
 function locate(plan: ViewedPlan, source: StructSource, isExact: boolean): Frame {
-  const region = regionOf(source)
-  const { [DATAVIEW]: dataView, [OFFSET]: start } = region as unknown as StructInternals
-  const space = structByteLength(region)
-  const given = isExact ? fit(plan, space) : undefined
-  const frame = frameOf(plan, dataView, start, space, undefined, given)
+  const from = regionOf(source)
+  const { [DATAVIEW]: dataView, [OFFSET]: byteOffset } = from as unknown as StructInternals
+  const space = structByteLength(from)
+  const region = { dataView, byteOffset }
+  const { frame } = plan.place(region, 0, space, plan.shape(isExact ? space : undefined))
   if (isExact && frame.byteLength !== space) {
     throw new RangeError(
       `${nameOf(plan)} is ${frame.byteLength} bytes, but it is given ${space}. If they hold more than one, measure says where the first ends.`,
@@ -613,7 +619,7 @@ interface Offered extends Viewer<Struct>, ValueWriter<unknown> {
 
 function offersOf(plan: ViewedPlan): Offered {
   const view = (source: StructSource, isExact: boolean) =>
-    viewsOf(plan).make(locate(plan, source, isExact))
+    plan.views.make(locate(plan, source, isExact))
   return {
     view: (source: StructSource) => view(source, true),
     viewPrefix: (source: StructSource) => view(source, false),
@@ -621,7 +627,8 @@ function offersOf(plan: ViewedPlan): Offered {
       // A DataView of these bytes alone, so that it ends where they do
       const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
       try {
-        return frameOf(plan, new DataView(buffer, byteOffset, byteLength), 0, Infinity).byteLength
+        const region = { dataView: new DataView(buffer, byteOffset, byteLength), byteOffset: 0 }
+        return plan.place(region, 0, Infinity, plan.shape()).size
       } catch (error) {
         if (error instanceof NeedsBytes) return error.count
         throw error

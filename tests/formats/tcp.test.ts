@@ -3,7 +3,7 @@
  *   so, or where their place does, so there can be bytes after them that are not options.
  */
 import { assign, toObject, structBytes, structByteLength } from "#src/mod.ts"
-import { remainder } from "#src/library-views.ts"
+import { remainder } from "#src/library-list.ts"
 import { StreamReader } from "#src/library-stream.ts"
 import { be } from "#src/library-tools.ts"
 import { check } from "#src/library-views.ts"

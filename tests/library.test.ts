@@ -1,6 +1,7 @@
 /** @file A draft of types that are values: see docs/design/combinators.md */
 
-import { check, remainder, update } from "#src/library-views.ts"
+import { remainder } from "#src/library-list.ts"
+import { check, update } from "#src/library-views.ts"
 import { be, le, type Tools } from "#src/library-tools.ts"
 import { namespace, type ValueReader, type ValueWriter, type Viewer } from "#src/library.ts"
 import type {
@@ -295,6 +296,29 @@ describe("a type", () => {
     const readOnly = basic({ size: 1, get: () => 1 })
     // @ts-expect-error there is nothing to write it with
     expect(() => constant(readOnly, 1)).toThrow(/cannot be written/)
+  })
+
+  test("a list can leave space after it, if something says where its last item is", () => {
+    const Padded = array(sequence(Text, { length: 1 }), { length: 2, stride: 4 })
+    const value = [[{ n: 1, text: "A" }], [{ n: 2, text: "BC" }]]
+    const bytes = bytesOf(1, 65, 0, 0, 2, 66, 67, 0)
+    expect(Padded.read(bytes)).toEqual(value)
+    expect(Padded.encode(value)).toEqual(bytes)
+    expect(check(Padded.view(bytes))).toEqual([])
+    const Ended = sequence(u8, { length: 3, until: (n) => n === 0 })
+    expect(check(Ended.view(bytesOf(1, 0, 9)))).toEqual([])
+    expect(check(sequence(u8, { length: 2 }).view(bytesOf(1, 0, 9)))).toEqual([""])
+  })
+
+  test("a number that two lists go by cannot change after the first", () => {
+    const S = struct((e) => {
+      const n = e.field(u8)
+      return { fields: { n, xs: array(u8, { length: n }), ys: array(u8, { length: n }) } }
+    })
+    expect(S.encode({ xs: [1, 2] })).toEqual(bytesOf(2, 1, 2, 0, 0))
+    // There is space for three in the first by then
+    expect(() => S.encode({ n: 3, ys: [1, 2] })).toThrow(/ys needs n to be 2, but it is 3/)
+    expect(() => S.encode({ ys: [1, 2] })).toThrow(/ys needs n to be 2, but it is 0/)
   })
 
   test("a number that is a constant is not written from what it is said of", () => {
