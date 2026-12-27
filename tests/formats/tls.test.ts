@@ -108,10 +108,14 @@ describe("TLS ClientHello", () => {
     }
     // An odd size of the cipher suites, each of which is 2 bytes
     expect(() => new ClientHello(changed(40, 1))).toThrow(
-      /The length of Hello\.cipher_suites is 3\.5/,
+      /^Hello\.cipher_suites: The length of an array is 3\.5/,
     )
-    expect(() => new ClientHello(changed(50, 1))).toThrow(/extensions needs 146 bytes, but only/)
-    expect(() => new ClientHello(changed(50, -1))).toThrow(/body is 191 bytes, but should be 192/)
+    expect(() => new ClientHello(changed(50, 1))).toThrow(
+      /extensions: .* needs 146 bytes, but only/,
+    )
+    expect(() => new ClientHello(changed(50, -1))).toThrow(
+      /body: .* is 191 bytes, but should be 192/,
+    )
     expect(() => new ClientHello(changed(3, -1))).toThrow(RangeError)
   })
 })

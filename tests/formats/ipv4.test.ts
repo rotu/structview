@@ -76,7 +76,7 @@ describe("IPv4", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
     // One that is given is what it is, if nothing is there to work it out from
     expect(() => Ipv4.alloc({ header_length: 20, total_length: 16 })).toThrow(
-      /The size of Ipv4\.payload is -4/,
+      /^payload: The size of bytes is -4/,
     )
   })
 

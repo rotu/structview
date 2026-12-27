@@ -86,9 +86,9 @@ describe("BMP", () => {
     expect([further.width, further.height, further.pixel_offset]).toEqual([3, 2, 60])
     expect(further.rows).toEqual(rows)
     expect(() => Bitmap.encode({ pixel_offset: 50, rows })).toThrow(
-      /rows is to start at 50, before/,
+      /^rows: It is to start at 50, before/,
     )
-    expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/rows.1 has 0 items/)
+    expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/^rows.1: It has 0 items/)
     // Without a row, there is only the number to say how large one is
     expect(Bitmap.read(Bitmap.encode({ width: 9, rows: [] })).width).toBe(9)
   })

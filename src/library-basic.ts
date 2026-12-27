@@ -2,8 +2,8 @@
 
 import type { BasicType } from "./library.ts"
 import {
+  about,
   FITTING,
-  nameOf,
   NeedsBytes,
   Plan,
   throwMisfit,
@@ -12,7 +12,6 @@ import {
   whatIs,
   type Extent,
   type Filling,
-  type Params,
   type Part,
   type Region,
   type Shape,
@@ -23,24 +22,22 @@ export class BasicPlan extends Plan {
   readonly type: BasicType<any>
   /** What it should always hold, for a constant */
   readonly value: unknown
-  fixedSize: number | undefined
-  protected get takes(): readonly (keyof Params)[] {
-    return ["size"]
-  }
+  readonly fixedSize: number | undefined
 
-  readonly said: Params
-
-  constructor(type: BasicType<any>, value?: unknown, said: Params = {}) {
+  constructor(type: BasicType<any>, value?: unknown) {
     super()
     this.type = type
     this.value = value
-    this.said = said
-    this.settle()
+    this.fixedSize = type.size
+    if (!this.expects) return
+    this.fixedSize ??= sizeOfValue(type, value, "A constant")
+    // An error now, if it cannot be written
+    writeValue(type, new DataView(new ArrayBuffer(this.fixedSize)), value, "A constant")
   }
 
   /** The same type, but one that should always hold `value`. It can have a name of its own. */
   constant(value: unknown): BasicPlan {
-    const { type, said } = this
+    const { type } = this
     /** As it is written over zeros, since a type can leave some of the bits */
     const written = (given: unknown, size: number): string => {
       const bytes = new Uint8Array(size)
@@ -58,20 +55,7 @@ export class BasicPlan extends Plan {
           type.set!(dataView, at, given, size)
         }),
     }
-    return new BasicPlan(only, value, said)
-  }
-
-  protected settle(): void {
-    const { type, value } = this
-    const { size = type.size } = this.said
-    if (type.size !== undefined && type.size !== size) {
-      throw new RangeError(`The size of ${nameOf(this)} is ${type.size}, not ${size}`)
-    }
-    this.fixedSize = size
-    if (!this.expects) return
-    this.fixedSize ??= sizeOfValue(type, value, "A constant")
-    // An error now, if it cannot be written
-    writeValue(type, new DataView(new ArrayBuffer(this.fixedSize)), value, "A constant")
+    return new BasicPlan(only, value)
   }
 
   get expects(): boolean {
@@ -160,14 +144,4 @@ function writeValue(type: BasicType<any>, place: DataView, value: unknown, what:
     if (type.set === undefined) throw new TypeError("It is of a type that cannot be written")
     type.set(place, 0, value, place.byteLength)
   })
-}
-
-/** Errors from a basic type say what it is of, which it does not know */
-function about<T>(what: string, run: () => T): T {
-  try {
-    return run()
-  } catch (error) {
-    const Kind = [RangeError, TypeError].find((E) => error instanceof E)
-    throw Kind ? new Kind(`${what}: ${(error as Error).message}`, { cause: error }) : error
-  }
 }

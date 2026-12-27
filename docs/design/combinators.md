@@ -27,7 +27,7 @@ export const { Point, Text, Shape } = namespace(
     })
     const Shape = struct((e) => {
       const count = e.field(u8)
-      const points = e.field(array(Point), { length: count })
+      const points = e.field(array(Point, { length: count }))
       return {
         fields: { magic: constant(u16, 0x5348), count, origin: Point.at(4), points, name: Text },
       }
@@ -51,16 +51,11 @@ A layout cannot be used as a type, or a type as a layout: both are errors, in Ty
 
 **Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. What is the same in every struct is worked out once, when it is declared, and is not again for each view. So a place is known then, unless something before it has a size that its bytes say.
 
-A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others).
+**A field says where it is, and how large.** That is its `at`, and a `size` if its type does not say it: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others). Nothing else is for a field to say.
 
-|  | What it says | Of which types |
-| --- | --- | --- |
-| `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, a list, a struct with a `rest` or optional fields |
-| `length` | how many items it has | arrays and sequences |
-| `stride` | how far apart its items are | arrays |
+**A list says what is in it:** its items, its `length`, and for an array its `stride`, which is how far apart they are. Those make sense without a struct: `array(u16, { length: 4 })` is a type, and can be an item of another list. In place of a stride, `align` says what that is a multiple of, and the size of an item is rounded up to it.
 
-- **What a type does not take is an error,** in TypeScript too, but for what it takes and has said already: a `size` for a `u16` is an error when the module runs. So is saying a thing twice, if they differ: a `length` in a type, and another in its field.
-- **A list can say its `length` and `stride` itself,** as those make sense without a struct: `array(u16, { length: 4 })`. In place of a stride, `align` says what that is a multiple of, and the size of an item is rounded up to it. That is a type, and can be an item of another list.
+- **What something does not take is an error,** in TypeScript too, such as a `length` for a field. A `size` that its type does not have is one when the module runs.
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
@@ -123,12 +118,11 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
   | --- | --- |
   | `{ size: length }` | how many bytes it takes |
   | `{ to: length }` | where it ends, from the start of the struct, such as the total length of a packet |
-  | `{ length: count }` | how many items a list has |
   | `{ at: offset }` | where it starts, from the start of the struct |
 
 - **It works both ways.** When a struct is read, the number says how large the other field is. When one is made, it is written from what that is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If neither is, it is 0. So a header whose `to` says where its options end needs one of them, if only `options: []`. If two fields take the same number, they have to agree.
 - **A place that is given is used,** as it is not known from what is there. Otherwise it is where the field before ends.
-- **A list can take one itself,** as its `length` or its `stride`, wherever it is. So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
+- **A list takes them too,** as its `length` or its `stride`, wherever it is. So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
 
   ```ts
   const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }), {
@@ -158,7 +152,7 @@ const Option = struct((e) => {
 - **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
 - **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. If it is a number that something else is said by, it has to be right, since the type went by it. A value for a field that is `none` is an error.
 - **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.
-- **It takes `size`, `to` and `at` too,** which can only be other fields. A `length` is for the list that the function gives: `array(u8, { length: count })`. If one of those is `none`, it says nothing.
+- **It takes `size`, `to` and `at` too,** which can only be other fields. If one of those is `none`, it says nothing.
 
 ### The rest of a struct
 
@@ -242,9 +236,9 @@ Block.encode({ profile: { id: 7, angle: 90 } }) // the size is written: 3
   ```ts
   const Profile = struct((e) => {
     const count = e.field(u16)
-    const plain = e.field(array(u16), { length: count })
+    const plain = e.field(array(u16, { length: count }))
     const heading = e.field(f32)
-    const results = e.field(array(u16), { length: count })
+    const results = e.field(array(u16, { length: count }))
     e.layout(e.seq(count, e.par(plain, e.seq(heading, results))))
     return {
       fields: { count, plain, heading: e.optional(heading), results: e.optional(results) },
@@ -284,7 +278,7 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 
 ### How many bytes, and how many items
 
-Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is: `{ size: bytes }`, or `{ to: end }`, says the first, and `{ length: count }` the second.
+Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is: `{ size: bytes }`, or `{ to: end }`, of the field says the first, and `{ length: count }` of the list the second.
 
 - **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
 - **There is no type for something with its size before it.** The size is a field like any other, so it can be read, and it is in the value: a list of texts reads as `[{ size: 1, text: "a" }]`, and not as `["a"]`. A format that has many of them can have a function that makes such a struct of any type:
@@ -413,6 +407,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Checksums, and other values that follow from the rest | **For the program to compute.** A struct could have a function `finish`, that gave what its fields should hold, and constants were written without being given (last in `73a3f77`). With fields in parallel, there is no telling which of those are there. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
+| How many items a list has | **It is said in its type.** A field could say it too, for its list (last in `01d5b46`), so there were two ways to say one thing, and each took a copy of the type. |
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
 | Where a struct ends | **Where its last field does,** or it says so, or its last field is the `rest`, or some are optional. A hole at the end is there only if a `size` says so. |
@@ -442,7 +437,9 @@ What it leaves out, and what is not decided, is in [what may come later](later.m
 | `get`, `set` | what it reads as, and changing that |
 | `failing` | what in it does not hold what it should, for `check` |
 
-A list that takes its `length` from a field asks the struct that it is in, its `Scope`, what that field holds, or says what it should. So a struct does not know what its lists do with a number, and a list does not know where one is.
+A list that takes its `length` from a field asks the struct that it is in, its `Scope`, what that field holds, or says what it should. So a struct does not know what its lists do with a number, and a list does not know where one is. Which field each of these is, is found once, when the struct is declared.
+
+**A type is made once, and does not change.** What a field says of itself is not in its type, so one type can be shared by any number of fields. It does not know what those are called. So an error says what is wrong, and what is around it adds where: `Hello.cipher_suites: The length of an array is 3.5`.
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is.

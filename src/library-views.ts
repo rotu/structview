@@ -78,9 +78,8 @@ export interface ViewType {
 
 /** A type that there is a view of: a struct, or a list */
 export abstract class ViewedPlan extends Plan {
-  /** The views of a type: made once for each, whatever more is said of it */
-  declare readonly id: { name?: string; views?: ViewType }
   readonly isSettable = false
+  private made?: ViewType
 
   /** Where everything in it is */
   protected abstract frame(
@@ -94,7 +93,7 @@ export abstract class ViewedPlan extends Plan {
   protected abstract failingIn(frame: Frame, prefix: string): Iterable<string>
 
   get views(): ViewType {
-    return (this.id.views ??= this.makeViews())
+    return (this.made ??= this.makeViews())
   }
 
   place(
@@ -109,10 +108,11 @@ export abstract class ViewedPlan extends Plan {
     return { at, size, end: at + size, frame }
   }
   /** @throws {RangeError} If it is in parallel with others, and what is there cannot be it */
-  private frameOf(region: Region, { at, size, frame }: Part): Frame {
+  private frameOf(region: Region, { at, size, frame, shape }: Part): Frame {
     if (frame !== undefined) return frame
-    const { dataView, byteOffset } = region
-    if (size === this.fixedSize) return this.frame(dataView, byteOffset + at, size, this.shape())
+    if (shape !== undefined && shape.size === size) {
+      return this.frame(region.dataView, region.byteOffset + at, size, shape)
+    }
     return placeSized(this, region, at, size, size).frame!
   }
   get(region: Region, part: Part): Struct {

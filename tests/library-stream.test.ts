@@ -358,7 +358,7 @@ test("a count in the bytes can be anything: only the items that are there are go
       const Counted = <T extends AnyType>(Item: T) =>
         struct((e) => {
           const count = e.field(u32)
-          return { fields: { count, items: e.field(sequence(Item), { length: count }) } }
+          return { fields: { count, items: e.field(sequence(Item, { length: count })) } }
         })
       return {
         FixedList: Counted(Fixed),

@@ -34,7 +34,7 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
         fields: {
           count,
           origin: Point,
-          points: e.field(array(Point), { length: count }),
+          points: e.field(array(Point, { length: count })),
           big: u64,
           tags: array(u16, { length: 2 }),
           name: e.field(cstring, { size: 4 }),

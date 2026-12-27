@@ -17,9 +17,11 @@ export const TYPE: unique symbol = Symbol("structview.type")
 export interface FieldInfo {
   readonly plan: Plan
   /** Where it starts in its struct. Without one, where the field before it ends. */
-  readonly at?: number | undefined
-  /** What other fields say of it: its place, or how large it is */
-  readonly links?: readonly Link[] | undefined
+  readonly at?: Count | undefined
+  /** How many bytes it takes, if its type does not say */
+  readonly size?: Count | undefined
+  /** What says where it ends, in place of that */
+  readonly to?: FieldInfo | undefined
   /** What its size is a multiple of, when a field that says it is written */
   readonly align?: number | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
@@ -29,21 +31,10 @@ export interface FieldInfo {
 }
 export type Hook = (...args: any[]) => unknown
 
-/** A number that a field, or something in its type, takes from another field */
-export interface Link {
-  readonly says: "at" | "to" | "size" | "length" | "stride"
-  readonly number: FieldInfo
-}
-
-/** What can be said of a type. Each takes some of it. */
-export interface Params {
-  readonly size?: number | undefined
-  /** This and `stride` can be another field, of the struct that the list is for */
-  readonly length?: number | FieldInfo | undefined
-  readonly stride?: number | FieldInfo | undefined
-  /** What the stride is a multiple of, if that is not said */
-  readonly align?: number | undefined
-}
+/** A number, or a field that holds it, which is before what takes it in the same struct */
+export type Count = number | FieldInfo
+/** What a number says of the field that takes it, or of a list in that */
+export type Says = "at" | "to" | "size" | "length" | "stride"
 
 // ---------------------------------------------------------------------------------------------
 // In some bytes
@@ -66,6 +57,8 @@ export interface Part extends Extent {
    * is has been looked at.
    */
   readonly frame?: Frame | undefined
+  /** What its type knows of it there, if that is the same in every struct */
+  readonly shape?: Shape | undefined
   /** What it is, if that is not the same in every struct */
   readonly plan?: Plan | undefined
 }
@@ -95,11 +88,13 @@ export interface Filling {
 /** The struct that something is in, for the numbers that it takes from fields of that */
 export interface Scope {
   /**
+   * What a field holds that says something of a list
+   *
    * @param made What the number is, going by what is being made: it is written, unless it is given
    *   itself and is not for that to say. `null` if that does not say, so it must be given itself.
    * @returns `undefined`, if the field that would say it is not there
    */
-  number(link: Link, plan: Plan, made?: number | null): number | undefined
+  number(says: Says, from: FieldInfo, plan: Plan, made?: number | null): number | undefined
 }
 
 /** For something that depends on bytes past the end of those there are */
@@ -115,13 +110,9 @@ export class NeedsBytes extends Error {
 // ---------------------------------------------------------------------------------------------
 // Plans
 
+/** What a type is. It is made once, and does not change: what a field says of itself is not here. */
 export abstract class Plan {
-  /** The same for every plan of one type, whatever more is said of it */
-  readonly id: { name?: string } = {}
-  /** The field that it is, for errors */
-  readonly field?: { readonly name: string; readonly struct: { readonly name?: string } }
-  readonly said: Params = {}
-
+  name?: string
   /** What it is called, if it has no name */
   abstract readonly kind: string
   /** Its size, if it is always that */
@@ -132,13 +123,8 @@ export abstract class Plan {
   abstract readonly expects: boolean
   /** Whether what it reads as can be set. Others are changed through that. */
   abstract readonly isSettable: boolean
-  /** The numbers that it takes from fields, which make it one for their struct alone */
-  readonly links: readonly Link[] = []
-
-  /** Which of `Params` it takes */
-  protected abstract readonly takes: readonly (keyof Params)[]
-  /** Work out what follows from what is said, and check it */
-  protected abstract settle(): void
+  /** The fields that it takes numbers from, which make it a type for their struct alone */
+  readonly numbers: readonly FieldInfo[] = []
 
   /** @param size How large it is to be, which it can leave to whoever says that to check */
   abstract shape(size?: number, filling?: Filling, scope?: Scope): Shape
@@ -156,56 +142,14 @@ export abstract class Plan {
   abstract set(region: Region, part: Part, value: unknown, name: string): void
   /** The paths of what in it does not hold what it should */
   abstract failing(region: Region, part: Part, path: string): Iterable<string>
-
-  /**
-   * The same type with more said of it
-   *
-   * @throws {TypeError} If it does not take that, or something else is said already
-   */
-  say(more: Params): this {
-    const said: { -readonly [K in keyof Params]: unknown } = { ...this.said }
-    let isNews = false
-    for (const [name, value] of Object.entries(more)) {
-      if (value === undefined) continue
-      const key = name as keyof Params
-      if (!this.takes.includes(key)) {
-        throw new TypeError(`${nameOf(this)} does not take ${key}`)
-      }
-      if (said[key] !== undefined && said[key] !== value) {
-        throw new TypeError(`The ${key} of ${nameOf(this)} is something else already`)
-      }
-      said[key] = value
-      isNews = true
-    }
-    if (!isNews) return this
-    if (said.size !== undefined) sizeOf(said.size, "size", this)
-    const plan = this.with({ said: said as Params })
-    plan.settle()
-    return plan
-  }
-
-  /** A copy, but for these */
-  protected with(changes: object): this {
-    return Object.assign(
-      Object.create(Object.getPrototypeOf(this) as object) as this,
-      this,
-      changes,
-    )
-  }
-  as(field: NonNullable<Plan["field"]>): this {
-    return this.with({ field })
-  }
 }
 
 /** What something is called in errors. It is not worth working out before there is one. */
-export function nameOf({ field, id, kind }: Plan): string {
-  if (field !== undefined) {
-    return field.struct.name === undefined ? field.name : `${field.struct.name}.${field.name}`
-  }
-  return id.name ?? `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`
-}
+export const nameOf = ({ name, kind }: Plan): string =>
+  name ?? `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`
+
 export function nameType(plan: Plan, name: string): void {
-  plan.id.name ??= name
+  plan.name ??= name
 }
 
 /**
@@ -260,4 +204,29 @@ export function throwNoEnd(plan: Plan): never {
 }
 export function throwTooShort(plan: Plan, needed: number, given: number): never {
   throw new RangeError(`${nameOf(plan)} needs ${needed} bytes, but only ${given} are left`)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+
+/** Those that say what they are of already */
+const told = new WeakSet<Error>()
+
+/**
+ * An error that says what it is of. A type does not know which field or item it is of, so whoever
+ * asked it something adds that, and what is around those leaves it as it is.
+ */
+export function tell(error: unknown, what: () => string): unknown {
+  const Kind = [RangeError, TypeError].find((E) => error instanceof E)
+  if (Kind === undefined || told.has(error as Error)) return error
+  const more = new Kind(`${what()}: ${(error as Error).message}`, { cause: error })
+  told.add(more)
+  return more
+}
+export function about<T>(what: string, run: () => T): T {
+  try {
+    return run()
+  } catch (error) {
+    throw tell(error, () => what)
+  }
 }

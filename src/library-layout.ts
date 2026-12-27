@@ -9,12 +9,14 @@ import {
   checkAlign,
   FIELD,
   nameOf,
+  sizeOf,
+  throwMisfit,
   TYPE,
+  type Count,
   type FieldInfo,
   type Hook,
-  type Link,
-  type Params,
   type Plan,
+  type Says,
 } from "./library-plan.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -26,75 +28,66 @@ export interface FieldParams extends Pick<FieldInfo, "align"> {
   /** Where it ends, which only another field says */
   readonly to?: unknown
   readonly size?: unknown
-  readonly length?: unknown
-  readonly stride?: unknown
 }
 
 /** What is given where a number is: that, or a field that holds one */
-function numberOf(value: unknown, what: Link["says"], plan: Plan): Params["length"] {
+export function countOf(value: unknown, what: Says, plan?: Plan): Count | undefined {
   if (typeof value !== "object" && typeof value !== "function") return value as number | undefined
+  const of = plan === undefined ? "a list" : nameOf(plan)
   const field = value as FieldsInfo[string] & { readonly [TYPE]?: unknown }
   if (field?.[FIELD] === undefined || TYPE in field) {
-    throw new TypeError(`The ${what} of ${nameOf(plan)} is a number, or a field that holds one`)
+    throw new TypeError(`The ${what} of ${of} is a number, or a field that holds one`)
   }
   const number = field[FIELD]
   if (number.choose === undefined && !(number.plan instanceof BasicPlan)) {
-    throw new TypeError(`The ${what} of ${nameOf(plan)} is a field that does not hold a number`)
+    throw new TypeError(`The ${what} of ${of} is a field that does not hold a number`)
   }
   return number
 }
 
-/** The same as `say`, where what a list takes can be a field */
-export const sayFields = <P extends Plan>(
-  plan: P,
-  { length, stride, ...others }: { readonly [K in keyof Params]: unknown },
-): P =>
-  plan.say({
-    ...(others as Params),
-    length: numberOf(length, "length", plan),
-    stride: numberOf(stride, "stride", plan),
-  })
+/** One that is misspelled, or that is for something else, would be ignored */
+export function rejectOthers(what: string, others: object): void {
+  for (const key of Object.keys(others)) throw new TypeError(`${what} does not take ${key}`)
+}
 
 /** @param options What a field says beside its type */
 export function fieldOf(
   { plan, choose, owner }: FieldInfo,
   { at, to, size, align, ...others }: FieldParams,
 ): FieldInfo {
-  const links: Link[] = []
-  /** Whatever is another field is a link, and `undefined` in what is given back */
-  const unlink = (says: Link["says"], value: unknown): number | undefined => {
-    const number = numberOf(value, says, plan)
-    if (typeof number !== "object") return number
-    links.push({ says, number })
-    return undefined
-  }
-  // First, since where it ends says its size only once that is known
-  const place = unlink("at", at)
-  const before = links.length
-  if (unlink("to", to) !== undefined) throw new TypeError("Where a field ends is another field")
-  const said = sayFields(plan, { ...others, size: unlink("size", size) })
-  const sizes = links.length - before
-  if (sizes > 1) throw new TypeError(`${nameOf(plan)} takes a size or where it ends, and not both`)
-  if (sizes > 0 && said.said.size !== undefined) {
-    throw new TypeError(`The size of ${nameOf(plan)} is something else already`)
-  }
-  if (align !== undefined) {
-    if (sizes === 0) throw new TypeError(`An align is for a size that another field says`)
-    checkAlign(align, plan)
-  }
-  return {
-    plan: said,
+  rejectOthers("A field", others)
+  const info = {
+    plan,
     choose,
     owner,
-    at: place,
+    at: countOf(at, "at", plan),
+    size: countOf(size, "size", plan),
+    to: countOf(to, "to", plan),
     align,
-    links: links.length > 0 ? links : undefined,
   }
+  if (typeof info.to === "number") throw new TypeError("Where a field ends is another field")
+  if (info.to !== undefined && info.size !== undefined) {
+    throw new TypeError(`${nameOf(plan)} takes a size or where it ends, and not both`)
+  }
+  if (typeof info.size === "number") {
+    sizeOf(info.size, "size", plan)
+    // One that takes numbers from others is found when it has its place
+    const own = plan.numbers.length === 0 ? plan.shape(info.size).size : undefined
+    if (choose === undefined && own !== undefined && own !== info.size) {
+      throwMisfit(plan, own, info.size)
+    }
+  }
+  if (align !== undefined) {
+    if (typeof (info.to ?? info.size) !== "object") {
+      throw new TypeError(`An align is for a size that another field says`)
+    }
+    checkAlign(align, plan)
+  }
+  return { ...info, to: info.to }
 }
 
 /** In place of a type that is chosen: nothing is known of it */
 class UnknownPlan extends BasicPlan {
-  override settle(): void {}
   override get takesRest(): boolean {
     return false
   }

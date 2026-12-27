@@ -23,9 +23,10 @@ import {
 } from "./library-plan.ts"
 import {
   chosenInfo,
+  countOf,
   fieldOf,
   Par,
-  sayFields,
+  rejectOthers,
   Seq,
   type FieldParams,
   type FieldsInfo,
@@ -58,6 +59,7 @@ export interface OptionalField<D> extends Field<D> {
   readonly isOptional: true
 }
 /** Anything that `struct` takes as a field: a type can be one that says no more */
+/** Anything that `struct` takes as a field: a type can be one that says no more */
 export type AnyField = Field<any>
 /** Any type: what `array` takes for its items */
 export type AnyType = TypeOf<any>
@@ -72,7 +74,7 @@ export interface Type<D> extends Field<D> {
    * @example
    *   fields: { id: u16.at(0), name: utf8.at(2, { size: 8 }) }
    */
-  at(offset: number, options?: SizeOptions<D>): Field<D>
+  at(offset: number, options?: SizeOptions): Field<D>
 }
 type Flat<T> = { [K in keyof T]: T[K] }
 
@@ -104,25 +106,10 @@ export interface SequenceOf<Item> extends Kind {
   readonly sets: never
 }
 
-/**
- * What can be said of how large something is, if its type does not: by a field, or by another that
- * is before it
- */
-export type SizeOptions<D, N = number> = {
-  /** Its size in bytes */
-  readonly size?: N
-} & (D extends { readonly kind: "array" }
-  ? Length<N> & Stride<N>
-  : D extends { readonly kind: "sequence" }
-    ? Length<N>
-    : unknown)
-interface Length<N = number> {
-  /** Number of items. Without one, they fill the list's place. */
-  readonly length?: N
-}
-interface Stride<N = number> {
-  /** Bytes from the start of one item to that of the next. Without one, an item's size. */
-  readonly stride?: N
+/** What can be said of a field with a place of its own */
+interface SizeOptions {
+  /** Its size in bytes, if its type does not say */
+  readonly size?: number
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -371,10 +358,19 @@ export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
 // ---------------------------------------------------------------------------------------------
 // Types that are made of others
 
-type HasLength = Required<Length<Count>>
-type ArrayOptions = Length<Count> & Stride<Count> & { readonly align?: number }
+interface Length {
+  /** Number of items. Without one, they fill the list's place. */
+  readonly length?: Count
+}
+type HasLength = Required<Length>
+interface ArrayOptions extends Length {
+  /** Bytes from the start of one item to that of the next. Without one, an item's size. */
+  readonly stride?: Count
+  /** What the stride is a multiple of, in place of a `stride` */
+  readonly align?: number
+}
 type Until<T> = { readonly until?: (item: Reads<NoInfer<T>>) => boolean }
-type SequenceOptions<T> = Length<Count> & Until<T>
+type SequenceOptions<T> = Length & Until<T>
 
 /**
  * Items of one type at equal distances, so that where each one is follows from its index. As many
@@ -394,7 +390,14 @@ type SequenceOptions<T> = Length<Count> & Until<T>
 export function array<T extends AnyType>(item: T, options: ArrayOptions & HasLength): ArrayType<T>
 export function array<T extends AnyType>(item: T, options?: ArrayOptions): ArrayType<T, true>
 export function array(item: AnyType, options: ArrayOptions = {}): unknown {
-  return listOf(sayFields(new ArrayPlan(planOf(item)), options), options.length !== undefined)
+  const { length, stride, align, ...others } = options
+  rejectOthers("An array", others)
+  const numbers = {
+    length: countOf(length, "length"),
+    stride: countOf(stride, "stride"),
+    align,
+  }
+  return listOf(new ArrayPlan(planOf(item), numbers), length !== undefined)
 }
 
 /**
@@ -415,12 +418,13 @@ export function sequence<T extends AnyType>(
 ): SequenceType<T, true>
 export function sequence<T extends AnyType>(
   item: T,
-  { until, ...options }: SequenceOptions<T> = {},
+  { until, length, ...others }: SequenceOptions<T> = {},
 ): unknown {
+  rejectOthers("A sequence", others)
   const plan = planOf(item)
   const isLast = until && ((list: Region, part: Part) => until(plan.get(list, part) as never))
-  const saysEnd = (options.length ?? until) !== undefined
-  return listOf(sayFields(new SequencePlan(plan, isLast), options), saysEnd)
+  const saysEnd = (length ?? until) !== undefined
+  return listOf(new SequencePlan(plan, { length: countOf(length, "length") }, isLast), saysEnd)
 }
 
 type FieldGroup = { readonly [name: string]: AnyField }
@@ -457,9 +461,11 @@ interface LinkOptions {
    */
   readonly align?: number
 }
-/** What a field says in a struct whose fields are in order: a number, or a field that holds it */
-type RowOptions<D> = SizeOptions<D, Count> &
-  Pick<LinkOptions, "to" | "align"> & { readonly at?: Count }
+/** What can be said of a field: each a number, or a field that holds it */
+interface FieldOptions extends Pick<LinkOptions, "to" | "align"> {
+  readonly at?: Count
+  readonly size?: Count
+}
 
 /**
  * Makes the fields of one struct, which others after them can depend on. Each is a field of that
@@ -487,7 +493,7 @@ export interface FieldMaker {
    *   const length = e.field(u16)
    *   const name = e.field(utf8, { size: length })
    */
-  field<D>(type: TypeOf<D>, options?: RowOptions<D>): Field<D>
+  field<D>(type: TypeOf<D>, options?: FieldOptions): Field<D>
   /**
    * The last field of a struct, that takes all that the others leave. So the struct ends where its
    * place does, and what takes it must say its size.

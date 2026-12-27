@@ -15,12 +15,13 @@ import {
   Plan,
   roundUp,
   sizeOf,
+  tell,
   throwNoEnd,
   throwTooShort,
   whatIs,
+  type Count,
+  type FieldInfo,
   type Filling,
-  type Link,
-  type Params,
   type Part,
   type Region,
   type Scope,
@@ -52,46 +53,56 @@ interface ListFrame extends ListStart {
 /** Given where the list is, and the item in it */
 type Until = (list: Region, item: Part) => boolean
 
+/** What is said of a list beside its items. Its size is for the field that it is to say. */
+export interface ListOptions {
+  readonly length?: Count | undefined
+  /** For an array */
+  readonly stride?: Count | undefined
+  /** What the stride is a multiple of, if that is not said */
+  readonly align?: number | undefined
+}
+
 export class SequencePlan extends ViewedPlan {
   readonly item: Plan
   /** Whether an item is the last */
   readonly until: Until | undefined
-  links: readonly Link[] = []
-  /** Its numbers, if they are in its type */
-  protected own: ListShape | undefined
+  readonly stride: Count | undefined
+  readonly align: number | undefined
+  readonly length: Count | undefined
+  override readonly numbers: readonly FieldInfo[]
+  /** Its shape, if it takes no number from a field */
+  protected readonly own: ListShape | undefined
 
   get kind(): string {
     return "sequence"
   }
-  protected get takes(): readonly (keyof Params)[] {
-    return ["size", "length"]
-  }
 
-  constructor(item: Plan, until?: Until) {
+  constructor(item: Plan, { length, stride, align }: ListOptions = {}, until?: Until) {
     super()
     this.item = item
     this.until = until
-    this.settle()
-  }
-
-  protected settle(): void {
-    const { length, stride } = this.said
-    if (typeof length === "number") sizeOf(length, "length", this)
-    this.links = [
-      ...this.item.links,
-      ...(typeof length === "object" ? [{ says: "length", number: length } as const] : []),
-      ...(typeof stride === "object" ? [{ says: "stride", number: stride } as const] : []),
+    this.length = length
+    this.stride = stride
+    this.align = align
+    if (align !== undefined) checkAlign(align, this)
+    if (align !== undefined && stride !== undefined) {
+      throw new TypeError(`${nameOf(this)} takes a stride or an align, and not both`)
+    }
+    for (const [says, value] of Object.entries({ length, stride })) {
+      if (typeof value === "number") sizeOf(value, says, this)
+    }
+    this.numbers = [
+      ...item.numbers,
+      ...[length, stride].filter((number) => typeof number === "object"),
     ]
-    this.own = undefined
-    if (this.links.length === 0) this.own = this.shape()
+    this.own = this.numbers.length === 0 ? this.shape() : undefined
   }
 
   get fixedSize(): number | undefined {
     return this.own?.size
   }
   get takesRest(): boolean {
-    const { size, length } = this.said
-    return (length ?? size ?? this.until) === undefined
+    return (this.length ?? this.until) === undefined
   }
   // That its items fill its place is something to expect too, if both say how long it is
   get expects(): boolean {
@@ -101,7 +112,7 @@ export class SequencePlan extends ViewedPlan {
   shape(size?: number, filling?: Filling, scope?: Scope): ListShape {
     if (size === undefined && this.own !== undefined) return this.own
     const items = filling && itemsIn(filling)
-    return this.shapeOf(this.said.size ?? size, items, firstOf(filling, items), scope)
+    return this.shapeOf(size, items, firstOf(filling, items), scope)
   }
   protected shapeOf(
     given: number | undefined,
@@ -122,9 +133,9 @@ export class SequencePlan extends ViewedPlan {
     scope: Scope | undefined,
     made: number | null | undefined,
   ): number | undefined {
-    const number = this.said[says]
-    if (typeof number !== "object") return number
-    if (scope !== undefined) return scope.number({ says, number }, this, made)
+    const from = this[says]
+    if (typeof from !== "object") return from
+    if (scope !== undefined) return scope.number(says, from, this, made)
     throw new TypeError(
       `${nameOf(this)} depends on a field of a struct, so it is only for that struct`,
     )
@@ -143,9 +154,7 @@ export class SequencePlan extends ViewedPlan {
     const list = { plan: this, shape, dataView, byteOffset }
     const items = filling && itemsIn(filling)
     const throwCount = (count: string | number) => {
-      throw new RangeError(
-        `${whatIs(filling!.path)} has ${items!.length} items, but there are ${count} in its place`,
-      )
+      throwAt(filling!, `It has ${items!.length} items, but there are ${count} in its place`)
     }
     if (items !== undefined && items.length !== (length ?? items.length)) throwCount(length!)
     // Its items are found when they are asked for
@@ -166,8 +175,7 @@ export class SequencePlan extends ViewedPlan {
         if (index < (items?.length ?? 0)) throwCount(index)
         // One that `until` ends can be made with bytes to spare
         if (size !== undefined && taken.end !== size && this.until === undefined) {
-          const path = whatIs(filling!.path)
-          throw new RangeError(`${path} is ${taken.end} bytes, but its place is ${size}`)
+          throwAt(filling!, `It is ${taken.end} bytes, but its place is ${size}`)
         }
         return { plan: this, shape, dataView, byteOffset, byteLength: size ?? taken.end }
       }
@@ -221,21 +229,10 @@ export class ArrayPlan extends SequencePlan {
   override get kind(): string {
     return "array"
   }
-  protected override get takes(): readonly (keyof Params)[] {
-    return ["size", "length", "stride", "align"]
-  }
-  protected override settle(): void {
-    const { stride, align } = this.said
-    if (align !== undefined) checkAlign(align, this)
-    if (align !== undefined && stride !== undefined) {
-      throw new TypeError(`${nameOf(this)} takes a stride or an align, and not both`)
-    }
-    super.settle()
-  }
 
   override get takesRest(): boolean {
     // Its place does not say how far apart they are
-    return (this.said.stride === undefined && this.item.takesRest) || super.takesRest
+    return (this.stride === undefined && this.item.takesRest) || super.takesRest
   }
   override get expects(): boolean {
     return this.item.expects
@@ -251,7 +248,7 @@ export class ArrayPlan extends SequencePlan {
     if (given === FITTING) count ??= items?.length ?? 0
     const size = given === FITTING ? undefined : given
     const item = this.item.shape(undefined, first, scope)
-    const least = item.size && roundUp(item.size, this.said.align ?? 1)
+    const least = item.size && roundUp(item.size, this.align ?? 1)
     const stride = this.strideOf(first, item, scope) ?? least
     // One with nothing in it needs no stride, such as rows whose length is 0 too
     if (!stride && (count ?? size) === 0 && !size) {
@@ -280,7 +277,7 @@ export class ArrayPlan extends SequencePlan {
     item: Shape,
     scope: Scope | undefined,
   ): number | undefined {
-    if (typeof this.said.stride !== "object") return this.said.stride
+    if (typeof this.stride !== "object") return this.stride
     // That of the first will do, since one that does not fit is an error
     const made =
       first === undefined ? item.size : (this.item.shape(FITTING, first, scope).size ?? null)
@@ -427,6 +424,10 @@ function* itemsOf(list: ListFrame): Generator<Part, number, undefined> {
   }
 }
 
+function throwAt({ path }: Filling, message: string): never {
+  throw tell(new RangeError(message), () => whatIs(path))
+}
+
 /** What the items of a list are made from, if something says */
 function itemsIn({ values, path }: Filling): readonly unknown[] {
   if (Array.isArray(values)) return values
@@ -434,7 +435,7 @@ function itemsIn({ values, path }: Filling): readonly unknown[] {
   if (typeof values === "object" && values !== null && "length" in values) {
     return Array.from(values as ArrayLike<unknown>)
   }
-  throw new TypeError(`${whatIs(path)} must be an array`)
+  throw tell(new TypeError("It must be an array"), () => whatIs(path))
 }
 
 /** What the first item is made from, if there is one */

@@ -6,8 +6,8 @@
  */
 
 import { structBytes, type Struct } from "./core.ts"
-import { SequencePlan, START, step } from "./library-list.ts"
-import { FIELD, nameOf } from "./library-plan.ts"
+import { SequencePlan, START, step, type ListShape } from "./library-list.ts"
+import { FIELD, nameOf, sizeOf } from "./library-plan.ts"
 import type { ViewedPlan } from "./library-views.ts"
 import type { AnyType, Measurer, SequenceView, StructSource, Viewer } from "./library.ts"
 
@@ -83,7 +83,8 @@ export class StreamReader {
     const isExtended =
       "prototype" in type && type.prototype !== (plan as ViewedPlan).views.prototype
     const make = (view: unknown) => type.view(structBytes(view as Struct))
-    return this.#steps<Viewed<T>>(new SequencePlan(plan), isExtended ? make : undefined)
+    const items = new SequencePlan(plan)
+    return this.#steps<Viewed<T>>(items, items.shape(), isExtended ? make : undefined)
   }
 
   /**
@@ -100,15 +101,16 @@ export class StreamReader {
     type: AnyType & Viewer<SequenceView<Item>>,
     { size }: { readonly size?: number } = {},
   ): AsyncGenerator<Item, void, undefined> {
-    return this.#steps(type[FIELD].plan.say({ size }) as SequencePlan)
+    const plan = type[FIELD].plan as SequencePlan
+    return this.#steps(plan, plan.shape(size && sizeOf(size, "size", plan)))
   }
 
   /** The items of a sequence that starts here. It waits only for what is not there yet. */
   async *#steps<Item>(
     plan: SequencePlan,
+    shape: ListShape,
     make?: (item: unknown) => unknown,
   ): AsyncGenerator<Item, void, undefined> {
-    const shape = plan.shape()
     let cursor = START
     for (;;) {
       const list = { plan, shape, dataView: this.#arrived, byteOffset: this.#at - cursor.at }
