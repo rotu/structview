@@ -6,6 +6,7 @@ import {
   nameOf,
   NeedsBytes,
   Plan,
+  throwMisfit,
   throwNoEnd,
   throwTooShort,
   whatIs,
@@ -104,10 +105,12 @@ export class BasicPlan extends Plan {
   }
 
   get({ dataView, byteOffset }: Region, { at, size }: Part): unknown {
+    checkSize(this, size)
     return this.type.get(dataView, byteOffset + at, size)
   }
   set({ dataView, byteOffset }: Region, { at, size }: Part, value: unknown, name: string): void {
     if (!this.isSettable) throw new TypeError(`${name} cannot be set`)
+    checkSize(this, size)
     this.type.set!(dataView, byteOffset + at, value, size)
   }
 
@@ -118,6 +121,13 @@ export class BasicPlan extends Plan {
     const written = bytes.slice()
     writeValue(this.type, new DataView(written.buffer), this.value, path)
     if (written.some((x, i) => x !== bytes[i])) yield path
+  }
+}
+
+/** One that is in parallel with others can be given a size that is for those */
+function checkSize(plan: BasicPlan, size: number): void {
+  if (plan.fixedSize !== undefined && size !== plan.fixedSize) {
+    throwMisfit(plan, plan.fixedSize, size)
   }
 }
 

@@ -199,12 +199,22 @@ const Message = struct((e) => {
 `e.par` is what C calls a union.
 
 - **Nothing picks one.** Nothing in the bytes says which is there, so a view has all of them, and each reads those bytes in its own way. The wrong one reads as something too. For the program to know which is right is up to the format.
-- **If a field says which, the others can go by it:** `e.field((get) => (get(kind) === 1 ? u16 : none))`. One that is `none` takes no bytes, so what is after them is after the right one.
-- **What is written is what is given.** What is not given is left alone, and is where a reader finds it: if it takes its size from bytes that another has too, there is room for that.
-- **They cannot depend on each other.** One that takes its size from a number in parallel with it is an error, since where one is there, the other may not be.
-- **Nothing that is written moves what was written before it.** If a number that is in two of them would have to change to say how large something is, that is an error.
+- **Each has a size that is known before what is in any of them is read.** It is always the same, or a field before them says it, or it is the rest of the struct. So nothing depends on which is there, and what is after them stays where it is. A number in one of them cannot be the size of another field, in the same group or after it: what needs that is a struct of its own, with a `size`:
+
+  ```ts
+  const kind = e.field(u8)
+  const size = e.field(u16)
+  const v4 = e.field(Ipv4Address, { size })
+  const host = e.field(Host, { size }) // has a length of its own, and then a name
+  const port = e.field(u16)
+  e.layout(e.seq(kind, size, e.par(v4, host), port))
+  ```
+
+- **What is in one is looked at when it is asked for.** So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if they cannot be that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
+- **A type that a tag says cannot be in parallel,** and need not be. One that is `none` takes no bytes, so such fields can be one after another: `e.field((get) => (get(kind) === 1 ? u16 : none))`.
+- **What is written is what is given.** What is not given is left alone.
 - **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
-- **`check` leaves them alone too,** if no tag says which is there: a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.inner)`.
+- **`check` leaves them alone too:** a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
 
 ### Optional fields
 
@@ -348,6 +358,7 @@ check(p) // [], or the paths of what does not hold what it should: ["magic"]
 ```
 
 - **Making a struct is reading one from bytes that are 0,** where each value that is given is written as soon as its field has a place. So making one cannot disagree with reading it.
+- **Writing does not move anything.** How large each field is, and where, is settled when the struct is made: by the values that it is made from, and then never again.
 - **`alloc` takes any of the values that `encode` does,** and gives a view. A count without its items is a struct to fill in, with room for as many.
 - **A view keeps its fields where they were when it was made,** whatever is written later. Write a count of 3 where there were 2, and the view has 2 items still, inside the same bounds. View the bytes again to see what they say now. So a number that others depend on can be written like any other.
 - **A struct with a rest, or with optional fields, needs a size,** which is the second argument: `Block.alloc({ kind: 3 }, 22)`.
@@ -397,6 +408,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Fields that are there if there is space | **`e.optional`, which is about the view.** Before, it was an option of each field (last in `56fc736`), so each was there if it fit, and could be read from the bytes of another before it that did not. |
 | What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
 | Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
+| Which of the fields in parallel is there | **Nothing depends on it.** Each could once say its own size, or have a type that a tag chose (last in `7f3a787`). So all of them were read to find where the next field is, and that failed for bytes that were not theirs. |
 | A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
 | Checksums, and other values that follow from the rest | **For the program to compute.** A struct could have a function `finish`, that gave what its fields should hold, and constants were written without being given (last in `73a3f77`). With fields in parallel, there is no telling which of those are there. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |

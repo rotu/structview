@@ -16,6 +16,7 @@ import {
   FITTING,
   nameOf,
   NeedsBytes,
+  placeSized,
   Plan,
   type Filling,
   type Frame,
@@ -107,8 +108,12 @@ export abstract class ViewedPlan extends Plan {
     const { byteLength: size } = frame
     return { at, size, end: at + size, frame }
   }
-  private frameOf({ dataView, byteOffset }: Region, { at, size, frame }: Part): Frame {
-    return frame ?? this.frame(dataView, byteOffset + at, size, this.shape())
+  /** @throws {RangeError} If it is in parallel with others, and what is there cannot be it */
+  private frameOf(region: Region, { at, size, frame }: Part): Frame {
+    if (frame !== undefined) return frame
+    const { dataView, byteOffset } = region
+    if (size === this.fixedSize) return this.frame(dataView, byteOffset + at, size, this.shape())
+    return placeSized(this, region, at, size, size).frame!
   }
   get(region: Region, part: Part): Struct {
     return this.views.make(this.frameOf(region, part))

@@ -144,16 +144,6 @@ export class Par<F> {
   }
 }
 
-const has = (layout: Layout<number>, index: number): boolean =>
-  typeof layout === "number" ? layout === index : layout.items.some((item) => has(item, index))
-/** Whether two fields are in parallel, so that where one is there, the other may not be */
-export function isBeside(layout: Layout<number>, a: number, b: number): boolean {
-  if (typeof layout === "number") return false
-  const [inA, inB] = [a, b].map((index) => layout.items.find((item) => has(item, index)))
-  if (inA === undefined || inB === undefined) return false
-  return inA === inB ? isBeside(inA, a, b) : layout instanceof Par
-}
-
 /** Stands for a struct that is given a function: its fields are made for this */
 export interface Owner {
   /** Where its fields are, if that is not their order */

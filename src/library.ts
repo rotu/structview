@@ -513,8 +513,9 @@ export interface FieldMaker {
   seq(...items: readonly Layout[]): Layout
   /**
    * A layout: each starts at the same place, and what is after them starts where the longest ends.
-   * A view has the fields of all of them, since nothing says which is there. If a field does, each
-   * can go by that: see `field`.
+   * A view has the fields of all of them, since nothing says which is there. How large each is must
+   * be known before what is in any of them is read: always the same, or said by a field before
+   * them, or the rest of the struct. What is in one is looked at when it is asked for.
    */
   par(...items: readonly Layout[]): Layout
   /**

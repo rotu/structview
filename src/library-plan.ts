@@ -61,7 +61,10 @@ export interface Extent {
 }
 /** A field, or an item: where its value is, or what is known of the struct or list that it is */
 export interface Part extends Extent {
-  /** Of a struct or a list, unless where it is is the same in every struct */
+  /**
+   * Of a struct or a list. `undefined` if it is found when it is asked for, since only how large it
+   * is has been looked at.
+   */
   readonly frame?: Frame | undefined
   /** What it is, if that is not the same in every struct */
   readonly plan?: Plan | undefined
@@ -233,7 +236,10 @@ export function placeSized(
 ): Part {
   const part = plan.place(region, at, most, plan.shape(size, filling, scope), filling)
   if (size === undefined || part.size === size) return part
-  throw new RangeError(`${nameOf(plan)} is ${part.size} bytes, but should be ${size}`)
+  throwMisfit(plan, part.size, size)
+}
+export function throwMisfit(plan: Plan, size: number, given: number): never {
+  throw new RangeError(`${nameOf(plan)} is ${size} bytes, but should be ${given}`)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -33,7 +33,6 @@ import {
   type Shape,
 } from "./library-plan.ts"
 import {
-  isBeside,
   labelOf,
   Par,
   placesOf,
@@ -102,6 +101,8 @@ export class StructPlan extends ViewedPlan {
   readonly isOpen: boolean
   /** Whether fields can have some of the same bytes */
   readonly canOverlap: boolean
+  /** Whether what is written can be over something that says where fields are */
+  readonly canMove: boolean
   /** What its fields were made for */
   readonly owner: Owner | undefined
   readonly expects: boolean
@@ -145,8 +146,7 @@ export class StructPlan extends ViewedPlan {
       const { name, info } = field
       const { choose, align } = info
       for (const link of links[index]!) {
-        const from = indexIn(placed, index, link, owner)
-        if (isBeside(layout, index, from)) throwBeside(field, placed[from]!)
+        checkAlone(field, placed[indexIn(placed, index, link, owner)]!)
       }
       const plan = name === undefined ? info.plan : info.plan.as({ name, struct: this.id })
       const { at } = starts[index]!
@@ -172,10 +172,10 @@ export class StructPlan extends ViewedPlan {
     this.extents = extents.length === entries.length ? extents : undefined
     this.hasOptional = entries.some((e) => e.isOptional)
     this.isOpen = this.hasOptional || entries.some((e) => e.isRest)
-    this.canOverlap = entries.some(
-      ({ isInPar, info }) =>
-        isInPar || info.at !== undefined || info.links?.some(({ says }) => says === "at"),
+    this.canMove = entries.some(
+      ({ info }) => info.at !== undefined || info.links?.some(({ says }) => says === "at"),
     )
+    this.canOverlap = this.canMove || entries.some((e) => e.isInPar)
     this.owner = owner
     this.expects = this.hasOptional || entries.some((e) => e.plan.expects)
     if (size !== undefined) {
@@ -241,10 +241,10 @@ export class StructPlan extends ViewedPlan {
     if (this.hasOptional && byteLength !== Math.max(0, ...parts.map((part) => part?.end ?? 0))) {
       yield own
     }
-    for (const { name, index, plan, choose, isInPar } of this.entries) {
+    for (const { name, index, plan, isInPar } of this.entries) {
       const part = parts[index]
       // Nothing says that its bytes are its own
-      if (part === undefined || (isInPar && choose === undefined)) continue
+      if (part === undefined || isInPar) continue
       yield* (part.plan ?? plan).failing(frame, part, name === undefined ? own : prefix + name)
     }
   }
@@ -303,7 +303,7 @@ function leadOf(layout: Layout<number>, entries: readonly Entry[]): StructPlan["
 }
 
 function checkField(e: Entry, struct: StructPlan): void {
-  const { plan, least, extent, links, choose, isRest, isOptional, info } = e
+  const { plan, least, extent, links, choose, isRest, isOptional, isInPar, info } = e
   const saysSize = links.some(({ says }) => says === "size" || says === "to")
   if (isRest) {
     if (isOptional) throw new TypeError(`${nameOf(plan)} is the rest, so it is always there`)
@@ -321,12 +321,15 @@ function checkField(e: Entry, struct: StructPlan): void {
       `${nameOf(plan)} is optional, so other fields cannot say what or where it is`,
     )
   }
-  if (isOptional && !links.some(({ says }) => says === "size")) {
+  if (isInPar && choose !== undefined) {
+    throw new TypeError(
+      `${nameOf(plan)} is in parallel with others, so other fields cannot say what it is. One that is none takes no bytes, so it can be in sequence.`,
+    )
+  }
+  if (isOptional || (isInPar && !isRest && !saysSize)) {
     // Whatever the numbers that it goes by are
     const { size } = plan.shape(undefined, undefined, { number: () => 0 })
-    if (size === undefined) {
-      throwUnsized(plan)
-    }
+    if (size === undefined && !saysSize) throwUnsized(e)
   }
   sizeOf(least, "offset", plan)
   const end = least + (plan.fixedSize ?? 0)
@@ -336,14 +339,17 @@ function checkField(e: Entry, struct: StructPlan): void {
     )
   }
 }
-function throwBeside(field: Placed, number: Placed): never {
+/** Nothing says whether a number that is in parallel with others is there */
+function checkAlone(field: Placed, number: Placed): void {
+  if (!number.isInPar) return
   throw new TypeError(
-    `${labelOf(field)} depends on ${labelOf(number)}, which is in parallel with it, so may not be there`,
+    `${labelOf(field)} depends on ${labelOf(number)}, which is in parallel with others, so may not be there`,
   )
 }
-function throwUnsized(plan: Plan): never {
+function throwUnsized({ plan, isOptional }: Entry): never {
+  const what = isOptional ? "optional" : "in parallel with others"
   throw new TypeError(
-    `${nameOf(plan)} is optional, so its size must be known before what it holds is read`,
+    `${nameOf(plan)} is ${what}, so its size must be known before what it holds is read`,
   )
 }
 
@@ -360,6 +366,12 @@ const lastOf = (ends: readonly End[]): End => ({
   end: Math.max(...ends.map(({ end }) => end)),
   there: Math.max(...ends.map(({ there }) => there)),
 })
+
+/** Where something is whose content has not been looked at */
+function unread(plan: Plan, at: number, size: number, most: number): Part {
+  if (most < size) throwTooShort(plan, size, most)
+  return { at, size, end: at + size }
+}
 
 /** A struct whose fields are given their places, one after another */
 class Placing implements StructFrame {
@@ -417,7 +429,7 @@ class Placing implements StructFrame {
         `${nameOf(e.plan)} ends at ${part.end}, but ${nameOf(struct)} at ${this.byteLength}`,
       )
     }
-    if (this.#filling !== undefined && struct.canOverlap) this.#checkPlaces()
+    if (this.#filling !== undefined && struct.canMove) this.#checkPlaces()
     for (const [e, value] of this.#held) {
       const part = this.parts[e.index]!
       if (isSame(this.#holds(part.plan ?? e.plan, part), value)) continue
@@ -460,7 +472,7 @@ class Placing implements StructFrame {
       return layout.items.reduce<End>((end, item) => this.#placeAll(item, end), after)
     }
     if (layout instanceof Par) {
-      // What is not given is read from what the others write, as a reader would
+      // Those that are given first, since a number that they are the size of can say that of others
       const isLater = layout.items.map((item) => !this.#hasGiven(item))
       const items = [false, true].flatMap((later) =>
         layout.items.filter((_, i) => isLater[i] === later),
@@ -501,9 +513,7 @@ class Placing implements StructFrame {
     }
     const link = e.info.links?.find(({ says }) => says === "size")
     const size = link ? number(link, plan) : plan.shape(undefined, undefined, { number }).size
-    if (size === undefined) {
-      throwUnsized(plan)
-    }
+    if (size === undefined) throwUnsized(e)
     const end = (e.info.at ?? start) + size
     return this.#size === undefined || this.#size < end ? end : undefined
   }
@@ -556,7 +566,7 @@ class Placing implements StructFrame {
     if (e.index <= index) {
       throw new TypeError(`${nameOf(e.plan)} depends on ${name}, which is not before it`)
     }
-    if (isBeside(this.plan.layout, e.index, index)) throwBeside(e, number)
+    checkAlone(e, number)
     // It is written with what it is said of, so that must be there
     const isWaiting = (other: Entry) =>
       e.index < other.index && other.links.some((link) => link.number === info)
@@ -623,13 +633,20 @@ class Placing implements StructFrame {
     const own =
       this.#filling && e.name !== undefined ? fillingFor(this.#filling, e.name) : undefined
     let at = e.info.at ?? end
+    // Others may be there in its place. So what is in it is not looked at before it is asked for.
+    const isUnread = e.isInPar && own === undefined && plan.links.length === 0
     if (e.links.length === 0 && e.choose === undefined && !e.isRest) {
-      return plan.place(this, at, this.#left(at), plan.shape(), own)
+      const shape = plan.shape()
+      if (isUnread) return unread(plan, at, shape.size!, this.#left(at))
+      return plan.place(this, at, this.#left(at), shape, own)
     }
     const scope: Scope = { number: (link, of, made) => this.#number(e, link, of, made) }
     if (e.isRest) {
       const left = this.#left(at)
-      if (this.#size !== undefined) return placeSized(plan, this, at, left, left, own, scope)
+      if (this.#size !== undefined) {
+        if (isUnread) return unread(plan, at, left, left)
+        return placeSized(plan, this, at, left, left, own, scope)
+      }
       return plan.place(this, at, left, plan.shape(FITTING, own, scope), own)
     }
     /** Which number says how large it is, or where it ends, if one that is there does */
@@ -661,7 +678,9 @@ class Placing implements StructFrame {
     const fitted = own && isMade ? plan.shape(FITTING, own, scope) : undefined
     if (fitted === undefined || fitted.takesRest) {
       const size = this.#number(e, ends, plan, fitted && null)! + from - at
-      return placeSized(plan, this, at, left, sizeOf(size, "size", plan), own, scope)
+      sizeOf(size, "size", plan)
+      if (isUnread) return unread(plan, at, size, left)
+      return placeSized(plan, this, at, left, size, own, scope)
     }
     let part = plan.place(this, at, left, fitted, own)
     const whole = roundUp(part.end - from, e.align ?? 1)
@@ -700,12 +719,15 @@ function memberOf({
   index,
   at,
   isOptional,
+  isInPar,
+  links,
   choose,
   plan,
 }: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
   if (
     at !== undefined &&
     !isOptional &&
+    !(isInPar && links.length > 0) &&
     plan.fixedSize !== undefined &&
     plan instanceof BasicPlan
   ) {
