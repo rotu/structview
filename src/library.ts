@@ -10,6 +10,7 @@ import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals
 import { frameOf, NeedsBytes, type Frame, type Part } from "./library-layout.ts"
 import {
   basicPlan,
+  constantPlan,
   chosenInfo,
   FIELD,
   fieldOf,
@@ -37,34 +38,27 @@ import { allocate, initialize, itemReader, viewsOf } from "./library-views.ts"
  * A field of a struct: a type, and maybe what `at` and `field` say of it
  *
  * @template D What its type is: one of those below
- * @template P What it says as a field: `at`, `value`
  */
-export interface Field<D, P> {
-  readonly [FIELD]: FieldInfo<D, P>
+export interface Field<D> {
+  readonly [FIELD]: FieldInfo<D>
 }
 /** Anything that `struct` takes as a field: a type can be one that says no more */
-export type AnyField = Field<any, any>
+export type AnyField = Field<any>
 /** Any type: what `array` takes for its items */
 export type AnyType = TypeOf<any>
-type TypeOf<D> = Field<D, {}> & { readonly [TYPE]: true }
+type TypeOf<D> = Field<D> & { readonly [TYPE]: true }
 
 /** A type. It has no place, and the same one can be used for any number of fields. */
-export interface Type<D> extends Field<D, {}> {
+export interface Type<D> extends Field<D> {
   readonly [TYPE]: true
   /**
    * A field of this type that starts at `offset`, from the start of its struct
    *
    * @example
-   *   fields: { magic: u16.at(0, { value: 0x4d42 }), name: utf8.at(2, { size: 8 }) }
+   *   fields: { id: u16.at(0), name: utf8.at(2, { size: 8 }) }
    */
-  at(offset: number): Field<D, { readonly at: number }>
-  at<const O extends FieldOptions<D>>(
-    offset: number,
-    options: O & NoOthers<O, FieldOptions<D>>,
-  ): Field<D, { readonly at: number } & Said<O>>
+  at(offset: number, options?: SizeOptions<D>): Field<D>
 }
-type Said<O> = Pick<O, keyof O & "value">
-type NoOthers<O, Known> = { readonly [K in Exclude<keyof O, keyof Known>]: never }
 type Flat<T> = { [K in keyof T]: T[K] }
 
 // What a type can be: the `D` of a `Type`. Each says what it reads as, and what it can be set to:
@@ -95,15 +89,6 @@ export interface SequenceOf<Item> extends Kind {
   readonly sets: never
 }
 
-/** What a field can say beside its type and its place */
-export type FieldOptions<D> = SizeOptions<D> &
-  (D extends BasicOf<infer Value, true>
-    ? {
-        /** What it should always hold */
-        readonly value?: Value
-      }
-    : unknown)
-
 /**
  * What can be said of how large something is, if its type does not: by a field, or by another that
  * is before it
@@ -129,14 +114,9 @@ interface Stride<N = number> {
 // Views and values
 
 /** What a field, or an item, of a type reads as: its value, or a view */
-export type Reads<T> = T extends Field<infer D extends Kind, any> ? D["reads"] : never
+export type Reads<T> = T extends Field<infer D extends Kind> ? D["reads"] : never
 /** What it can be set to: `never`, if it cannot be */
-type Sets<T> =
-  T extends Field<any, { readonly value: unknown }>
-    ? never
-    : T extends Field<infer D extends Kind, any>
-      ? D["sets"]
-      : never
+type Sets<T> = T extends Field<infer D extends Kind> ? D["sets"] : never
 /** The members of a view for the fields `F`: with what each is beside what its type reads as */
 type Members<F, Or> = {
   readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Reads<F[K]> | Or
@@ -269,8 +249,8 @@ export interface StructClass<View> extends Measurer {
   view<T>(this: new (source: StructSource) => T, source: StructSource): T
   viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
-   * A view of a new struct, with what `values` has and fixed values written, and the rest 0. Fill
-   * that in on the view, and then `update` it.
+   * A view of a new struct, with what `values` has and constants written, and the rest 0. Fill that
+   * in on the view, and then `update` it.
    *
    * @param values What its fields hold, by name, as `write` takes them. Numbers that say where
    *   others are should be here: a view does not look at them again.
@@ -310,7 +290,7 @@ export interface BasicType<Value> {
   set?(dataView: DataView, byteOffset: number, value: Value, byteLength: number): void
   /**
    * How many bytes a value takes, for a type without a size: for a field that holds it, and for a
-   * fixed value
+   * constant
    */
   sizeOf?(value: Value): number
 }
@@ -329,6 +309,20 @@ export function basic(type: BasicType<unknown>): unknown {
   if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
   return { ...type, ...typeOf(basicPlan(type)) }
 }
+
+/**
+ * A type that should always hold one value, such as a magic number. That is written for it, and it
+ * cannot be set. Reading another is not an error: `check` finds it.
+ *
+ * @example
+ *   const Header = struct({ fields: { magic: constant(utf8, "RIFF"), size: u32 } })
+ *
+ * @throws {RangeError} If the type cannot hold it
+ */
+export const constant = <Value>(
+  type: TypeOf<BasicOf<Value, true>>,
+  value: NoInfer<Value>,
+): Type<BasicOf<Value, false>> => typeOf(constantPlan(planOf(type), value)) as never
 
 /** The type of a field that is not there: it takes no bytes, and is always `undefined` */
 export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
@@ -403,16 +397,16 @@ type Finish<F, O> = (
   view: StructView<NoInfer<F>, NoInfer<O>>,
   bytes: Uint8Array,
 ) => {
-  readonly [K in keyof (F & O) as (F & O)[K] extends Field<BasicOf<any, any>, any> ? K : never]?:
+  readonly [K in keyof (F & O) as (F & O)[K] extends Field<BasicOf<any, any>> ? K : never]?:
     | Reads<(F & O)[K]>
     | undefined
 }
 /** Gives what a field holds that is before the one that asks */
-export type Get = <V>(field: Field<BasicOf<V, any>, any>) => V
+export type Get = <V>(field: Field<BasicOf<V, any>>) => V
 /** A field, of the type `T` */
-type FieldOfType<T> = T extends Field<infer D, any> ? Field<D, {}> : never
+type FieldOfType<T> = T extends Field<infer D> ? Field<D> : never
 /** A field that holds a number, before the one that it says something of */
-type NumberField = Field<BasicOf<number | undefined, true>, any>
+type NumberField = Field<BasicOf<number | undefined, any>>
 type Count = number | NumberField
 
 /** What another field can say of any field, even one whose type depends on others */
@@ -430,8 +424,7 @@ interface LinkOptions {
   readonly align?: number
 }
 /** What a field says in a struct whose fields are in order: a number, or a field that holds it */
-type RowOptions<D> = Omit<FieldOptions<D>, keyof SizeOptions<D>> &
-  SizeOptions<D, Count> &
+type RowOptions<D> = SizeOptions<D, Count> &
   Pick<LinkOptions, "to" | "align"> & { readonly at?: Count }
 
 /**
@@ -448,7 +441,7 @@ export interface FieldMaker {
    * @example
    *   const rest = e.field(bytes, { to: e.space })
    */
-  readonly space: Field<BasicOf<number, true>, {}>
+  readonly space: Field<BasicOf<number, true>>
   /**
    * A field whose type depends on fields before it. For one that is not always there, the other
    * type is `none`.
@@ -460,23 +453,14 @@ export interface FieldMaker {
    * @param choose It runs each time a struct is read or made, and can run more than once
    */
   field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
-  /** A field of a type, for others to depend on, or that does. The type alone will do otherwise. */
-  field<T extends TypeOf<{ readonly kind: "array" | "sequence" }>>(
-    type: T,
-    options?: LinkOptions & Length<NumberField>,
-  ): FieldOfType<T>
-  field<T extends AnyType>(type: T, options?: LinkOptions): FieldOfType<T>
   /**
-   * A field of a type, and what else there is to say of it
+   * A field of a type, for others to depend on, or that does. The type alone will do otherwise.
    *
    * @example
    *   const length = e.field(u16)
    *   const name = e.field(utf8, { size: length })
    */
-  field<D, const O extends RowOptions<D>>(
-    type: TypeOf<D>,
-    options: O & NoOthers<O, RowOptions<D>>,
-  ): Field<D, Said<O>>
+  field<D>(type: TypeOf<D>, options?: RowOptions<D>): Field<D>
 }
 
 /**

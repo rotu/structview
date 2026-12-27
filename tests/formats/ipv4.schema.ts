@@ -2,7 +2,7 @@
 import { be } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Ipv4 } = namespace(be, ({ struct, basic, u8, u16, u32, bytes }) => {
+export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, bytes }) => {
   const version = basic({
     size: 1,
     get: (dataView: DataView, at: number): number => dataView.getUint8(at) >> 4,
@@ -31,7 +31,7 @@ export const { Ipv4 } = namespace(be, ({ struct, basic, u8, u16, u32, bytes }) =
         fields: {
           header_length,
           /** The other half of the same byte */
-          version: version.at(0, { value: 4 }),
+          version: constant(version, 4).at(0),
           dscp_ecn: u8,
           total_length,
           identification: u16,

@@ -2,7 +2,7 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32 }) => {
+export const { Bitmap, Bgr } = namespace(le, ({ struct, constant, array, u8, u16, u32, i32 }) => {
   const Bgr = struct({ fields: { b: u8, g: u8, r: u8 } })
   const Bitmap = struct((e) => {
     const pixel_offset = e.field(u32)
@@ -14,7 +14,7 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32
     })
     return {
       fields: {
-        magic: e.field(u16, { value: 0x4d42 }),
+        magic: constant(u16, 0x4d42),
         file_size: u32,
         reserved: u32,
         pixel_offset,
@@ -22,8 +22,8 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32
         header_size: u32,
         width,
         height,
-        planes: e.field(u16, { value: 1 }),
-        bits_per_pixel: e.field(u16, { value: 24 }),
+        planes: constant(u16, 1),
+        bits_per_pixel: constant(u16, 24),
         compression: u32,
         image_size: u32,
         x_pixels_per_meter: i32,

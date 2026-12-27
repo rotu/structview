@@ -7,7 +7,7 @@ import { namespace } from "#src/library.ts"
 
 export const { Glb, JsonChunk, Chunk } = namespace(
   le,
-  ({ struct, sequence, basic, u32, utf8, bytes }) => {
+  ({ struct, constant, sequence, basic, u32, utf8, bytes }) => {
     /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
     const json = basic({
       get: (dataView: DataView, at: number, size: number): string =>
@@ -35,7 +35,7 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       (e) => {
         const length = e.field(u32)
         const data = e.field(json, { size: length })
-        return { fields: { length, type: e.field(utf8, { value: "JSON" }), data } }
+        return { fields: { length, type: constant(utf8, "JSON"), data } }
       },
       { finish: padded },
     )
@@ -54,8 +54,8 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       const chunks = e.field(sequence(Chunk), { to: length })
       return {
         fields: {
-          magic: e.field(utf8, { value: "glTF" }),
-          version: e.field(u32, { value: 2 }),
+          magic: constant(utf8, "glTF"),
+          version: constant(u32, 2),
           length,
           json: JsonChunk,
           chunks,

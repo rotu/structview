@@ -11,6 +11,7 @@ import {
   fit,
   give,
   isLinked,
+  isConstant,
   isNone,
   itemPlan,
   linksIn,
@@ -156,8 +157,9 @@ function structFrame(
       parts.push(partAt(field, frame, start, spaceAfter(frame, start), own))
     }
     // One that is always the same is not for what it is said of to change
-    if (field.said.value !== undefined) written?.add(e.index)
-    ;({ end } = parts[e.index]!)
+    const part = parts[e.index]!
+    if (isConstant(part.plan ?? field)) written?.add(e.index)
+    ;({ end } = part)
   }
   if (size === FITTING) end = Math.max(0, ...parts.map((part) => part?.end ?? 0))
   frame.byteLength = size === undefined || size === FITTING ? end : size
@@ -394,11 +396,11 @@ export function partAt(
     const { byteLength: size } = frame
     return { at, size, end: at + size, frame }
   }
-  const { type, said } = plan
+  const { type, value: constant } = plan
   const size = sizeIn(plan, given)
   if (size === undefined) throwNoEnd(plan)
   if (most < size) throwTooShort(nameOf(plan), size, most)
-  const value = filling && (said.value ?? filling.values)
+  const value = filling && (constant ?? filling.values)
   if (value !== undefined) {
     if (dataView.byteLength < start + size) throw new NeedsBytes(start + size)
     writeValue(type, placeIn(region, { at, size }), value, whatIs(filling!.path))
@@ -533,7 +535,7 @@ function listFrame(
     )
   }
   if (items !== undefined && items.length !== (length ?? items.length)) throwCount(length!)
-  // Its items are found when they are asked for. One that is made has its fixed values written too.
+  // Its items are found when they are asked for. One that is made has its constants written too.
   const isToFill = filling !== undefined && (items !== undefined || plan.expects)
   if (size !== undefined && !isToFill)
     return { plan, shape, dataView, byteOffset, byteLength: size }

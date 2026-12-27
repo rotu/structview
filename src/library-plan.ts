@@ -1,7 +1,6 @@
 /**
  * @file What a type, and a field, is when a program runs. A type is a plan. A field has one too,
- *   and maybe a place. `say` gives a plan of which more is said: how large something is, or what it
- *   should hold.
+ *   and maybe a place. `say` gives a plan of which more is said, such as how large something is.
  */
 
 import type { BasicType } from "./library.ts"
@@ -11,11 +10,8 @@ export const FIELD: unique symbol = Symbol("structview.field")
 /** What a type has, and a field does not */
 export const TYPE: unique symbol = Symbol("structview.type")
 
-/**
- * @template D What its type is
- * @template P What it says as a field: `at`, `value`
- */
-export interface FieldInfo<D, P> {
+/** @template D What its type is */
+export interface FieldInfo<D> {
   readonly plan: Plan
   /** Where it starts in its struct. Without one, where the field before it ends. */
   readonly at?: number | undefined
@@ -30,30 +26,28 @@ export interface FieldInfo<D, P> {
   /** Gives its type, in place of `plan`, from the fields before it */
   readonly choose?: Hook | undefined
   /** For TypeScript alone: it is not there */
-  readonly known?: readonly [D, P]
+  readonly known?: D
 }
 
 /** A number that a field, or a list in it, takes from another field */
 export interface Link {
   readonly says: "at" | "to" | "size" | "length" | "stride"
-  readonly number: FieldInfo<unknown, unknown>
+  readonly number: FieldInfo<unknown>
   /** What it is said of: 0 for the field, 1 for each of its items, 2 for each of theirs */
   readonly depth: number
 }
 
 /** What can be said of a type. Each kind takes some of it: see `TAKES`. */
 export interface Params {
-  readonly value?: unknown
   readonly size?: number | undefined
   /** This and `stride` can be another field, of the struct that the list is for */
-  readonly length?: number | FieldInfo<unknown, unknown> | undefined
-  readonly stride?: number | FieldInfo<unknown, unknown> | undefined
+  readonly length?: number | FieldInfo<unknown> | undefined
+  readonly stride?: number | FieldInfo<unknown> | undefined
   /** What the stride is a multiple of, if that is not said */
   readonly align?: number | undefined
 }
 /** What can be said of a field */
-export interface FieldParams extends Pick<FieldInfo<unknown, unknown>, "align"> {
-  readonly value?: unknown
+export interface FieldParams extends Pick<FieldInfo<unknown>, "align"> {
   readonly at?: unknown
   /** Where it ends, which only another field says */
   readonly to?: unknown
@@ -62,7 +56,7 @@ export interface FieldParams extends Pick<FieldInfo<unknown, unknown>, "align"> 
   readonly stride?: unknown
 }
 const TAKES: { readonly [K in Plan["kind"]]: readonly string[] } = {
-  basic: ["size", "value"],
+  basic: ["size"],
   struct: ["size"],
   array: ["size", "length", "stride", "align"],
   sequence: ["size", "length"],
@@ -83,6 +77,8 @@ interface Base {
 export interface BasicPlan extends Base {
   readonly kind: "basic"
   readonly type: BasicType<any>
+  /** What it should always hold, for a constant */
+  readonly value?: unknown
 }
 export interface StructPlan extends Base {
   readonly kind: "struct"
@@ -131,13 +127,13 @@ export type Until = (list: never, item: never) => boolean
 type Hook = (...args: any[]) => unknown
 
 /** A field of a struct */
-export interface Entry extends Omit<FieldInfo<unknown, unknown>, "links"> {
+export interface Entry extends Omit<FieldInfo<unknown>, "links"> {
   readonly name: string
   readonly index: number
   /** Whether the struct can end before it */
   readonly isOptional: boolean
   /** What it was declared as, which others mean it by */
-  readonly info: FieldInfo<unknown, unknown>
+  readonly info: FieldInfo<unknown>
   /** What other fields say of it, or of its items: where it is comes first */
   readonly links: readonly EntryLink[]
 }
@@ -313,9 +309,9 @@ export const sayFields = (
 
 /** @param options What a field says beside its type */
 export function fieldOf(
-  { plan, choose, owner }: FieldInfo<unknown, unknown>,
+  { plan, choose, owner }: FieldInfo<unknown>,
   { at, to, size, align, ...others }: FieldParams,
-): FieldInfo<unknown, unknown> {
+): FieldInfo<unknown> {
   const links: Link[] = []
   /** Whatever is another field is a link, and `undefined` in what is given back */
   const unlink = (says: Link["says"], value: unknown): number | undefined => {
@@ -382,15 +378,15 @@ export const isLinked = (plan: Plan): boolean =>
   (plan.kind === "array" || plan.kind === "sequence") && plan.shape === undefined
 
 function settleBasic(plan: BasicPlan): BasicPlan {
-  const { type, said } = plan
-  const { size = type.size, value } = said
+  const { type, said, value } = plan
+  const { size = type.size } = said
   if (type.size !== undefined && type.size !== size) {
     throw new RangeError(`The size of ${nameOf(plan)} is ${type.size}, not ${size}`)
   }
   if (value === undefined) return { ...plan, fixedSize: size }
-  const fixedSize = size ?? sizeOfValue(type, value, "A fixed value")
+  const fixedSize = size ?? sizeOfValue(type, value, "A constant")
   // An error now, if it cannot be written
-  writeValue(type, new DataView(new ArrayBuffer(fixedSize)), value, "A fixed value")
+  writeValue(type, new DataView(new ArrayBuffer(fixedSize)), value, "A constant")
   return { ...plan, fixedSize, expects: true }
 }
 
@@ -414,12 +410,20 @@ export const NONE: BasicType<undefined> = {
     if (value !== undefined) throw new RangeError("It is not in this struct")
   },
 }
+export const isConstant = (plan: Plan): boolean => plan.kind === "basic" && plan.value !== undefined
 export const isNone = (plan: Plan): boolean => plan.kind === "basic" && plan.type === NONE
 
 const nothingSaid = () => ({ id: {}, said: {}, fixedSize: undefined, expects: false })
 
 export function basicPlan(type: BasicType<any>): Plan {
   return settle({ ...nothingSaid(), kind: "basic", type })
+}
+
+/** The same type, but one that should always hold `value` */
+export function constantPlan(plan: Plan, value: unknown): Plan {
+  if (plan.kind !== "basic") throw new TypeError(`${nameOf(plan)} cannot be a constant`)
+  // It can have a name of its own
+  return settle({ ...plan, id: {}, value })
 }
 
 export function listPlan(kind: ListPlan["kind"], item: Plan, until?: Until): Plan {
@@ -430,7 +434,7 @@ export function listPlan(kind: ListPlan["kind"], item: Plan, until?: Until): Pla
 
 /** Fields, by name: each a type, or a field */
 export interface FieldsInfo {
-  readonly [name: string]: { readonly [FIELD]: FieldInfo<unknown, unknown> }
+  readonly [name: string]: { readonly [FIELD]: FieldInfo<unknown> }
 }
 /** What declares a struct */
 export interface StructOptions {
@@ -502,7 +506,7 @@ export function structPlan(
   return plan
 }
 
-function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<unknown, unknown> {
+function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<unknown> {
   if (field?.[FIELD] === undefined) throw new TypeError(`The field ${name} has no type`)
   return field[FIELD]
 }
@@ -548,14 +552,14 @@ export function linksIn(
 }
 
 /** Stands for the size of a struct, where a field of it can */
-export const spaceInfo = (owner: object): FieldInfo<number, {}> => ({
+export const spaceInfo = (owner: object): FieldInfo<number> => ({
   plan: basicPlan(NONE),
   owner,
   isSpace: true,
 })
 
 /** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown, unknown> => ({
+export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown> => ({
   // In place of that type: nothing is known of it
   plan: { ...basicPlan(NONE), fixedSize: undefined, expects: true },
   choose,

@@ -36,14 +36,14 @@ const Sized = <T extends AnyType>(Type: T) =>
   })
 
 /** A bit of everything */
-const { Packet } = namespace(le, ({ struct, array, sequence, u8, u16, u64 }) => {
+const { Packet } = namespace(le, ({ struct, array, sequence, constant, u8, u16, u64 }) => {
   const Packet = struct(
     (e) => {
       const [count, size] = [e.field(u8), e.field(u8)]
       const points = e.field(array(Point), { length: count })
       const tags = e.field(array(u16), { length: 2 })
       const names = e.field(sequence(Text), { size, length: count })
-      const start = e.field(u16, { value: 0x5242 })
+      const start = e.field(constant(u16, 0x5242))
       return { fields: { start, version: u8, count, size, points, tags, names, id: u64, sum: u8 } }
     },
     {
@@ -215,7 +215,7 @@ describe.each(Object.entries(cases))("%s", (_name, [type, bytes, value]) => {
 // ---- types ----
 
 describe("a type", () => {
-  const { struct, array, sequence, u8, u16, utf8 } = le
+  const { struct, constant, array, sequence, u8, u16, utf8 } = le
 
   test("is not a field, which has a place in a struct", () => {
     const field = u8.at(1)
@@ -244,11 +244,11 @@ describe("a type", () => {
       // @ts-expect-error its items do not start at equal distances
       () => sequence(Text, { stride: 2 }),
       // @ts-expect-error not a number
-      () => u16.at(0, { value: "x" }),
-      () => u16.at(0, { value: -1 }),
+      () => constant(u16, "x"),
+      () => constant(u16, -1),
       () => u16.at(0, { size: 1 }),
       () => Text.at(0, { size: 3 }),
-      () => utf8.at(0, { size: 2, value: "abc" }),
+      () => constant(utf8, "abc").at(0, { size: 2 }),
       () => array(u8, { length: 2 }).at(0, { length: 3 }),
       () => array(u8, { length: 0.5 }),
       () => array(u16, { length: 2, stride: 1 }),
@@ -256,6 +256,56 @@ describe("a type", () => {
     ]) {
       expect(wrong).toThrow(/./)
     }
+  })
+
+  test("can be a constant, wherever a type can be", () => {
+    const { constant, basic } = le
+    const Mark = constant(u8, 7)
+    // It is one in each place, and not only in a field
+    const S = struct((e) => {
+      const kind = e.field(u8)
+      return {
+        fields: {
+          kind,
+          marks: array(Mark, { length: 2 }),
+          more: e.field((get) => (get(kind) === 0 ? le.none : get(kind) === 1 ? Mark : u8)),
+        },
+      }
+    })
+    expect(S.encode({ kind: 0 })).toEqual(bytesOf(0, 7, 7))
+    expect(S.encode({ kind: 1, marks: [1, 2], more: 3 })).toEqual(bytesOf(1, 7, 7, 7))
+    expect(S.encode({ kind: 2, more: 3 })).toEqual(bytesOf(2, 7, 7, 3))
+    const view = S.view(bytesOf(1, 7, 8, 9))
+    expect(S.read(bytesOf(1, 7, 8, 9))).toEqual({ kind: 1, marks: [7, 8], more: 9 })
+    expect(check(view)).toEqual(["marks.1", "more"])
+    update(view)
+    expect(structBytes(view)).toEqual(bytesOf(1, 7, 7, 7))
+    expect(() => (view.more = 1)).toThrow(/more cannot be set/)
+    // @ts-expect-error nor can an item
+    expect(() => view.marks.setItem(0, 1)).toThrow(TypeError)
+
+    // The type that it is made of is as it was, and it has a name of its own
+    const { Magic } = namespace(le, () => ({ Magic: constant(utf8, "abc") }))
+    expect(() => array(Magic, { length: 1, stride: 2 })).toThrow(/./)
+    expect(() => Magic.at(0, { size: 2 })).toThrow(RangeError)
+    expect(() => utf8.at(0, { length: 1 } as {})).toThrow(/^utf8 does not take length/)
+    expect(() => Magic.at(0, { length: 1 } as {})).toThrow(/^Magic does not take length/)
+    // @ts-expect-error a struct is not one value
+    expect(() => constant(Text, {})).toThrow(/Text cannot be a constant/)
+    const readOnly = basic({ size: 1, get: () => 1 })
+    // @ts-expect-error there is nothing to write it with
+    expect(() => constant(readOnly, 1)).toThrow(/cannot be written/)
+  })
+
+  test("a number that is a constant is not written from what it is said of", () => {
+    const S = struct((e) => {
+      const kind = e.field(u8)
+      const n = e.field((get) => (get(kind) === 1 ? le.constant(u8, 2) : u8))
+      return { fields: { kind, n, data: e.field(le.bytes, { size: n }) } }
+    })
+    expect(S.encode({ kind: 0, data: bytesOf(5) })).toEqual(bytesOf(0, 1, 5))
+    expect(S.encode({ kind: 1, data: bytesOf(5, 6) })).toEqual(bytesOf(1, 2, 5, 6))
+    expect(() => S.encode({ kind: 1, data: bytesOf(5) })).toThrow(/./)
   })
 
   test("integers hold what they are given, or throw", () => {
@@ -306,7 +356,7 @@ describe("a type", () => {
       })
     const S = struct({
       size: 1,
-      fields: { version: bits(4).at(0, { value: 4 }), size: bits(0).at(0) },
+      fields: { version: constant(bits(4), 4).at(0), size: bits(0).at(0) },
     })
     expect(S.encode({ size: 5 })).toEqual(bytesOf(0x45))
     const s = new S(bytesOf(0x15))
@@ -327,7 +377,7 @@ describe("a type", () => {
 })
 
 describe("a type by itself", () => {
-  const { struct, array, u8, u16, utf8 } = le
+  const { struct, constant, array, u8, u16, utf8 } = le
   const { Texts } = namespace(le, () => ({
     Texts: struct((e) => {
       const count = e.field(u16)
@@ -348,7 +398,7 @@ describe("a type by itself", () => {
   test("holds fixed values, and what finish gives, in each of a list", () => {
     const Item = struct({
       size: 3,
-      fields: { tag: u8.at(0, { value: 7 }), n: u8.at(1), sum: u8.at(2) },
+      fields: { tag: constant(u8, 7).at(0), n: u8.at(1), sum: u8.at(2) },
       finish: ({ n }) => ({ sum: 7 + n }),
     })
     expect(array(Item).encode([{ n: 1 }, { n: 2 }])).toEqual(bytesOf(7, 1, 8, 7, 2, 9))
@@ -356,7 +406,7 @@ describe("a type by itself", () => {
 
   test("does not give its name to the types it is made of", () => {
     expect(() => u8.at(0, { size: 2 })).toThrow(/size of u8 is 1/)
-    expect(() => utf8.at(0, { size: 1, value: "abc" })).toThrow(RangeError)
+    expect(() => constant(utf8, "abc").at(0, { size: 1 })).toThrow(RangeError)
     const byte = le.basic({ size: 1, get: (dv, at) => dv.getUint8(at) })
     namespace(le, () => ({ Bytes: array(byte) }))
     expect(() => byte.at(0, { size: 2 })).toThrow(/size of a value is 1/)
@@ -366,7 +416,7 @@ describe("a type by itself", () => {
 })
 
 describe("a struct", () => {
-  const { struct, array, sequence, none, u8, u16, u32, utf8, bytes, i16 } = le
+  const { struct, constant, array, sequence, none, u8, u16, u32, utf8, bytes, i16 } = le
   const Chunk = struct((e) => {
     const length = e.field(u32)
     const items = e.field(utf8, { size: length })
@@ -544,7 +594,7 @@ describe("a struct", () => {
   })
 
   test("a value that its type fixes is written, whichever type that is", () => {
-    const One = struct({ size: 1, fields: { mark: u8.at(0, { value: 7 }) } })
+    const One = struct({ size: 1, fields: { mark: constant(u8, 7).at(0) } })
     const S = struct(
       (e) => {
         const tag = e.field(u8)
@@ -745,7 +795,7 @@ describe("a struct", () => {
   })
 
   test("the fields made for it are not for another", () => {
-    let kept!: Field<BasicOf<number, true>, {}>
+    let kept!: Field<BasicOf<number, true>>
     const S = struct((e) => {
       kept = e.field(u8)
       return { size: 1, fields: { kept } }
@@ -914,7 +964,7 @@ describe("a view", () => {
         { n: 3, text: "Z" },
       ],
     })
-    // @ts-expect-error a fixed value
+    // @ts-expect-error a constant
     expect(() => (view.start = 3)).toThrow(TypeError)
   })
 
@@ -1035,7 +1085,7 @@ describe("a list", () => {
 })
 
 describe("an open struct", () => {
-  const { struct, array, u8, u16, f32 } = le
+  const { struct, constant, array, u8, u16, f32 } = le
   /** Whose size alone says which fields it has */
   const Info = struct({
     fields: { id: u8.at(0) },
@@ -1060,7 +1110,7 @@ describe("an open struct", () => {
       const list = e.field(array(u8), { length: n })
       return {
         fields: { n, list },
-        optional: { big: le.u32, small: u8, mark: e.field(u8, { value: 7 }) },
+        optional: { big: le.u32, small: u8, mark: constant(u8, 7) },
       }
     })
     const none = { big: undefined, small: undefined, mark: undefined }
@@ -1202,9 +1252,9 @@ describe("alloc", () => {
   })
 
   test("the fixed values of items that are made from nothing say their size", () => {
-    const { struct, array, sequence, u8, bytes } = le
+    const { struct, constant, array, sequence, u8, bytes } = le
     const Chunk = struct((e) => {
-      const n = e.field(u8, { value: 1 })
+      const n = e.field(constant(u8, 1))
       return { fields: { n, data: e.field(bytes, { size: n }) } }
     })
     const S = struct({
@@ -1220,19 +1270,19 @@ describe("alloc", () => {
 })
 
 describe("check and update", () => {
-  const { struct, array, u8, bytes } = le
+  const { struct, constant, array, u8, bytes } = le
 
   test("go through all that is in a struct, by path; and read it whatever it holds", () => {
     const Item = struct({
       size: 2,
-      fields: { tag: u8.at(0, { value: 7 }), even: u8.at(1) },
+      fields: { tag: constant(u8, 7).at(0), even: u8.at(1) },
       finish: ({ even }) => ({ even: even % 2 === 0 ? even : undefined }),
     })
     const S = struct({
       size: 7,
       fields: {
         items: array(Item).at(0, { length: 2 }),
-        zeros: bytes.at(4, { value: new Uint8Array(2) }),
+        zeros: constant(bytes, new Uint8Array(2)).at(4),
         sum: u8.at(6),
       },
       finish: (_view, all) => ({ sum: sum(all.subarray(0, 6)) }),

@@ -7,7 +7,7 @@ import { be } from "#src/library-tools.ts"
 
 export const { ClientHello, Extension } = namespace(
   be,
-  ({ struct, basic, array, sequence, u8, u16, bytes }) => {
+  ({ struct, constant, basic, array, sequence, u8, u16, bytes }) => {
     const u24 = basic({
       size: 3,
       get: (dataView: DataView, at: number): number =>
@@ -29,9 +29,9 @@ export const { ClientHello, Extension } = namespace(
         const extensions_length = e.field(u16)
         return {
           fields: {
-            type: e.field(u8, { value: 1 }),
+            type: constant(u8, 1),
             length: u24,
-            legacy_version: e.field(u16, { value: 0x0303 }),
+            legacy_version: constant(u16, 0x0303),
             random: e.field(bytes, { size: 32 }),
             session_id_length,
             legacy_session_id: e.field(bytes, { size: session_id_length }),

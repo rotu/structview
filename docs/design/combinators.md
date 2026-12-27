@@ -17,20 +17,24 @@ So making a view of a struct over bytes has three stages:
 ## Types
 
 ```ts
-export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f32, utf8 }) => {
-  const Point = struct({ fields: { x: f32, y: f32 } })
-  const Text = struct((e) => {
-    const length = e.field(u16)
-    return { fields: { length, data: e.field(utf8, { size: length }) } }
-  })
-  const Shape = struct((e) => {
-    const magic = e.field(u16, { value: 0x5348 })
-    const count = e.field(u8)
-    const points = e.field(array(Point), { length: count })
-    return { fields: { magic, count, origin: Point.at(4), points, name: Text } }
-  })
-  return { Point, Text, Shape }
-})
+export const { Point, Text, Shape } = namespace(
+  le,
+  ({ struct, array, constant, u8, u16, f32, utf8 }) => {
+    const Point = struct({ fields: { x: f32, y: f32 } })
+    const Text = struct((e) => {
+      const length = e.field(u16)
+      return { fields: { length, data: e.field(utf8, { size: length }) } }
+    })
+    const Shape = struct((e) => {
+      const count = e.field(u8)
+      const points = e.field(array(Point), { length: count })
+      return {
+        fields: { magic: constant(u16, 0x5348), count, origin: Point.at(4), points, name: Text },
+      }
+    })
+    return { Point, Text, Shape }
+  },
+)
 ```
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
@@ -41,7 +45,6 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 
 |  | What it says | Of which types |
 | --- | --- | --- |
-| `value` | what it [should hold](#what-fields-should-hold) | basic |
 | `size` | how many bytes it takes | those that do not say it themselves: `bytes`, `utf8`, an open struct, a list |
 | `length` | how many items it has | arrays and sequences |
 | `stride` | how far apart its items are | arrays |
@@ -51,7 +54,7 @@ A field can say more than its place, as options: `utf8.at(8, { size: 4 })`, or `
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
-Types are made of others by functions, the **combinators**. The core has four:
+Types are made of others by functions, the **combinators**. The core has five:
 
 |                                | What it makes                                        |
 | ------------------------------ | ---------------------------------------------------- |
@@ -59,6 +62,7 @@ Types are made of others by functions, the **combinators**. The core has four:
 | `array(item, options?)`        | items at equal distances                             |
 | `sequence(item, { until }?)`   | items that each start where the one before ends      |
 | `basic({ size, get, set, … })` | a type from functions that read and write its values |
+| `constant(type, value)`        | one that always holds that value                     |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -100,7 +104,7 @@ const Chunk = struct((e) => {
 Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 ```
 
-- **What `e` makes is one field, of that struct.** The function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(u8, { value: 1 })` says more of it.
+- **What `e` makes is one field, of that struct.** The function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(utf8, { size: 4 })` says more of it.
 - **It is of no other struct.** Each has its own `e`, so where one is declared inside another, it is plain whose field each one is. To put a field in a struct that it was not made for is an error, and so is to depend on one there, or to give one two names. That is what `e.field` is for: a `field` that belonged to nothing could be put in two structs, and would then say nothing of which one is meant.
 - **Where a field takes a number, it takes a field that holds one,** if that is before it. It can be any number of fields before, and cross others of the same kind. More than one can take the same.
 
@@ -231,14 +235,14 @@ const u24 = basic({
 ```
 
 - **`get` and `set` are what a field's getter and setter do.** `set` takes what `get` gives. Without one, a field cannot be set.
-- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a fixed value, and for a number that is written from it.
+- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a constant, and for a number that is written from it.
 - **`get` can give something live.** A field of `bytes` gives a `Uint8Array` to change in place. Setting it copies as many bytes in. A value that is read has a copy.
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
 
 ## What fields should hold
 
-A field can have a value that it should hold: a fixed one, `u16.at(0, { value: 0x4d42 })`, or one that its struct's `finish` gives. This is one idea in place of constants, derived fields, checksums, and validation.
+A field can have a value that it should hold: that of its type, which is a constant such as `constant(u16, 0x4d42)`, or one that its struct's `finish` gives. This is one idea in place of fields that are made for each of these: magic numbers, derived fields, checksums, and validation.
 
 ```ts
 finish: ({ version }, bytes) => ({
@@ -249,7 +253,8 @@ finish: ({ version }, bytes) => ({
 
 - **It is not a guarantee.** Reading bytes that do not hold what they should is not an error: the field reads what is there. `check(view)` says which fields do not hold what they should, and the caller decides what that means. So a damaged packet can still be looked at.
 - **`finish` is given a view of the struct, and its bytes,** and gives what fields should hold, by name. It changes nothing itself. It gives those of its struct's own fields, and not of what is in a struct in it. Fields it leaves out are not its concern, and `undefined` says that one is wrong, and that there is no telling what it should be.
-- **`alloc` writes the fixed values,** and `update` writes those and what `finish` gives, once the rest is filled in. A field with a fixed value is read-only. One that `finish` gives can be written.
+- **A constant is a type,** so it can be an item of a list, or what a function chooses, and can have a name. It is made of a basic type, and has the size of its value if that has none: `constant(utf8, "RIFF")` is 4 bytes.
+- **`alloc` writes the constants,** and `update` writes those and what `finish` gives, once the rest is filled in. A constant is read-only. One that `finish` gives can be written.
 - **What a checksum covers is in `finish`,** which can skip ranges, or count the checksum itself as 0.
 
 ## Views and values
@@ -265,7 +270,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 
 - **Structs and lists can be viewed, read and written.** A field whose type has no `set` is left out of what is written, and stays 0 unless another field is in the same bytes: to give it a value is an error. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
-- **Fixed values and those of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
+- **Constants and the values of `finish` are the format's,** so `write` writes them itself, whatever the value has for them. A checksum is right after a change to a value that was read. A value of a format that is wrong is not written back wrong: for that, copy the bytes.
 - **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since it can take more than one try to find how many bytes that is.
 - **What no field covers is not in a value.** Holes, and bytes after the last item of a sequence, are 0 when it is written.
 - **`toObject(view)` and `assign(view, values)` are ordinary functions,** which use a struct's properties and know nothing of types, so they work on a struct from `defineStruct` too.
@@ -273,7 +278,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 ### Making and checking structs
 
 ```ts
-const p = Packet.alloc({ tile: { width: 8, height: 8 } }) // writes these and the fixed values
+const p = Packet.alloc({ tile: { width: 8, height: 8 } }) // writes these and the constants
 p.version = 1
 p.tile.pixels.set(image)
 update(p) // writes the checksum
@@ -329,6 +334,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. `e.space` is for what is counted from the end. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
 | Fields that can be left out | **The struct says which, in `optional`.** It was an option of each field (last in `56fc736`), so each was there if it fit, and one could be read from the bytes of another before it that did not. |
+| A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
@@ -352,4 +358,4 @@ What it leaves out, and what is not decided, is in [what may come later](later.m
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is.
-- **Not yet:** a list of fixed values (one of structs that have them can be), descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, bitfields, fixed values of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.
+- **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, bitfields, constants of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.

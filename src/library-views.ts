@@ -30,6 +30,7 @@ import {
 } from "./library-layout.ts"
 import {
   fit,
+  isConstant,
   isNone,
   nameOf,
   writeValue,
@@ -130,8 +131,7 @@ function structClass(entries: readonly Entry[]): { readonly prototype: object } 
 }
 
 /** Whether a field or an item can be set: not if it is always the same */
-const canSet = ({ type, said }: BasicPlan): boolean =>
-  said.value === undefined && type.set !== undefined
+const canSet = (plan: BasicPlan): boolean => !isConstant(plan) && plan.type.set !== undefined
 
 /** A member: a getter, and a setter if it can be set, which read and write the bytes */
 function memberOf({
@@ -311,7 +311,7 @@ export function remainder(sequence: SequenceView<unknown>): Uint8Array {
 // Making one
 
 /**
- * The bytes of a new struct or list that holds `values`, and fixed values. What they leave out is 0.
+ * The bytes of a new struct or list that holds `values`, and constants. What they leave out is 0.
  *
  * @param size Its size, for one that does not say where it ends
  * @param isWhole Whether to write what each `finish` gives too, and to make a list that does not
@@ -403,7 +403,7 @@ function* expected(frame: Frame, prefix: string): Generator<Expected, void, unde
 function* expectedIn(plan: Plan, frame: Frame, part: Part, path: string): Generator<Expected> {
   if (!plan.expects) return
   if (plan.kind !== "basic") yield* expected(partFrame(plan, frame, part), `${path}.`)
-  else yield expectedValue(plan, placeIn(frame, part), path, plan.said.value)
+  else yield expectedValue(plan, placeIn(frame, part), path, plan.value)
 }
 
 /** @param value `undefined`, if there is no telling what it should be, but it is wrong */

@@ -46,8 +46,8 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | `size` with `type` (a substream) | a field with a `size` whose type is a struct; `_io` is the region |
 | `pos` instances | fields with an `at`, which can be another field |
 | the size of a type given by its parent | the region holding it |
-| `contents` | a fixed `value` |
-| `valid` | a fixed `value`, or `finish` |
+| `contents` | `constant` |
+| `valid` | `constant`, or `finish` |
 | value instances | worked out in the function that chooses a type, if that reads them; else a getter on a class |
 | `switch-on`, `if` | tagged unions |
 | `_parent`, `_root` | the outer struct, where a field can depend on them; [not all of them](#not-decided-yet) |
@@ -120,7 +120,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
 14. **Fields counted from the end.** `{ to: e.space }` takes the rest, but a checksum after it, whose place is 4 bytes before the end, takes a function: `e.field((get) => array(u8, { length: get(e.space) - 5 }))`.
-15. **Names:** `namespace`, `value`, `finish`, `open`, `space`, `until`, `le` and `be`, and where they are exported.
+15. **Names:** `namespace`, `constant`, `finish`, `open`, `space`, `until`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
 17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be an option of its field.
 18. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.

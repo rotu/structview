@@ -25,7 +25,7 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 
 const { Point, Points, Wide, Shape, Packet } = namespace(
   le,
-  ({ struct, array, u8, u16, u64, f64, cstring, bytes }) => {
+  ({ struct, constant, array, u8, u16, u64, f64, cstring, bytes }) => {
     const Point = struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } })
     const Points = array(Point, { length: 2 })
     const Wide = struct({ size: 16, fields: { y: f64.at(0), x: f64.at(8) } })
@@ -46,7 +46,7 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
     })
     const Packet = struct({
       size: 3,
-      fields: { start: u8.at(0, { value: 0x7e }), id: u8.at(1), sum: u8.at(2) },
+      fields: { start: constant(u8, 0x7e).at(0), id: u8.at(1), sum: u8.at(2) },
       finish: (_view, bytes) => ({
         sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0),
       }),
