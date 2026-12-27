@@ -37,6 +37,16 @@ export const { Point, Text, Shape } = namespace(
 )
 ```
 
+**Three things are apart:**
+
+|  | What it says | What makes it |
+| --- | --- | --- |
+| a type | what bytes mean, and nothing of where they are | the tools: `u16`, `struct`, `array`, `sequence` |
+| a layout | where the fields of one struct are, and nothing of what they hold | the `e` of that struct: `e.seq`, `e.par` |
+| the `fields` of a struct | what a view of it has, by name | what the struct is given |
+
+A layout cannot be used as a type, or a type as a layout: both are errors, in TypeScript too. `sequence` is a type, whose items are of one type and any number. `e.seq` is a layout, of fields that are each known.
+
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
 **Each field starts where the one written before it ends, unless it has an `at`.** So a place is written down where the format has one, and is not where a field just follows another. It is known when the struct is declared, unless something before it has a size that its bytes say.
@@ -173,25 +183,26 @@ const Message = struct((e) => {
   const code = e.field(u16)
   const ratio = e.field(f32)
   const sum = e.field(u8)
-  e.layout(kind, e.union([code], [ratio]), sum)
+  e.layout(e.seq(kind, e.par(code, ratio), sum))
   return { fields: { kind, code, ratio, sum } }
 })
 ```
 
 - **It is called, and not part of what the function gives,** since TypeScript has no use for it. It is called once.
-- **A field has one place,** so to put one in two branches is an error.
+- **`e.seq` is for fields one after another, and `e.par` for fields in parallel,** which start at the same place. What is after those starts where the longest ends. Each takes fields, and other layouts: `e.par(plain, e.seq(heading, results))`.
+- **A field has one place,** so to put one in a layout twice is an error.
 - **It has every field that a view has,** but for those that say where they are, with an `at` that is a number. Those can overlap others, and do not move them.
 - **It can have fields that a view does not.** Such a field has no name, so it cannot be given a value. It is for a constant, or a number that something else is written from. A `rest` cannot be one, or what is in it would be lost.
 
-### Unions
+### Fields in parallel
 
-**The branches of `e.union` start at the same place,** and what is after them starts where the longest ends.
+`e.par` is what C calls a union.
 
-- **Nothing picks a branch.** Nothing in the bytes says which is there, so a view has the fields of all of them, and each reads those bytes in its own way. Those of the wrong branch read as something too. For the program to know which is right is up to the format.
-- **If a field says which, the others can go by it:** `e.field((get) => (get(kind) === 1 ? u16 : none))`. One that is `none` takes no bytes, so what is after the union is after the right branch.
-- **What is written is what is given.** A branch that is given nothing is left alone, its constants too, unless its types go by a tag. If two fields are given values that do not agree about the same bytes, that is an error, and not for the last of them to win. So to change a value that is read, and write it, leave out the other branches. That is so for all fields that overlap.
-- **`assign` and the setters of a view do not look for that.** They write one field after another.
-- **`check` and `update` leave the branches alone too,** if no tag says which is there: a constant in one, or the `finish` of a struct in one, is not wrong if another branch is there. They can be given that struct itself: `update(view.inner)`. Encoding writes those of the branch it is given.
+- **Nothing picks one.** Nothing in the bytes says which is there, so a view has all of them, and each reads those bytes in its own way. The wrong one reads as something too. For the program to know which is right is up to the format.
+- **If a field says which, the others can go by it:** `e.field((get) => (get(kind) === 1 ? u16 : none))`. One that is `none` takes no bytes, so what is after them is after the right one.
+- **What is written is what is given.** What is given nothing is left alone, its constants too, unless its type goes by a tag. It still has its place, so what is after it is where it will be read. It is an error if how large it is depends on what the others hold.
+- **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
+- **`check` and `update` leave them alone too,** if no tag says which is there: a constant in one, or the `finish` of a struct in one, is not wrong if another is there. They can be given that struct itself: `update(view.inner)`. Encoding writes those of what it is given.
 
 ### Optional fields
 
@@ -214,7 +225,7 @@ Block.encode({ profile: { id: 7, angle: 90 } }) // the size is written: 3
 - **`check` tells if the size fits.** Reading does not mind a field that is cut off, or bytes after the last. `check` reports the struct for them.
 - **To keep them, end with a rest:** `more: e.rest(bytes)`. It starts after the last field that is there.
 - **A field that says its size is written from what it is given.** The struct ends after the last of that, and any field before it is there too, as 0. But a size that is given itself is used, since there can be more than what is known.
-- **It works in a union.** Here there is a heading if there is space for one before the results, and then there are `results` too:
+- **It works in parallel.** Here there is a heading if there is space for one before the results, and then there are `results` too:
 
   ```ts
   const Profile = struct((e) => {
@@ -222,7 +233,7 @@ Block.encode({ profile: { id: 7, angle: 90 } }) // the size is written: 3
     const plain = e.field(array(u16), { length: count })
     const heading = e.field(f32)
     const results = e.field(array(u16), { length: count })
-    e.layout(count, e.union([plain], [heading, results]))
+    e.layout(e.seq(count, e.par(plain, e.seq(heading, results))))
     return {
       fields: { count, plain, heading: e.optional(heading), results: e.optional(results) },
     }
@@ -389,7 +400,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
 | Fields that are there if there is space | **`e.optional`, which is about the view.** Before, it was an option of each field (last in `56fc736`), so each was there if it fit, and could be read from the bytes of another before it that did not. |
 | What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
-| Unions | **Of places, and not of types.** A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
+| Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
@@ -413,7 +424,7 @@ What it leaves out, and what is not decided, is in [what may come later](later.m
 
 `src/library.ts` and the files beside it. The package does not export it; `toObject` and `assign` it does.
 
-**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own:
+**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own. Layouts are in `library-layout.ts`, since they are not types:
 
 |  |  |
 | --- | --- |

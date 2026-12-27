@@ -1202,14 +1202,14 @@ describe("the rest of a struct", () => {
 })
 
 describe("a layout", () => {
-  const { struct, constant, u8, u16, bytes, utf8 } = le
+  const { struct, array, constant, u8, u16, bytes, utf8 } = le
 
   test("says where fields are, apart from which of them a view has", () => {
     const Text = struct((e) => {
       const n = e.field(u8)
       const text = e.field(utf8, { size: n })
       const mark = e.field(constant(u8, 7))
-      e.layout(mark, n, text)
+      e.layout(e.seq(mark, n, text))
       return { fields: { text } }
     })
     expect(Text.encode({ text: "hi" })).toEqual(bytesOf(7, 2, 104, 105))
@@ -1223,7 +1223,7 @@ describe("a layout", () => {
     const Apart = struct((e) => {
       const a = e.field(u8)
       const b = e.field(u16)
-      e.layout(b, a)
+      e.layout(e.seq(b, a))
       return { fields: { 1: a, b, low: u8.at(0) } }
     })
     expect(Apart.read(bytesOf(1, 2, 3))).toEqual({ 1: 3, b: 0x201, low: 1 })
@@ -1234,27 +1234,32 @@ describe("a layout", () => {
     const by = (declare: (e: FieldMaker, n: Field<BasicOf<number, true>>) => any) => () =>
       struct((e) => ({ fields: declare(e, e.field(u8)) }))
     for (const [wrong, message] of [
-      [by((e, n) => (e.layout(n, n), { n })), /n is one field, but it has two places/],
-      [by((e, n) => (e.layout(e.union([n], [n])), { n })), /n is one field, but it has two places/],
-      [by((e, n) => (e.layout(), { n })), /n is not in the layout/],
+      [by((e, n) => (e.layout(e.seq(n, n)), { n })), /n is one field, but it has two places/],
+      [by((e, n) => (e.layout(e.par(n, n)), { n })), /n is one field, but it has two places/],
+      [by((e, n) => (e.layout(e.seq()), { n })), /n is not in the layout/],
       [by((e, n) => (e.layout(n), { n, a: u8 })), /a is not in the layout/],
       [by((e, n) => (e.layout(n), e.layout(n), { n })), /has one layout/],
       [by((e, n) => (by((inner) => (inner.layout(n), {}))(), { n })), /made for another struct/],
-      // @ts-expect-error it has no place in the struct
-      [by((e, n) => (e.layout(n, u8), { n })), /made by the "e"/],
-      [by((e, n) => ((late = e), e.layout(n), { u: e.union([n]) })), /u has no type/],
-      [by((e, n) => (e.layout(e.rest(bytes), n), { n })), /rest of a struct must be one of its/],
-      [by((e, n) => (e.layout(n, e.rest(bytes)), { n })), /or it would be lost/],
+      // @ts-expect-error a layout is not a type
+      [by((e, n) => ({ n, a: array(e.seq(n)) })), /Expected a type, and not a field or a layout/],
+      // @ts-expect-error nor is a type a layout: it has no place in the struct
+      [by((e, n) => (e.layout(e.seq(n, u8)), { n })), /made by the "e"/],
+      [by((e, n) => ((late = e), e.layout(n), { u: e.par(n) })), /u has no type/],
+      [
+        by((e, n) => (e.layout(e.seq(e.rest(bytes), n)), { n })),
+        /rest of a struct must be one of its/,
+      ],
+      [by((e, n) => (e.layout(e.seq(n, e.rest(bytes))), { n })), /or it would be lost/],
     ] as const) {
       expect(wrong).toThrow(message)
     }
-    expect(() => late.layout()).toThrow(/declared already/)
+    expect(() => late.layout(late.seq())).toThrow(/declared already/)
     const rest = (isLast: boolean) => () =>
       struct((e) => {
         const data = e.rest(bytes)
         const n = e.field(u8)
         const after = e.field(u8)
-        e.layout(...(isLast ? [after, e.union([data], [n])] : [e.union([data], [n]), after]))
+        e.layout(isLast ? e.seq(after, e.par(data, n)) : e.seq(e.par(data, n), after))
         return { fields: { data, n, after } }
       })
     expect(rest(false)).toThrow(/data is the rest of its struct, so it must be last/)
@@ -1262,7 +1267,7 @@ describe("a layout", () => {
   })
 })
 
-describe("a union", () => {
+describe("fields in parallel", () => {
   const { struct, basic, constant, array, sequence, none, u8, u16, f32, utf8 } = le
   const Any = struct((e) => {
     const kind = e.field(u8)
@@ -1270,11 +1275,11 @@ describe("a union", () => {
     const y = e.field(f32)
     const pair = e.field(array(u8, { length: 2 }))
     const end = e.field(u8)
-    e.layout(kind, e.union([x], [y], [pair]), end)
+    e.layout(e.seq(kind, e.par(x, y, pair), end))
     return { fields: { kind, x, y, pair, end } }
   })
 
-  test("has the fields of every branch, at the same place", () => {
+  test("are all in a view, at the same place", () => {
     const all = bytesOf(1, 0, 0, 128, 63, 9)
     const value = { kind: 1, x: 0, y: 1, pair: [0, 0], end: 9 }
     expect(Any.read(all)).toEqual(value)
@@ -1288,7 +1293,7 @@ describe("a union", () => {
     expect(() => Any.view(all.subarray(0, 4))).toThrow(RangeError)
   })
 
-  test("is written from what it is given, and is an error if that does not agree", () => {
+  test("are written from what they are given, and are an error if that does not agree", () => {
     // What is after it is after the longest, whichever that is
     expect(Any.encode({ x: 0x201, end: 9 })).toEqual(bytesOf(0, 1, 2, 0, 0, 9))
     expect(Any.encode({ end: 9 })).toEqual(bytesOf(0, 0, 0, 0, 0, 9))
@@ -1311,7 +1316,7 @@ describe("a union", () => {
     expect(Halves.encode({ low: 1, high: 2 })).toEqual(bytesOf(0x21))
   })
 
-  test("has only the fields that a tag says, if their types go by it", () => {
+  test("are there if a tag says so, if their types go by it", () => {
     const Tagged = struct((e) => {
       const kind = e.field(u8)
       const x = e.field((get) => (get(kind) === 1 ? u16 : none))
@@ -1319,7 +1324,7 @@ describe("a union", () => {
       const text = e.field((get) => (get(kind) === 2 ? utf8 : none), { size: n })
       const mark = e.field((get) => (get(kind) === 3 ? constant(u8, 9) : none))
       const end = e.field(u8)
-      e.layout(kind, e.union([x], [n, text], [mark]), end)
+      e.layout(e.seq(kind, e.par(x, e.seq(n, text), mark), end))
       return { fields: { kind, x, n, text, mark, end } }
     })
     const no = { x: undefined, n: undefined, text: undefined, mark: undefined, end: 7 }
@@ -1342,7 +1347,7 @@ describe("a union", () => {
     expect(check(Tagged.view(bytesOf(3, 8, 7)))).toEqual(["mark"])
   })
 
-  test("writes and checks nothing in a branch that nothing says is there", () => {
+  test("are not written or checked if nothing says that they are there", () => {
     const Summed = struct(() => ({ fields: { n: u8, sum: u8 } }), {
       finish: ({ n }) => ({ sum: n + 1 }),
     })
@@ -1351,7 +1356,7 @@ describe("a union", () => {
       const mark = e.field(constant(u8, 9))
       const id = e.field(u8)
       const inner = e.field(Summed)
-      e.layout(e.union([code], [mark, id], [inner]))
+      e.layout(e.par(code, e.seq(mark, id), inner))
       return { fields: { code, mark, id, inner } }
     })
     expect(S.encode({ code: 5 })).toEqual(bytesOf(5, 0))
@@ -1369,7 +1374,7 @@ describe("a union", () => {
     expect(structBytes(update(S.view(bytesOf(5, 0))))).toEqual(bytesOf(5, 0))
   })
 
-  test("can have branches in branches, and lists by a number outside", () => {
+  test("can be groups of others, and lists by a number outside", () => {
     const S = struct((e) => {
       const count = e.field(u8)
       const a = e.field(u8)
@@ -1377,7 +1382,7 @@ describe("a union", () => {
       const c = e.field(u8)
       const items = e.field(array(u8), { length: count })
       const end = e.field(u8)
-      e.layout(count, e.union([a, e.union([b], [c])], [items]), end)
+      e.layout(e.seq(count, e.par(e.seq(a, e.par(b, c)), items), end))
       return { fields: { count, a, b, c, items, end } }
     })
     expect(S.read(bytesOf(4, 1, 2, 3, 4, 5))).toEqual({
@@ -1398,6 +1403,57 @@ describe("a union", () => {
         .map(({ end }) => end),
     ).toEqual([5, 5])
   })
+})
+
+test("what is after fields in parallel is after those that are not given too", () => {
+  const { struct, array, u8, u16, bytes } = le
+  const Counted = struct((e) => {
+    const count = e.field(u8)
+    const a = e.field(array(u8), { length: count })
+    const b = e.field(array(u16), { length: count })
+    const raw = e.field(bytes, { size: count })
+    const end = e.field(u8)
+    const late = e.field(array(u8), { length: count })
+    e.layout(e.seq(count, e.par(b, a, raw), end, late))
+    return { fields: { count, a, b, raw, end, late } }
+  })
+  const all = Counted.encode({ a: [1, 2], end: 9 })
+  expect(all).toEqual(bytesOf(2, 1, 2, 0, 0, 9, 0, 0))
+  expect(Counted.read(all)).toMatchObject({ a: [1, 2], b: [0x201, 0], end: 9 })
+  // Those went by it, so it cannot change after that
+  expect(() => Counted.encode({ end: 9, late: [1] })).toThrow(/late needs count to be 1/)
+  // What the other holds is read as the size of this
+  const fieldsOf = (e: FieldMaker) => {
+    const n = e.field(u8)
+    return { x: e.field(u8), n, data: e.field(bytes, { size: n }) }
+  }
+  const Unknown = struct((e) => {
+    const { x, n, data } = fieldsOf(e)
+    const end = e.field(u8)
+    e.layout(e.seq(e.par(x, e.seq(n, data)), end))
+    return { fields: { x, n, data, end } }
+  })
+  const Last = struct((e) => {
+    const { x, n, data } = fieldsOf(e)
+    e.layout(e.par(x, e.seq(n, data)))
+    return { fields: { x, n, data } }
+  })
+  const Open = struct((e) => {
+    const { x, n, data } = fieldsOf(e)
+    const first = e.field(u8)
+    e.layout(e.seq(first, e.par(x, e.seq(n, data))))
+    return { fields: { first: e.optional(first), x, n, data } }
+  })
+  const Framed = struct((e) => {
+    const size = e.field(u8)
+    return { fields: { size, body: e.field(Open, { size }) } }
+  })
+  expect(() => Framed.encode({ body: { first: 1, x: 2 } })).toThrow(/^Where body ends depends on/)
+  expect(() => Unknown.encode({ x: 2 })).toThrow(/^Where end is depends on fields in par/)
+  expect(() => Last.encode({ x: 2 })).toThrow(/^Where a struct ends depends on fields in/)
+  const known = bytesOf(1, 5, 9)
+  expect(Unknown.encode({ data: bytesOf(5), end: 9 })).toEqual(known)
+  expect(Unknown.encode(Unknown.read(known))).toEqual(known)
 })
 
 describe("an optional field", () => {
@@ -1468,14 +1524,14 @@ describe("an optional field", () => {
     expect(() => Sized(S).encode({ data: { id: 1, more: bytesOf(8, 9) } })).toThrow(RangeError)
   })
 
-  test("can have a size that another says, and be in a union", () => {
+  test("can have a size that another says, and be in parallel", () => {
     /** There is a heading if there is space for one before the results */
     const Profile = struct((e) => {
       const count = e.field(u16)
       const plain = e.field(array(u16), { length: count })
       const heading = e.field(f32)
       const results = e.field(array(u16), { length: count })
-      e.layout(count, e.union([plain], [heading, results]))
+      e.layout(e.seq(count, e.par(plain, e.seq(heading, results))))
       return {
         fields: { count, plain, heading: e.optional(heading), results: e.optional(results) },
       }

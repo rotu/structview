@@ -24,14 +24,15 @@ import {
 import {
   chosenInfo,
   fieldOf,
-  Overlap,
+  Par,
   sayFields,
-  StructPlan,
+  Seq,
   type FieldParams,
-  type LayoutItem,
+  type FieldsInfo,
+  type Layout as LayoutOf,
   type Owner,
-  type StructOptions,
-} from "./library-struct.ts"
+} from "./library-layout.ts"
+import { StructPlan, type StructOptions } from "./library-struct.ts"
 import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -508,21 +509,23 @@ export interface FieldMaker {
   rest<T extends AnyType>(choose: (get: Get) => T): RestOfType<T>
   rest<D>(type: TypeOf<D>): RestField<D>
   /**
-   * What places the fields, if that is not the order in which the struct has them: each starts
-   * where the one before it ends. It can have fields that the struct does not, and so a view does
-   * not either. It has all that the struct has, but for those with an `at`. It is called once.
+   * Says where the fields are, if that is not one after another in the order of `fields`. It can
+   * have fields that those do not, so that a view does not have them either. It has all of those,
+   * but for any with an `at`. It is called once.
    *
    * @example
-   *   e.layout(kind, e.union([code], [ratio]), sum)
+   *   e.layout(e.seq(kind, e.par(code, ratio), sum))
    *   return { fields: { kind, code, ratio, sum } }
    */
-  layout(...items: readonly LayoutPart[]): void
+  layout(layout: Layout): void
+  /** A layout: each starts where the one before it ends */
+  seq(...items: readonly Layout[]): Layout
   /**
-   * Fields that have the same bytes, for a `layout`: each branch starts at the same place, and what
-   * is after them starts where the longest ends. A view has the fields of every branch, since
-   * nothing says which is there. If a field does, each can go by that: see `field`.
+   * A layout: each starts at the same place, and what is after them starts where the longest ends.
+   * A view has the fields of all of them, since nothing says which is there. If a field does, each
+   * can go by that: see `field`.
    */
-  union(...branches: readonly (readonly LayoutPart[])[]): Union
+  par(...items: readonly Layout[]): Layout
   /**
    * For the `fields` of a struct: one that is `undefined` if it would end after the struct does. It
    * has its place, whether it is there or not. What takes such a struct must say its size.
@@ -532,11 +535,14 @@ export interface FieldMaker {
    */
   optional<D>(field: Field<D>): OptionalField<D>
 }
-/** A field that an `e` made, or a union of them */
-export type LayoutPart = (AnyField & { readonly [TYPE]?: never }) | Union
-/** What `union` gives: it has a place, and no name */
-export interface Union {
-  readonly branches: readonly (readonly LayoutPart[])[]
+/**
+ * Where fields are in their struct: one that an `e` made, or what `seq` and `par` make of those. It
+ * is not a type, since it says nothing of what is there, and a type is not one, since it has no
+ * place.
+ */
+export type Layout = (AnyField & { readonly [TYPE]?: never }) | LayoutGroup
+interface LayoutGroup {
+  readonly items: readonly Layout[]
 }
 
 /**
@@ -621,6 +627,7 @@ function declaredBy(
 /** What makes the fields of one struct, which `owner` stands for */
 const makerOf = (owner: Owner): FieldMaker => {
   type Source = AnyType | ((get: Get) => AnyType)
+  type Item = LayoutOf<FieldsInfo[string]>
   const infoOf = (type: Source): FieldInfo<unknown> =>
     typeof type === "function" && !(TYPE in type)
       ? chosenInfo(type, owner)
@@ -631,11 +638,12 @@ const makerOf = (owner: Owner): FieldMaker => {
     }),
     rest: (type: Source) => ({ [FIELD]: { ...infoOf(type), isRest: true } }),
     optional: (field: AnyField) => ({ [FIELD]: field[FIELD], isOptional: true }),
-    union: (...branches: readonly (readonly LayoutItem[])[]) => new Overlap(branches),
-    layout: (...items: readonly LayoutItem[]) => {
+    seq: (...items: readonly Item[]) => new Seq(items),
+    par: (...items: readonly Item[]) => new Par(items),
+    layout: (layout: Item) => {
       if (owner.isDeclared === true) throw new TypeError("The struct is declared already")
       if (owner.layout !== undefined) throw new TypeError("A struct has one layout")
-      owner.layout = items
+      owner.layout = layout
     },
   } as unknown as FieldMaker
 }
@@ -655,7 +663,7 @@ function typeOf(plan: Plan): object {
 
 /** Checked, since a field would be taken for its type, and what it says ignored */
 function planOf(type: AnyType): Plan {
-  if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field")
+  if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field or a layout")
   return type[FIELD].plan
 }
 
