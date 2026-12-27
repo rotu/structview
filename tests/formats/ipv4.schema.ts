@@ -1,4 +1,5 @@
 /** @file An IPv4 packet (RFC 791) */
+import { structBytes } from "#src/mod.ts"
 import { be } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
@@ -21,40 +22,38 @@ export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, 
       dataView.setUint8(at, (dataView.getUint8(at) & 0xf0) | (value / 4))
     },
   })
-  const Ipv4 = struct(
-    (e) => {
-      const header_length = e.field(headerLength)
-      const options = e.field(bytes, { to: header_length })
-      const total_length = e.field(u16)
-      const payload = e.field(bytes, { to: total_length })
-      return {
-        fields: {
-          header_length,
-          /** The other half of the same byte */
-          version: constant(version, 4).at(0),
-          dscp_ecn: u8,
-          total_length,
-          identification: u16,
-          flags_fragment_offset: u16,
-          ttl: u8,
-          protocol: u8,
-          header_checksum: u16,
-          source: u32,
-          destination: u32,
-          options,
-          payload,
-        },
-      }
-    },
-    {
-      /** The ones' complement of the header's sum in 16-bit words, with the checksum as 0 */
-      finish: ({ header_length, header_checksum }, packet) => {
-        let sum = -header_checksum
-        for (let i = 0; i < header_length; i += 2) sum += packet[i]! * 256 + packet[i + 1]!
-        while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
-        return { header_checksum: ~sum & 0xffff }
+  const Ipv4 = struct((e) => {
+    const header_length = e.field(headerLength)
+    const options = e.field(bytes, { to: header_length })
+    const total_length = e.field(u16)
+    const payload = e.field(bytes, { to: total_length })
+    return {
+      fields: {
+        header_length,
+        /** The other half of the same byte */
+        version: constant(version, 4).at(0),
+        dscp_ecn: u8,
+        total_length,
+        identification: u16,
+        flags_fragment_offset: u16,
+        ttl: u8,
+        protocol: u8,
+        header_checksum: u16,
+        source: u32,
+        destination: u32,
+        options,
+        payload,
       },
-    },
-  )
+    }
+  })
   return { Ipv4 }
 })
+
+/** The ones' complement of the header's sum in 16-bit words, with the checksum as 0 */
+export function headerChecksum(ip: InstanceType<typeof Ipv4>): number {
+  const bytes = structBytes(ip)
+  let sum = -ip.header_checksum
+  for (let i = 0; i < ip.header_length; i += 2) sum += bytes[i]! * 256 + bytes[i + 1]!
+  while (0xffff < sum) sum = (sum & 0xffff) + (sum >>> 16)
+  return ~sum & 0xffff
+}

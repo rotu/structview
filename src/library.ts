@@ -201,9 +201,8 @@ export interface ValueReader<Value> {
 export interface ValueWriter<Value> {
   /**
    * Write a whole value over all of `target`, whatever it held. Fields that `value` leaves out are
-   * 0, but for those whose value is fixed or given by a struct's `finish`: those are written
-   * whatever `value` has for them. To change some fields of what is there, use a view, or
-   * `assign`.
+   * 0, but for a number that says the size, the length or the place of one it has. To change some
+   * fields of what is there, use a view, or `assign`.
    *
    * @throws {TypeError} If `value` has a field that there is not, or one of a type without a `set`
    * @throws {RangeError} If something cannot hold what it is given, or it does not take all of
@@ -271,8 +270,7 @@ export interface StructClass<View> {
 interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
   viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
-   * A view of a new struct, with what `values` has and constants written, and the rest 0. Fill that
-   * in on the view, and then `update` it.
+   * A view of a new struct, with what `values` has, and the rest 0, to fill in on the view
    *
    * @param values What its fields hold, by name, as `write` takes them. Numbers that say where
    *   others are should be here: a view does not look at them again.
@@ -350,8 +348,8 @@ export function basic(type: BasicType<unknown>): unknown {
 }
 
 /**
- * A type that should always hold one value, such as a magic number. That is written for it, and it
- * cannot be set. Reading another is not an error: `check` finds it.
+ * A type that always holds one value, such as a magic number. It cannot be set to another. Reading
+ * another is not an error: `check` finds it. It is not written unless it is given.
  *
  * @example
  *   const Header = struct({ fields: { magic: constant(utf8, "RIFF"), size: u32 } })
@@ -361,7 +359,7 @@ export function basic(type: BasicType<unknown>): unknown {
 export const constant = <Value>(
   type: TypeOf<BasicOf<Value, true>>,
   value: NoInfer<Value>,
-): Type<BasicOf<Value, false>> => {
+): Type<BasicOf<Value, true>> => {
   const plan = planOf(type)
   if (!(plan instanceof BasicPlan)) throw new TypeError(`${nameOf(plan)} cannot be a constant`)
   return typeOf(plan.constant(value)) as never
@@ -435,16 +433,6 @@ interface StructDeclaration<F> {
   readonly fields: F
   /** Its size in bytes, if that is not where the last field ends */
   readonly size?: number
-  readonly finish?: Finish<F>
-}
-/** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
-type Finish<F> = (
-  view: StructView<NoInfer<F>>,
-  bytes: Uint8Array,
-) => {
-  readonly [K in keyof F as F[K] extends Field<BasicOf<any, any>> ? K : never]?:
-    | Reads<F[K]>
-    | undefined
 }
 /** Gives what a field holds that is before the one that asks */
 export type Get = <V>(field: Field<BasicOf<V, any>>) => V
@@ -570,22 +558,12 @@ interface LayoutGroup {
  * @throws {RangeError} If a field goes past the end of the struct
  */
 export function struct<const F extends FieldGroup>(
-  declare: (e: FieldMaker) => Omit<StructDeclaration<F>, "finish"> & { readonly finish?: never },
-  // Apart, since TypeScript knows the fields only once it is through with `declare`
-  options?: {
-    // Of any fields, for a function that is declared elsewhere: TypeScript looks at that first
-    readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F>
-  },
+  declare: (e: FieldMaker) => StructDeclaration<F>,
 ): StructType<F>
 export function struct<const F extends FieldGroup>(declaration: StructDeclaration<F>): StructType<F>
-export function struct(
-  declaration: StructOptions | ((e: FieldMaker) => StructOptions),
-  options?: Pick<StructOptions, "finish">,
-): unknown {
+export function struct(declaration: StructOptions | ((e: FieldMaker) => StructOptions)): unknown {
   const plan =
-    typeof declaration === "function"
-      ? declaredBy(declaration, options)
-      : new StructPlan(declaration)
+    typeof declaration === "function" ? declaredBy(declaration) : new StructPlan(declaration)
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
     initialize(this, locate(plan, source, true))
@@ -617,14 +595,11 @@ export function struct(
   return View
 }
 
-function declaredBy(
-  declare: (e: FieldMaker) => StructOptions,
-  options: Pick<StructOptions, "finish"> | undefined,
-): StructPlan {
+function declaredBy(declare: (e: FieldMaker) => StructOptions): StructPlan {
   const owner: Owner = {}
   const declaration = declare(makerOf(owner))
   owner.isDeclared = true
-  return new StructPlan({ ...declaration, ...options }, owner)
+  return new StructPlan(declaration, owner)
 }
 
 /** What makes the fields of one struct, which `owner` stands for */

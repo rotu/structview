@@ -99,13 +99,6 @@ export interface Scope {
   number(link: Link, plan: Plan, made?: number | null): number | undefined
 }
 
-/** Something that should hold in a struct or a list */
-export interface Expected {
-  readonly path: string
-  readonly isMet: () => boolean
-  readonly write: () => void
-}
-
 /** For something that depends on bytes past the end of those there are */
 export class NeedsBytes extends Error {
   readonly count: number
@@ -158,7 +151,8 @@ export abstract class Plan {
   /** What it reads as: its value, or a view */
   abstract get(region: Region, part: Part): unknown
   abstract set(region: Region, part: Part, value: unknown, name: string): void
-  abstract expected(region: Region, part: Part, path: string): Iterable<Expected>
+  /** The paths of what in it does not hold what it should */
+  abstract failing(region: Region, part: Part, path: string): Iterable<string>
 
   /**
    * The same type with more said of it
@@ -249,11 +243,11 @@ export const inside = (path: string, key: string | number): string =>
   path === "" ? `${key}` : `${path}.${key}`
 export const whatIs = (path: string): string => (path === "" ? "The value" : path)
 
-/** What a field or an item is made from */
-export const fillingFor = ({ values, path }: Filling, key: string | number): Filling => ({
-  values: (values as { readonly [key: PropertyKey]: unknown } | undefined)?.[key],
-  path: inside(path, key),
-})
+/** What a field or an item is made from, if it is given */
+export const fillingFor = ({ values, path }: Filling, key: string | number): Filling | undefined =>
+  fillingOf((values as { readonly [key: PropertyKey]: unknown })[key], inside(path, key))
+export const fillingOf = (values: unknown, path: string): Filling | undefined =>
+  values === undefined ? undefined : { values, path }
 
 export function throwNoEnd(plan: Plan): never {
   throw new RangeError(`${nameOf(plan)} does not say where it ends, so something must say its size`)

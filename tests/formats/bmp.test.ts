@@ -41,6 +41,8 @@ const pixels = [
   ],
 ]
 
+const fixed = { magic: 0x4d42, planes: 1, bits_per_pixel: 24 }
+
 describe("BMP", () => {
   test("reads the pixels row by row; each row of 9 bytes is padded to 12", () => {
     const bytes = bitmapBytes(pixels)
@@ -68,17 +70,16 @@ describe("BMP", () => {
     expect(check(new Bitmap(bytes))).toEqual(["bits_per_pixel"])
   })
 
-  test("alloc makes an image of the size given, and writes the constants", () => {
-    const bmp = Bitmap.alloc({ width: 2, height: 2 })
+  test("alloc makes an image of the size given", () => {
+    const bmp = Bitmap.alloc({ ...fixed, pixel_offset: 54, width: 2, height: 2 })
     expect(structByteLength(bmp)).toBe(54 + 2 * 8)
     expect(check(bmp)).toEqual([])
-    expect(bmp.pixel_offset).toBe(54)
     expect(bmp.rows.item(1).length).toBe(2)
   })
 
   test("encode works out the size of the image, and where it is unless that is given", () => {
     const rows = pixels.map((row) => row.map(([b, g, r]) => ({ b, g, r })))
-    const made = Bitmap.encode({ file_size: 78, header_size: 40, rows })
+    const made = Bitmap.encode({ ...fixed, file_size: 78, header_size: 40, rows })
     expect(made).toEqual(bitmapBytes(pixels))
     // What it is written from comes first, but it can have any place after the headers
     const further = Bitmap.read(Bitmap.encode({ width: 9, pixel_offset: 60, rows }))
@@ -90,6 +91,5 @@ describe("BMP", () => {
     expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/rows.1 has 0 items/)
     // Without a row, there is only the number to say how large one is
     expect(Bitmap.read(Bitmap.encode({ width: 9, rows: [] })).width).toBe(9)
-    expect(Bitmap.read(Bitmap.encode({})).rows).toEqual([])
   })
 })

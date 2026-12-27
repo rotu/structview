@@ -5,9 +5,9 @@
  *   Ethernet frame, padding follows it: read the packet by prefix.
  */
 import { structByteLength } from "#src/mod.ts"
-import { check, update } from "#src/library-views.ts"
+import { check } from "#src/library-views.ts"
 import { describe, expect, test } from "vitest"
-import { Ipv4 } from "./ipv4.schema.ts"
+import { headerChecksum, Ipv4 } from "./ipv4.schema.ts"
 
 /** A UDP header: from port 12345 to port 53, 8 bytes long, no checksum */
 const udpHeader = [0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]
@@ -75,12 +75,19 @@ describe("IPv4", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(RangeError)
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
     // One that is given is what it is, if nothing is there to work it out from
-    expect(() => Ipv4.alloc({ total_length: 16 })).toThrow(/The size of Ipv4\.payload is -4/)
+    expect(() => Ipv4.alloc({ header_length: 20, total_length: 16 })).toThrow(
+      /The size of Ipv4\.payload is -4/,
+    )
   })
 
   test("its lengths are written from its options and its payload", () => {
     const options = new Uint8Array([0x94, 0x04, 0x00, 0x00])
-    const bytes = Ipv4.encode({ options, payload: new Uint8Array(udpHeader), ttl: 64 })
+    const bytes = Ipv4.encode({
+      version: 4,
+      options,
+      payload: new Uint8Array(udpHeader),
+      ttl: 64,
+    })
     expect([...bytes.subarray(0, 4)]).toEqual([0x46, 0, 0, 32])
     const value = Ipv4.read(bytes)
     expect(value).toMatchObject({ version: 4, header_length: 24, total_length: 32, options })
@@ -89,7 +96,7 @@ describe("IPv4", () => {
     expect(Ipv4.read(shorter).total_length).toBe(25)
     expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/words of 4 bytes, not 23/)
     const other = ipv4Bytes({ payload: [], versionIhl: 0x65 })
-    expect(check(new Ipv4(other))).toEqual(["version", "header_checksum"])
+    expect(check(new Ipv4(other))).toEqual(["version"])
   })
 
   test("the header's checksum counts itself as 0", () => {
@@ -101,15 +108,15 @@ describe("IPv4", () => {
     const bytes = new Uint8Array(115)
     bytes.set(header)
     const ip = new Ipv4(bytes)
-    expect(check(ip)).toEqual([])
+    expect(headerChecksum(ip)).toBe(ip.header_checksum)
     ip.ttl -= 1
-    expect(check(ip)).toEqual(["header_checksum"])
-    expect(update(ip).header_checksum).toBe(0xb961)
+    expect(headerChecksum(ip)).toBe(0xb961)
     // The payload is not in it, and the options are
     ip.payload[0] = 1
-    expect(check(ip)).toEqual([])
-    const withOptions = update(Ipv4.alloc({ header_length: 24, total_length: 24 }))
+    expect(headerChecksum(ip)).toBe(0xb961)
+    const withOptions = Ipv4.alloc({ header_length: 24, total_length: 24 })
+    const before = headerChecksum(withOptions)
     withOptions.options[3] = 1
-    expect(check(withOptions)).toEqual(["header_checksum"])
+    expect(headerChecksum(withOptions)).toBe(before - 1)
   })
 })

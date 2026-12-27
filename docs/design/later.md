@@ -10,7 +10,7 @@ These came up and were dropped or moved to a layer above, because the core does 
 - **Members that end at a terminator, outside a fence** (a string that ends at its zero): nothing says how long one is, so `alloc` cannot make room for it, and writing it would move every later field. Inside a fence they are fine: the fence's size is known, so no later field depends on the scan. A basic type can say how long a value is (`sizeOf`). One that could say it of the bytes too would allow one anywhere: `place` would give its end, as it does for a struct. Members that start with their own length are fine anywhere.
 - **Streaming in every type:** most framed protocols put the length in a fixed header, so a stream reader needs only "given these first bytes, how long is the record?", which is resolving the layout with "need more bytes" as a possible answer: [`measure`](combinators.md#streams). Reading streams is a layer on top, for packed layouts (not C or WGSL). Decoders (below) go before or after its framing.
 - **Decoders, on streams and on regions** (Kaitai's `process`; SLIP, zlib, XOR): a decoder transforms bytes, so it should work on a stream as well as on one region, which is a stream of one chunk. Wanted, but not now. A stream pipeline mixes decoders with framing in either order: SLIP frames the escaped bytes at each `0xC0`, then unescapes each frame; a compressed stream inflates first, then frames. Within a struct, a decoded region is a fence whose member reads as a read-only view over the decoded copy, so that a write cannot silently land in a copy. Leaning: a decoder is synchronous and incremental, as `TextDecoder` is (`decode(chunk, { stream: true })`), so that a struct can decode a region while reading a view, and a `TransformStream` wraps it for asynchronous pipelines. An algorithm the platform offers only asynchronously (`DecompressionStream`) is reimplemented synchronously. Open when it comes: whether a region decodes when the view is made, on first read (then cached), or on every read; whether its member is a read-only view of the struct or a plain object, as `decode` gives; and terminated regions (up to a `0xC0`), the simplest case of sizes from bytes. Encoding back is further out: in a region, the encoded size may not fit.
-- **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says whether a checksum matches, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
+- **Acting on validation** (`throwIfInvalid`, or checks when a view is made): the library says whether a constant is as it should be, and the caller decides what a mismatch means. Fields that read as objects with a validity check were dropped too: checksum and constant fields read as plain values.
 
 ## The layouts of C and WGSL
 
@@ -47,7 +47,7 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | `pos` instances | fields with an `at`, which can be another field |
 | the size of a type given by its parent | the region holding it |
 | `contents` | `constant` |
-| `valid` | `constant`, or `finish` |
+| `valid` | `constant`, or for the program |
 | value instances | worked out in the function that chooses a type, if that reads them; else a getter on a class |
 | `switch-on`, `if` | tagged unions |
 | `_parent`, `_root` | the outer struct, where a field can depend on them; [not all of them](#not-decided-yet) |
@@ -99,7 +99,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 ## Not decided yet
 
 1. **Tagged unions, when no case matches:** the view fails when it is made, the member is absent, or a default case reads it. A case for any other tag overlaps the literal cases, so where one exists, checking the tag cannot narrow the member to one case.
-2. **How `finish` finds a field's bytes.** It has all of the struct's, and a view. Where a field after a part of variable size starts, it has to work out again. It could be given the places of the fields too.
+2. **What a checksum covers.** A function that computes one has a view, and its bytes. Where a field after a part of variable size starts, it has to work out again. The library could give the places of the fields.
 3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. Proposed: a function of a basic type that finds how many bytes its value takes. That could be for numbers of a variable size too, and for a text whose size is right before it, which would make a list of those read as `["a", "bc"]`.
 5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are at 0:
@@ -116,11 +116,11 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
-11. **Fields that a view does not have,** but that are only in the layout. They have no name, so `check` reports the struct they are in, and `finish` cannot say what one holds.
-12. **When wrong values matter.** Only when asked, for now, by `check` and `update`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
-13. **Whether a rule should say more.** `undefined` from `finish` says that a field is wrong, but not why, and a rule about several fields has to choose which to report.
+11. **Fields that a view does not have,** but that are only in the layout. They have no name, so `check` reports the struct they are in, and a constant in one cannot be written.
+12. **When wrong values matter.** Only when asked, for now, by `check`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
+13. **Whether `constant` and `check` are worth having,** now that a constant is not written by itself. A program can compare a magic number too.
 14. **Fields counted from the end.** `e.rest` is the last field, so there is no way yet to write a checksum after it, whose place is 4 bytes before the end, unless something else says how large what is before it is.
-15. **Names:** `namespace`, `constant`, `finish`, `layout`, `seq`, `par`, `optional`, `rest`, `until`, `le` and `be`, and where they are exported.
+15. **Names:** `namespace`, `constant`, `layout`, `seq`, `par`, `optional`, `rest`, `until`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
 17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be an option of its field.
 18. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.

@@ -9,7 +9,6 @@ import {
   throwNoEnd,
   throwTooShort,
   whatIs,
-  type Expected,
   type Extent,
   type Filling,
   type Params,
@@ -40,7 +39,25 @@ export class BasicPlan extends Plan {
 
   /** The same type, but one that should always hold `value`. It can have a name of its own. */
   constant(value: unknown): BasicPlan {
-    return new BasicPlan(this.type, value, this.said)
+    const { type, said } = this
+    /** As it is written over zeros, since a type can leave some of the bits */
+    const written = (given: unknown, size: number): string => {
+      const bytes = new Uint8Array(size)
+      writeValue(type, new DataView(bytes.buffer), given, "A constant")
+      return bytes.join()
+    }
+    const only: BasicType<unknown> = {
+      ...type,
+      set:
+        type.set &&
+        ((dataView, at, given, size) => {
+          if (written(given, size) !== written(value, size)) {
+            throw new RangeError(`It always holds ${String(value)}, not ${String(given)}`)
+          }
+          type.set!(dataView, at, given, size)
+        }),
+    }
+    return new BasicPlan(only, value, said)
   }
 
   protected settle(): void {
@@ -60,7 +77,7 @@ export class BasicPlan extends Plan {
     return this.value !== undefined
   }
   get isSettable(): boolean {
-    return !this.expects && this.type.set !== undefined
+    return this.type.set !== undefined
   }
   get takesRest(): boolean {
     return this.fixedSize === undefined
@@ -69,8 +86,7 @@ export class BasicPlan extends Plan {
   shape(given?: number, filling?: Filling): Shape {
     let size = this.fixedSize ?? given
     if (size === FITTING) {
-      const { values, path } = filling!
-      size = values === undefined ? 0 : sizeOfValue(this.type, values, whatIs(path))
+      size = filling ? sizeOfValue(this.type, filling.values, whatIs(filling.path)) : 0
     }
     return { size, takesRest: size === undefined }
   }
@@ -78,12 +94,11 @@ export class BasicPlan extends Plan {
   place(region: Region, at: number, most: number, { size }: Shape, filling?: Filling): Part {
     if (size === undefined) throwNoEnd(this)
     if (most < size) throwTooShort(this, size, most)
-    const value = filling && (this.value ?? filling.values)
-    if (value !== undefined) {
+    if (filling !== undefined) {
       const { dataView, byteOffset } = region
       const end = byteOffset + at + size
       if (dataView.byteLength < end) throw new NeedsBytes(end)
-      writeValue(this.type, placeIn(region, { at, size }), value, whatIs(filling!.path))
+      writeValue(this.type, placeIn(region, { at, size }), filling.values, whatIs(filling.path))
     }
     return { at, size, end: at + size, frame: undefined }
   }
@@ -96,27 +111,13 @@ export class BasicPlan extends Plan {
     this.type.set!(dataView, byteOffset + at, value, size)
   }
 
-  *expected(region: Region, part: Part, path: string): Generator<Expected> {
-    if (this.expects) yield this.shouldHold(region, part, path, this.value)
-  }
-  /** @param value `undefined`, if there is no telling what it should be, but it is wrong */
-  shouldHold(region: Region, part: Part, path: string, value: unknown): Expected {
-    const { type } = this
-    const place = placeIn(region, part)
-    const bytes = new Uint8Array(place.buffer, place.byteOffset, place.byteLength)
-    return {
-      path,
-      /** Whether writing it would change nothing */
-      isMet: () => {
-        if (value === undefined) return false
-        const written = bytes.slice()
-        writeValue(type, new DataView(written.buffer), value, path)
-        return written.every((x, i) => x === bytes[i])
-      },
-      write: () => {
-        if (value !== undefined) writeValue(type, place, value, path)
-      },
-    }
+  *failing(region: Region, part: Part, path: string): Generator<string> {
+    if (!this.expects) return
+    const { buffer, byteOffset, byteLength } = placeIn(region, part)
+    const bytes = new Uint8Array(buffer, byteOffset, byteLength)
+    const written = bytes.slice()
+    writeValue(this.type, new DataView(written.buffer), this.value, path)
+    if (written.some((x, i) => x !== bytes[i])) yield path
   }
 }
 

@@ -24,30 +24,18 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       /** With what pads it */
       sizeOf: (value: string) => Math.ceil(new TextEncoder().encode(value).length / 4) * 4,
     })
-    /**
-     * Every chunk is padded to a multiple of 4 bytes, and its length counts the padding. For one
-     * that is not, there is no telling which is wrong.
-     */
-    const padded = ({ length }: { readonly length: number }) => ({
-      length: length % 4 === 0 ? length : undefined,
+    // Every chunk is padded to a multiple of 4 bytes, and its length counts the padding
+    const JsonChunk = struct((e) => {
+      const length = e.field(u32)
+      const data = e.field(json, { size: length })
+      return { fields: { length, type: constant(utf8, "JSON"), data } }
     })
-    const JsonChunk = struct(
-      (e) => {
-        const length = e.field(u32)
-        const data = e.field(json, { size: length })
-        return { fields: { length, type: constant(utf8, "JSON"), data } }
-      },
-      { finish: padded },
-    )
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
-    const Chunk = struct(
-      (e) => {
-        const length = e.field(u32)
-        const data = e.field(bytes, { size: length })
-        return { fields: { length, type: e.field(utf8, { size: 4 }), data } }
-      },
-      { finish: padded },
-    )
+    const Chunk = struct((e) => {
+      const length = e.field(u32)
+      const data = e.field(bytes, { size: length })
+      return { fields: { length, type: e.field(utf8, { size: 4 }), data } }
+    })
     const Glb = struct((e) => {
       /** That of the file. The chunks after the JSON are as many as fill it. */
       const length = e.field(u32)

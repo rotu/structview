@@ -8,7 +8,7 @@ import { toObject, structByteLength, structBytes } from "#src/mod.ts"
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 import { StreamReader } from "#src/library-stream.ts"
-import { check, update } from "#src/library-views.ts"
+import { check } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./all.ts"
 import { Chunk, Glb, JsonChunk } from "./glb.schema.ts"
@@ -124,8 +124,10 @@ describe("GLB", () => {
     const text = JSON.stringify(asset)
     const jsonLength = Math.ceil(text.length / 4) * 4
     const glb = Glb.alloc({
+      magic: "glTF",
+      version: 2,
       length: 12 + 8 + jsonLength + 8 + 48,
-      json: { length: jsonLength },
+      json: { length: jsonLength, type: "JSON" },
       chunks: [{ length: 48 }],
     })
     glb.json.data = text // padded with spaces
@@ -142,7 +144,11 @@ describe("GLB", () => {
   test("encode writes the length of each chunk, and of the file", () => {
     const json = JSON.stringify(asset)
     const chunks = [{ type: "BIN", data: vertexBytes() }]
-    expect(Glb.encode({ json: { data: json }, chunks })).toEqual(triangle)
+    const file = { magic: "glTF", version: 2, json: { type: "JSON", data: json }, chunks }
+    expect(Glb.encode(file)).toEqual(triangle)
+    // It is for the program to give what a file always has
+    const { magic: _, ...rest } = file
+    expect(check(Glb.view(Glb.encode(rest)))).toEqual(["magic"])
     expect(Glb.encode(Glb.read(triangle))).toEqual(triangle)
   })
 
@@ -151,15 +157,9 @@ describe("GLB", () => {
     bytes[4] = 1
     const glb = new Glb(bytes)
     expect(check(glb)).toEqual(["version"])
-    expect(update(glb).version).toBe(2)
-    // a chunk of 3 bytes, which is not padded
-    const odd = new Uint8Array([...glbBytes("", []), 3, 0, 0, 0, 0x42, 0x49, 0x4e, 0, 1, 2, 3])
-    odd[8] = odd.length
-    expect(check(new Glb(odd))).toEqual(["chunks.0.length"])
-    const oddJson = glbBytes("{}  ", [])
-    oddJson[8]! -= 1
-    oddJson[12]! -= 1
-    expect(check(Glb.viewPrefix(oddJson))).toEqual(["json.length"])
+    expect(() => (glb.version = 1)).toThrow(/It always holds 2, not 1/)
+    glb.version = 2
+    expect(check(glb)).toEqual([])
   })
 
   test("its chunks can be read as they arrive", async () => {

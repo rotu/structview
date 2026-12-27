@@ -1,7 +1,7 @@
 /**
  * @file Types that there is a view of, whose members or items are read from the bytes when asked
  *   for; and what goes through all of one: making it (`allocate`), and what its fields should hold
- *   (`check` and `update`)
+ *   (`check`)
  */
 
 import { assign } from "./copy.ts"
@@ -12,11 +12,11 @@ import {
   OFFSET as importedOFFSET,
 } from "./internals.ts"
 import {
+  fillingOf,
   FITTING,
   nameOf,
   NeedsBytes,
   Plan,
-  type Expected,
   type Filling,
   type Frame,
   type Part,
@@ -90,7 +90,7 @@ export abstract class ViewedPlan extends Plan {
     filling?: Filling,
   ): Frame
   protected abstract makeViews(): ViewType
-  protected abstract expectedIn(frame: Frame, prefix: string): Iterable<Expected>
+  protected abstract failingIn(frame: Frame, prefix: string): Iterable<string>
 
   get views(): ViewType {
     return (this.id.views ??= this.makeViews())
@@ -117,8 +117,8 @@ export abstract class ViewedPlan extends Plan {
   set(region: Region, part: Part, value: unknown): void {
     assign(this.get(region, part), value as object)
   }
-  *expected(region: Region, part: Part, path: string): Generator<Expected> {
-    if (this.expects) yield* this.expectedIn(this.frameOf(region, part), path && `${path}.`)
+  *failing(region: Region, part: Part, path: string): Generator<string> {
+    if (this.expects) yield* this.failingIn(this.frameOf(region, part), path && `${path}.`)
   }
 }
 
@@ -129,25 +129,20 @@ export function frameOfView(view: Struct): Frame {
   return frame
 }
 
-/** Everything that a view, or something in it, should hold */
-const expectedOf = (frame: Frame): Iterable<Expected> =>
-  frame.plan.expected(frame, { at: 0, size: frame.byteLength, end: frame.byteLength, frame }, "")
-
 /**
- * The bytes of a new struct or list that holds `values`, and constants. What they leave out is 0.
+ * The bytes of a new struct or list that holds `values`. What they leave out is 0.
  *
  * @param size Its size, for one that does not say where it ends
- * @param isWhole Whether to write what each `finish` gives too, and to make one that does not say
- *   its size as large as `values`
+ * @param isFitted Whether to make one that does not say its size as large as `values`
  */
 export function allocate(
   plan: ViewedPlan,
   values: unknown,
   size: number | undefined,
-  isWhole: boolean,
+  isFitted: boolean,
 ): Uint8Array<ArrayBuffer> {
-  const filling: Filling = { values, path: "" }
-  const shape = plan.shape(size ?? (isWhole ? FITTING : undefined), filling)
+  const filling = fillingOf(values, "")
+  const shape = plan.shape(size ?? (isFitted ? FITTING : undefined), filling)
   // There is no telling how many bytes it takes before it is made, so it starts again with more
   for (let count = size ?? 256; ;) {
     const bytes = new Uint8Array(count)
@@ -159,7 +154,6 @@ export function allocate(
         throw new RangeError(`${nameOf(plan)} is ${byteLength} bytes, not ${size}`)
       }
       if (count < byteLength) throw new NeedsBytes(byteLength)
-      if (isWhole) for (const { write } of expectedOf(frame)) write()
       return bytes.slice(0, byteLength)
     } catch (error) {
       if (!(error instanceof NeedsBytes)) throw error
@@ -169,26 +163,14 @@ export function allocate(
 }
 
 /**
- * Which fields do not hold what they should, by path: `["points.0.kind", "sum"]`
+ * What does not hold what it should, by path: `["points.0.kind"]`. That is a constant, or a struct
+ * or a list whose fields or items do not end where it does. Of fields in parallel, only those whose
+ * type goes by a tag are looked at, since nothing else says which of them are there.
  *
  * @throws {TypeError} If `view` is not one of a declared type
  */
 export function check(view: Struct): string[] {
-  const failing: string[] = []
-  for (const { path, isMet } of expectedOf(frameOfView(view))) if (!isMet()) failing.push(path)
-  return failing
-}
-
-/**
- * Write every field whose value is fixed, or given by the `finish` of the struct it is in: that of
- * a struct in another first. It sees the struct as it is before anything it gives is written. If
- * what it writes says where other fields are, `view` still has them where they were: view the bytes
- * again.
- *
- * @returns `view`
- * @throws {TypeError} As `check` does, or if `finish` gives what is not a field
- */
-export function update<V extends Struct>(view: V): V {
-  for (const { write } of expectedOf(frameOfView(view))) write()
-  return view
+  const frame = frameOfView(view)
+  const { byteLength: size } = frame
+  return [...frame.plan.failing(frame, { at: 0, size, end: size, frame }, "")]
 }

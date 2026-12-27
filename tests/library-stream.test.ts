@@ -1,6 +1,5 @@
 /** @file Reading structs from a stream of bytes, and making one of them */
 import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
-import { update } from "#src/library-views.ts"
 import { be, le } from "#src/library-tools.ts"
 import {
   namespace,
@@ -59,23 +58,55 @@ function split(bytes: Uint8Array, size: number): Uint8Array[] {
 // ---- one struct of each format ----
 
 const allocated = (() => {
-  const hello = ClientHello.alloc({
+  const body = {
+    legacy_version: 0x0303,
     legacy_session_id: new Uint8Array(1),
     cipher_suites: [0],
     legacy_compression_methods: new Uint8Array(1),
     extensions: [{ data: new Uint8Array(3) }, {}],
-  })
+  }
+  const hello = ClientHello.alloc({ type: 1, body })
+  const wave = {
+    riff: "RIFF",
+    wave: "WAVE",
+    format_id: "fmt ",
+    format_size: 16,
+    audio_format: 1,
+    bits_per_sample: 16,
+    data_id: "data",
+  }
   return [
-    ["IPv4", Ipv4, Ipv4.alloc({ header_length: 24, total_length: 28 })],
+    ["IPv4", Ipv4, Ipv4.alloc({ version: 4, header_length: 24, total_length: 28 })],
     ["TLS", ClientHello, hello],
-    ["BMP", Bitmap, Bitmap.alloc({ pixel_offset: 56, width: 3, height: 2 })],
-    ["WAV", Wave, Wave.alloc({ channels: 2, data_size: 8 })],
-    ["GLB", Glb, Glb.alloc({ length: 12 + 12 + 16, json: { length: 4 }, chunks: [{ length: 8 }] })],
+    [
+      "BMP",
+      Bitmap,
+      Bitmap.alloc({
+        magic: 0x4d42,
+        planes: 1,
+        bits_per_pixel: 24,
+        pixel_offset: 56,
+        width: 3,
+        height: 2,
+      }),
+    ],
+    ["WAV", Wave, Wave.alloc({ ...wave, channels: 2, data_size: 8 })],
+    [
+      "GLB",
+      Glb,
+      Glb.alloc({
+        magic: "glTF",
+        version: 2,
+        length: 12 + 12 + 16,
+        json: { length: 4, type: "JSON" },
+        chunks: [{ length: 8 }],
+      }),
+    ],
   ] as const
 })()
 
 test.each(allocated)("%s: a value that is read writes the same bytes", (_name, type, struct) => {
-  const bytes = structBytes(update(struct as Struct))
+  const bytes = structBytes(struct as Struct)
   const values = type as ValueReader<unknown> &
     ValueWriter<unknown> &
     Partial<ValueEncoder<unknown>>
@@ -127,7 +158,7 @@ describe("a StreamReader", () => {
 
   test("reads parts of different types, and stops when told", async () => {
     let cancelled = false
-    const bytes = join([structBytes(Header.alloc()), messageBytes])
+    const bytes = join([structBytes(Header.alloc({ magic: 0x4c47 })), messageBytes])
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         for (const chunk of split(bytes, 4)) controller.enqueue(chunk)
@@ -200,7 +231,7 @@ describe("a StreamReader", () => {
   })
 
   test("reads what takes the rest of the stream, once that has ended", async () => {
-    const chunks = split(join([structBytes(Header.alloc()), messageBytes]), 4)
+    const chunks = split(join([structBytes(Header.alloc({ magic: 0x4c47 })), messageBytes]), 4)
     const rest = async (options?: { maxSize: number }) => {
       const input = new StreamReader(chunks, options)
       await input.read(Header)

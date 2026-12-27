@@ -20,7 +20,6 @@ import {
 } from "#src/mod.ts"
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
-import { check, update } from "#src/library-views.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
 const { Point, Points, Wide, Shape, Packet } = namespace(
@@ -46,9 +45,6 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
     const Packet = struct({
       size: 3,
       fields: { start: constant(u8, 0x7e).at(0), id: u8.at(1), sum: u8.at(2) },
-      finish: (_view, bytes) => ({
-        sum: bytes.subarray(0, 2).reduce((s, x) => (s + x) & 0xff, 0),
-      }),
     })
     return { Point, Points, Wide, Shape, Packet }
   },
@@ -189,10 +185,11 @@ describe("assign", () => {
     expect(() => assign(shape, { points: 3 })).toThrow(/^points must be an array/)
   })
 
-  test("constants and checksums are skipped: update writes them", () => {
-    const p = update(assign(Packet.alloc(), { start: 0, id: 1, sum: 99 }))
-    expect(toObject(p)).toEqual({ start: 0x7e, id: 1, sum: 0x7f })
-    expect(check(p)).toEqual([])
+  test("a constant can only be given what it always holds", () => {
+    const p = assign(Packet.alloc(), { start: 0x7e, id: 1, sum: 99 })
+    expect(toObject(p)).toEqual({ start: 0x7e, id: 1, sum: 99 })
+    expect(() => assign(p, { start: 0 })).toThrow(/It always holds 126, not 0/)
+    expect(p.start).toBe(0x7e)
   })
 
   test("a member the struct does not have is an error", () => {

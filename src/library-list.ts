@@ -18,7 +18,6 @@ import {
   throwNoEnd,
   throwTooShort,
   whatIs,
-  type Expected,
   type Filling,
   type Link,
   type Params,
@@ -49,8 +48,6 @@ interface ListStart extends Region {
 }
 interface ListFrame extends ListStart {
   readonly byteLength: number
-  /** Its items, if it was made: reading them does not tell what they were made from */
-  readonly made?: readonly Part[] | undefined
 }
 /** Given where the list is, and the item in it */
 type Until = (list: Region, item: Part) => boolean
@@ -151,16 +148,14 @@ export class SequencePlan extends ViewedPlan {
       )
     }
     if (items !== undefined && items.length !== (length ?? items.length)) throwCount(length!)
-    // Its items are found when they are asked for. One that is made has its constants written too.
-    const isToFill = filling !== undefined && (items !== undefined || this.expects)
-    if (size !== undefined && !isToFill) {
+    // Its items are found when they are asked for
+    if (size !== undefined && items === undefined) {
       return { plan: this, shape, dataView, byteOffset, byteLength: size }
     }
-    const made: Part[] | undefined = filling && []
     let cursor = START
     for (;;) {
       const { index } = cursor
-      const own = filling && fillingFor({ ...filling, values: items }, index)
+      const own = items && fillingFor({ values: items, path: filling!.path }, index)
       const taken = step(list, cursor, most, own)
       if (taken.kind === "more") {
         // Each item that is left takes at least a byte
@@ -174,10 +169,9 @@ export class SequencePlan extends ViewedPlan {
           const path = whatIs(filling!.path)
           throw new RangeError(`${path} is ${taken.end} bytes, but its place is ${size}`)
         }
-        return { plan: this, shape, dataView, byteOffset, byteLength: size ?? taken.end, made }
+        return { plan: this, shape, dataView, byteOffset, byteLength: size ?? taken.end }
       }
       if (items?.length === index) throwCount("more")
-      made?.push(taken.part)
       cursor = taken.next
     }
   }
@@ -190,18 +184,17 @@ export class SequencePlan extends ViewedPlan {
     }
   }
 
-  protected *expectedIn(list: ListFrame, prefix: string): Generator<Expected> {
+  protected *failingIn(list: ListFrame, prefix: string): Generator<string> {
     // The size of an array follows from its length. One that `until` ends says itself what is not
     // part of it.
     const { length, stride } = list.shape
     if (length !== undefined && stride === undefined && this.until === undefined) {
-      const isMet = () => this.endOf(list) === list.byteLength
-      yield { path: prefix.slice(0, -1), isMet, write: () => {} }
+      if (this.endOf(list) !== list.byteLength) yield prefix.slice(0, -1)
     }
     if (!this.item.expects) return
     let i = 0
-    for (const part of list.made ?? itemsOf(list)) {
-      yield* this.item.expected(list, part, `${prefix}${i++}`)
+    for (const part of itemsOf(list)) {
+      yield* this.item.failing(list, part, `${prefix}${i++}`)
     }
   }
 
@@ -435,8 +428,8 @@ function* itemsOf(list: ListFrame): Generator<Part, number, undefined> {
 }
 
 /** What the items of a list are made from, if something says */
-function itemsIn({ values, path }: Filling): readonly unknown[] | undefined {
-  if (values === undefined || Array.isArray(values)) return values
+function itemsIn({ values, path }: Filling): readonly unknown[] {
+  if (Array.isArray(values)) return values
   // One without a length can perhaps be gone through only once, and it can be made again, with more bytes
   if (typeof values === "object" && values !== null && "length" in values) {
     return Array.from(values as ArrayLike<unknown>)
