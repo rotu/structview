@@ -17,6 +17,7 @@ import {
   TYPE,
   type FieldInfo,
   type Frame,
+  type Owner,
   type Part,
   type Plan,
   type Region,
@@ -25,7 +26,7 @@ import {
   chosenInfo,
   fieldOf,
   sayFields,
-  spaceInfo,
+  StructOwner,
   StructPlan,
   type FieldParams,
   type StructOptions,
@@ -541,7 +542,7 @@ export function struct(
   declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,
 ): unknown {
-  const owner = {}
+  const owner = new StructOwner()
   const plan =
     typeof declaration === "function"
       ? new StructPlan({ ...declaration(makerOf(owner)), ...options }, owner)
@@ -578,9 +579,9 @@ export function struct(
 }
 
 /** What makes the fields of one struct */
-const makerOf = (owner: object): FieldMaker =>
+const makerOf = (owner: Owner): FieldMaker =>
   ({
-    space: { [FIELD]: spaceInfo(owner) },
+    space: { [FIELD]: owner.space },
     field: (type: AnyType | ((get: Get) => AnyType), options: FieldParams = {}) => {
       const isChosen = typeof type === "function" && !(TYPE in type)
       const info = isChosen ? chosenInfo(type, owner) : { plan: planOf(type as AnyType), owner }

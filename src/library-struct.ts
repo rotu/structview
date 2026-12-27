@@ -30,6 +30,7 @@ import {
   type Frame,
   type Hook,
   type Link,
+  type Owner,
   type Params,
   type Part,
   type Scope,
@@ -116,12 +117,10 @@ export function fieldOf(
   }
 }
 
-/** Stands for the size of a struct, where a field of it can */
-export const spaceInfo = (owner: object): FieldInfo<number> => ({
-  plan: new BasicPlan(NONE),
-  owner,
-  isSpace: true,
-})
+/** Made for each struct that is given a function */
+export class StructOwner implements Owner {
+  readonly space: FieldInfo<number> = { plan: new BasicPlan(NONE), owner: this }
+}
 
 /** In place of a type that is chosen: nothing is known of it */
 class UnknownPlan extends BasicPlan {
@@ -134,7 +133,7 @@ class UnknownPlan extends BasicPlan {
   }
 }
 /** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown> => ({
+export const chosenInfo = (choose: Hook, owner: Owner): FieldInfo<unknown> => ({
   plan: new UnknownPlan(NONE),
   choose,
   owner,
@@ -183,7 +182,7 @@ export class StructPlan extends ViewedPlan {
   readonly isOpen: boolean
   readonly finish: Hook | undefined
   /** What its fields were made for */
-  readonly owner: object | undefined
+  readonly owner: Owner | undefined
   readonly expects: boolean
   fixedSize: number | undefined
   protected get takes(): readonly (keyof Params)[] {
@@ -191,7 +190,7 @@ export class StructPlan extends ViewedPlan {
   }
 
   /** @param owner For one that is given a function: what its fields were made for */
-  constructor({ fields, optional, size, open, finish }: StructOptions, owner?: object) {
+  constructor({ fields, optional, size, open, finish }: StructOptions, owner?: Owner) {
     super()
     const isOpen = open === true || Object.keys(optional ?? {}).length > 0
     if (isOpen && size !== undefined) throw new TypeError("A struct with a size is not open")
@@ -205,7 +204,7 @@ export class StructPlan extends ViewedPlan {
     for (const { name, info, isOptional } of declared) {
       if (isOptional && name in fields) throw new TypeError(`There are two fields ${name}`)
       if (info.owner === undefined) continue
-      if (info.owner !== owner || info.isSpace === true) {
+      if (info.owner !== owner || info === info.owner.space) {
         throw new TypeError(`${name} is a field that was made for another struct`)
       }
       const first = declared.find((other) => other.info === info)!
@@ -228,7 +227,7 @@ export class StructPlan extends ViewedPlan {
       const isKnown = at !== undefined && fixedSize !== undefined
       last = isKnown ? at + fixedSize : undefined
       const plan = info.plan.as({ name, struct: this.id })
-      if (!isOpen && size === undefined && links.some(({ number }) => number.isSpace === true)) {
+      if (!isOpen && size === undefined && links.some(({ number }) => number === owner?.space)) {
         throw new TypeError(`${name} depends on the size of its struct, which must be open`)
       }
       return { name, index, isOptional, at, choose, align, info, plan, links }
@@ -342,7 +341,7 @@ function indexIn(
   fields: readonly Pick<Entry, "name" | "info">[],
   index: number,
   { says, number }: Link,
-  owner: object | undefined,
+  owner: Owner | undefined,
 ): number | undefined {
   const { name } = fields[index]!
   if (number.owner === undefined || number.owner !== owner) {
@@ -350,7 +349,7 @@ function indexIn(
       `The ${says} of ${name} is a field that was not made by the "e" of the same struct`,
     )
   }
-  if (number.isSpace === true) return undefined
+  if (number === number.owner.space) return undefined
   const from = fields.findIndex((other) => other.info === number)
   if (from < 0) throw new TypeError(`The ${says} of ${name} is a field that is not in its struct`)
   if (index < from) {
@@ -467,7 +466,7 @@ class Layout implements StructFrame {
     const { entries } = this.plan
     const type = e.choose!((field: { readonly [FIELD]: FieldInfo<unknown> }) => {
       const info = field[FIELD]
-      if (info.owner === this.plan.owner && info.isSpace === true) return this.byteLength
+      if (info === this.plan.owner?.space) return this.byteLength
       const number = entries.find((other) => other.info === info)
       if (number === undefined) {
         throw new TypeError(`${nameOf(e.plan)} depends on a field that is not in its struct`)

@@ -23,14 +23,17 @@ export interface FieldInfo<D> {
   readonly links?: readonly Link[] | undefined
   /** What its size is a multiple of, when a field that says it is written */
   readonly align?: number | undefined
-  /** What stands for the struct that it was made for, and is only for: a type's `at` gives none */
-  readonly owner?: object | undefined
-  /** Whether it stands for the size of that struct */
-  readonly isSpace?: boolean | undefined
+  /** The struct that it was made for, and is only for: a type's `at` gives none */
+  readonly owner?: Owner | undefined
   /** Gives its type, in place of `plan`, from the fields before it */
   readonly choose?: Hook | undefined
   /** For TypeScript alone: it is not there */
   readonly known?: D
+}
+/** Stands for a struct, for the fields that are made for it */
+export interface Owner {
+  /** Stands for the size of the struct, where a field of it can. It is not one that has a place. */
+  readonly space: FieldInfo<number>
 }
 export type Hook = (...args: any[]) => unknown
 
