@@ -191,7 +191,7 @@ const Message = struct((e) => {
 - **If a field says which, the others can go by it:** `e.field((get) => (get(kind) === 1 ? u16 : none))`. One that is `none` takes no bytes, so what is after the union is after the right branch.
 - **What is written is what is given.** A branch that is given nothing is left alone, its constants too, unless its types go by a tag. If two fields are given values that do not agree about the same bytes, that is an error, and not for the last of them to win. So to change a value that is read, and write it, leave out the other branches. That is so for all fields that overlap.
 - **`assign` and the setters of a view do not look for that.** They write one field after another.
-- **`check` and `update` leave the branches alone too,** if no tag says which is there: a constant in one, or the `finish` of a struct in one, is not wrong if another branch is there. They can be given that struct itself: `update(view.inner)`. Encoding writes those of the branch it is given, but not of a struct in a list whose items have a union.
+- **`check` and `update` leave the branches alone too,** if no tag says which is there: a constant in one, or the `finish` of a struct in one, is not wrong if another branch is there. They can be given that struct itself: `update(view.inner)`. Encoding writes those of the branch it is given.
 
 ### Optional fields
 

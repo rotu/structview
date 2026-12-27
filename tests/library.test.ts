@@ -1358,6 +1358,13 @@ describe("a union", () => {
     expect(S.encode({ id: 5 })).toEqual(bytesOf(9, 5))
     expect(S.encode({ inner: { n: 5 } })).toEqual(bytesOf(5, 6))
     expect(S.encode({})).toEqual(bytesOf(0, 0))
+    // So it is in a list, or a list in that: each item can have another
+    const items = [{ inner: { n: 5 } }, { code: 5 }]
+    expect(array(S, { length: 2 }).encode(items)).toEqual(bytesOf(5, 6, 5, 0))
+    expect(sequence(S, { length: 2 }).encode(items)).toEqual(bytesOf(5, 6, 5, 0))
+    const Rows = array(array(S, { length: 1 }), { length: 2 })
+    expect(Rows.encode(items.map((item) => [item]))).toEqual(bytesOf(5, 6, 5, 0))
+    expect(array(S, { length: 2, stride: 3 }).encode(items)).toEqual(bytesOf(5, 6, 0, 5, 0, 0))
     expect(check(S.view(bytesOf(5, 0)))).toEqual([])
     expect(structBytes(update(S.view(bytesOf(5, 0))))).toEqual(bytesOf(5, 0))
   })

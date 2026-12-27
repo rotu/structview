@@ -49,6 +49,8 @@ interface ListStart extends Region {
 }
 interface ListFrame extends ListStart {
   readonly byteLength: number
+  /** Its items, if it was made: reading them does not tell what they were made from */
+  readonly made?: readonly Part[] | undefined
 }
 /** Given where the list is, and the item in it */
 type Until = (list: Region, item: Part) => boolean
@@ -154,6 +156,7 @@ export class SequencePlan extends ViewedPlan {
     if (size !== undefined && !isToFill) {
       return { plan: this, shape, dataView, byteOffset, byteLength: size }
     }
+    const made: Part[] | undefined = filling && []
     let cursor = START
     for (;;) {
       const { index } = cursor
@@ -171,9 +174,10 @@ export class SequencePlan extends ViewedPlan {
           const path = whatIs(filling!.path)
           throw new RangeError(`${path} is ${taken.end} bytes, but its place is ${size}`)
         }
-        return { plan: this, shape, dataView, byteOffset, byteLength: size ?? taken.end }
+        return { plan: this, shape, dataView, byteOffset, byteLength: size ?? taken.end, made }
       }
       if (items?.length === index) throwCount("more")
+      made?.push(taken.part)
       cursor = taken.next
     }
   }
@@ -196,7 +200,9 @@ export class SequencePlan extends ViewedPlan {
     }
     if (!this.item.expects) return
     let i = 0
-    for (const part of itemsOf(list)) yield* this.item.expected(list, part, `${prefix}${i++}`)
+    for (const part of list.made ?? itemsOf(list)) {
+      yield* this.item.expected(list, part, `${prefix}${i++}`)
+    }
   }
 
   protected makeViews(): ViewType {
