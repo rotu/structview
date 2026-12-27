@@ -305,7 +305,9 @@ const first = await input.read(Packet) // undefined, if the stream has ended
 for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 ```
 
-- **It is a layer on top,** and uses two functions of a type: `read`, and `measure`.
+- **It is a layer on top.** The structs are the items of a sequence whose bytes are not all there yet, so they are found by its steps. It waits only when the next is not all there.
+- **Views share the piece that they arrived in.** Each piece is copied once, as its source may use it again, and nothing is copied for each struct. So a struct keeps that whole piece in memory. Copy one that is to be kept: `Packet.view(structBytes(p).slice())`.
+- **It is an asynchronous generator, and not a transform stream,** which would be about as fast, but could not read a header first, or leave what follows. `ReadableStream.from(input.readAll(Packet))` is a stream of packets, where there is such a function.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first number that something depends on and that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
 - **`input.readItems(Options)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
 - **An open struct cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Profile)` waits for the end.
@@ -315,7 +317,6 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 - **`maxSize` is the most that one struct may take.** Without it there is no limit but what the source sends.
 - **A stream that ends inside a struct is a `RangeError`.**
 - **`structChunks(structs)` goes the other way:** it gives the bytes of each, as an asynchronous generator, so `ReadableStream.from(structChunks(packets))` is a stream.
-- **For now everything is copied, and every read is asynchronous,** even if the bytes are there.
 
 ## Types in TypeScript
 

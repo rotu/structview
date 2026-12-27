@@ -117,8 +117,12 @@ describe("a StreamReader", () => {
     const items = await all(new StreamReader([messageBytes]).readAll(Message))
     expectTypeOf(items).toEqualTypeOf<InstanceType<typeof Message>[]>()
     expect(items.map((m) => toObject(m))).toEqual(toObject(Messages.view(messageBytes)))
-    // Each has a buffer of its own
-    expect(items.map((m) => structBytes(m).buffer.byteLength)).toEqual(items.map(structByteLength))
+    // Those of one piece share a buffer, and each is only its own part of that
+    expect(new Set(items.map((m) => structBytes(m).buffer)).size).toBe(1)
+    expect(items.map((m) => structByteLength(m))).toEqual([5, 2, 7, 14])
+    items[0]!.text = "two"
+    expect(items.map((m) => m.text)).toEqual(["two", ...texts.slice(1)])
+    expect(new TextDecoder().decode(messageBytes.subarray(2, 5))).toBe("one")
   })
 
   test("reads parts of different types, and stops when told", async () => {
@@ -146,6 +150,26 @@ describe("a StreamReader", () => {
     expect([stream.locked, cancelled]).toEqual([true, false])
     await input.cancel()
     expect([stream.locked, cancelled]).toEqual([false, true])
+  })
+
+  test("asks for no more pieces than it needs, and gives what is there before it does", async () => {
+    let pieces = 0
+    function* counted() {
+      for (const chunk of split(messageBytes, 8)) {
+        pieces++
+        yield chunk
+      }
+    }
+    const seen: [string, number][] = []
+    for await (const { text } of new StreamReader(counted()).readAll(Message)) {
+      seen.push([text, pieces])
+    }
+    expect(seen).toEqual([
+      ["one", 1],
+      ["", 1],
+      ["three", 2],
+      ["a longer one", 4],
+    ])
   })
 
   test("takes web streams, generators, and lists", async () => {
@@ -220,6 +244,8 @@ describe("a StreamReader", () => {
     const shout = await new StreamReader([messageBytes]).read(Shout)
     expectTypeOf(shout).toEqualTypeOf<Shout | undefined>()
     expect(shout?.loud).toBe("ONE")
+    const shouts = await all(new StreamReader(split(messageBytes, 4)).readAll(Shout))
+    expect(shouts.map((s) => s.loud)).toEqual(texts.map((t) => t.toUpperCase()))
     const pair = await new StreamReader([messageBytes]).read(Pair)
     expectTypeOf(pair).toEqualTypeOf<ReturnType<(typeof Pair)["view"]> | undefined>()
     expect([...pair!]).toEqual([0, 3])
@@ -230,14 +256,18 @@ describe("a StreamReader", () => {
       new StreamReader(chunks, options).read(Message)
     expect(await read([])).toBeUndefined()
     expect(await read([new Uint8Array(0)])).toBeUndefined()
-    await expect(read([messageBytes.subarray(0, 1)])).rejects.toThrow(/ends 1 bytes into .* 2 or/)
+    await expect(read([messageBytes.subarray(0, 1)])).rejects.toThrow(
+      /ends 1 bytes into Message.* 2 or/,
+    )
     await expect(read([messageBytes.subarray(0, 4)])).rejects.toThrow(/ends 4 bytes into .* 5 or/)
     await expect(read([messageBytes], { maxSize: 4 })).rejects.toThrow(
       /takes 5 bytes or more, but at most 4 are read/,
     )
     expect((await read([messageBytes], { maxSize: 5 }))?.text).toBe("one")
     // @ts-expect-error it does not say where it ends
-    await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(TypeError)
+    await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(
+      /Rest does not say where it ends/,
+    )
     const Nothing = be.struct({ size: 0, fields: {} })
     await expect(new StreamReader([messageBytes]).read(Nothing)).rejects.toThrow(/takes no bytes/)
   })
@@ -267,7 +297,9 @@ test("the items of an array can be read as they arrive, as those of a sequence c
   expect(read).toEqual([...bytes])
   // One with a length is not whole where the stream happens to end
   const cut = new StreamReader([bytes.subarray(0, 3)])
-  await expect(all(cut.readItems(Points))).rejects.toThrow(/ends 0 bytes into an item of an array/)
+  await expect(all(cut.readItems(Points))).rejects.toThrow(
+    /ends 0 bytes into a struct, which takes 3/,
+  )
   // Its items differ in size, so where each one is does not follow
   const loose = new StreamReader([messageBytes])
   await expect(all(loose.readItems(le.array(Message)))).rejects.toThrow(/must say its stride/)

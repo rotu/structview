@@ -99,6 +99,6 @@ describe("TCP", () => {
     }
     // Without the last, there is no telling whether there are more
     const cut = new StreamReader([new Uint8Array(syn)]).readItems(Options)
-    await expect(all(cut)).rejects.toThrow(/The stream ends 0 bytes into an item/)
+    await expect(all(cut)).rejects.toThrow(/The stream ends 0 bytes into Option/)
   })
 })
