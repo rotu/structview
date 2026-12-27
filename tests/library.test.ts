@@ -3,7 +3,13 @@
 import { remainder } from "#src/library-list.ts"
 import { check, update } from "#src/library-views.ts"
 import { be, le, type Tools } from "#src/library-tools.ts"
-import { namespace, type ValueReader, type ValueWriter, type Viewer } from "#src/library.ts"
+import {
+  namespace,
+  type ValueEncoder,
+  type ValueReader,
+  type ValueWriter,
+  type Viewer,
+} from "#src/library.ts"
 import type {
   AnyField,
   AnyType,
@@ -82,7 +88,7 @@ const packetValue = {
 
 /** A type that says where it ends, the bytes of one, and its value */
 type Case = readonly [
-  type: Viewer<Struct> & ValueReader<unknown> & ValueWriter<never>,
+  type: Viewer<Struct> & ValueReader<unknown> & ValueWriter<never> & ValueEncoder<never>,
   bytes: Uint8Array,
   value: unknown,
 ]
@@ -1116,6 +1122,12 @@ describe("an open struct", () => {
     optional: { a: u16.at(2), b: u8.at(5) },
   })
 
+  const write = <V>(type: ValueWriter<V>, size: number, value: NoInfer<V>) => {
+    const bytes = new Uint8Array(size)
+    type.write(bytes, value)
+    return bytes
+  }
+
   test("ends where its place does, and has the fields that all fit", () => {
     const bytes = bytesOf(1, 2, 3, 0, 5, 6, 7, 8)
     const read = (size: number) => Info.read(bytes.subarray(0, size))
@@ -1150,56 +1162,65 @@ describe("an open struct", () => {
     const cut = Cut.view(bytesOf(0, 1))
     expect(() => (cut.small = 1)).toThrow(/small is not in this struct/)
     expect(check(cut)).toEqual([])
-    expect(() => Cut.encode({ small: 1 }, 3)).toThrow(/small is not in this struct/)
-    // As large as what is given: what is before the last of that has to be there
-    expect(Cut.encode({ list: [9] })).toEqual(bytesOf(1, 9))
-    expect(Cut.encode({ small: 5 })).toEqual(bytesOf(0, 0, 0, 0, 0, 5))
-    expect(Cut.encode({ mark: 0 })).toEqual(bytesOf(0, 0, 0, 0, 0, 0, 7))
+    // How large it is, is not for what it holds to say
+    expect(() => write(Cut, 3, { small: 1 })).toThrow(/small is not in this struct/)
+    expect(write(Cut, 7, { small: 5, mark: 0 })).toEqual(bytesOf(0, 0, 0, 0, 0, 5, 7))
     for (const size of [1, 5, 6, 7]) {
       const bytes = bytesOf(0, 1, 2, 3, 4, 5, 7).subarray(0, size)
-      expect(Cut.encode(Cut.read(bytes))).toEqual(bytes)
+      expect(write(Cut, size, Cut.read(bytes))).toEqual(bytes)
     }
   })
 
-  test("is as large as what it is made from, where a field says its size", () => {
+  test("is as large as something else says: its bytes, or a size, a stride, or a field", () => {
+    const value = { id: 1, a: 3, b: undefined }
+    const S = struct({ size: 5, fields: { info: Info.at(1, { size: 4 }) } })
+    expect(S.read(bytesOf(9, 1, 0, 3, 0))).toEqual({ info: value })
+    expect(array(Info, { stride: 4 }).read(bytesOf(1, 0, 3, 0))).toEqual([value])
+    expect(array(Info, { stride: 4 }).encode([value])).toEqual(bytesOf(1, 0, 3, 0))
+    const alloc = Info.alloc({ id: 1 }, 3)
+    expect(structBytes(alloc)).toEqual(bytesOf(1, 0, 0))
+
+    // One that is read is as large when it is written again, with what is not known of it as 0
     const Framed = Sized(Info)
-    for (const data of [{ id: 1 }, { id: 1, a: 3 }, { id: 1, b: 6 }]) {
-      const bytes = Framed.encode({ data })
-      expect(bytes[0]).toBe(bytes.length - 1)
-      expect(Framed.read(bytes).data).toMatchObject(data)
+    expect(Framed.read(bytesOf(4, 1, 0, 3, 0)).data).toEqual(value)
+    for (const size of [1, 3, 4, 6, 8]) {
+      const bytes = Framed.encode({ size, data: { id: 1 } })
+      expect(bytes).toEqual(bytesOf(size, 1, ...Array<number>(size - 1).fill(0)))
+      expect(Framed.encode(Framed.read(bytes))).toEqual(bytes)
     }
-    expect(Framed.encode({ data: { id: 1, a: 3 } })).toEqual(bytesOf(4, 1, 0, 3, 0))
-    // In whatever order its fields are
-    const Mixed = struct({ open: true, fields: { b: u8.at(3), a: u8.at(0) } })
-    expect(Mixed.encode({ a: 1, b: 2 })).toEqual(bytesOf(1, 0, 0, 2))
-    // How far apart they are is not for them to say, as they can differ
+  })
+
+  test("does not take its size from what it is made from", () => {
+    // TypeScript knows which are open, and there is nothing to call
+    for (const Open of [Info, struct({ open: true, fields: { id: u8 } })]) {
+      for (const name of ["encode", "measure", "viewPrefix"]) expect(name in Open).toBe(false)
+      // @ts-expect-error it has no size
+      expect(() => Open.alloc()).toThrow(/does not say where it ends/)
+    }
+    // @ts-expect-error it is open
+    expect(() => Info.encode({ id: 1 })).toThrow(TypeError)
+    // @ts-expect-error so is this
+    expect(() => struct(() => ({ open: true, fields: { id: u8 } })).measure).not.toThrow()
+    expect("encode" in struct({ open: false, fields: { id: u8 }, optional: {} })).toBe(true)
+
+    expect(() => Sized(Info).encode({ data: { id: 1 } })).toThrow(
+      /data does not say its size, so size must be given/,
+    )
     const List = struct((e) => {
       const stride = e.field(u8)
       return { fields: { stride, items: array(Info, { length: 1, stride }) } }
     })
     expect(List.encode({ stride: 2, items: [{ id: 1 }] })).toEqual(bytesOf(2, 1, 0))
-    expect(() => List.encode({ items: [{ id: 1 }] })).toThrow(/stride of items must be at least 1/)
-    // A sequence of them could not be read again
+    expect(() => List.encode({ items: [{ id: 1 }] })).toThrow(
+      /items does not say its stride, so stride must be given/,
+    )
+    const To = struct((e) => {
+      const end = e.field(u8)
+      return { fields: { end, info: e.field(Info, { to: end }) } }
+    })
+    expect(To.encode({ end: 3, info: { id: 1 } })).toEqual(bytesOf(3, 1, 0))
+    expect(() => To.encode({ info: { id: 1 } })).toThrow(/info does not say its size, so end must/)
     expect(() => le.sequence(Info).encode([{ id: 1 }])).toThrow(/does not say where it ends/)
-    // Nothing is given that says how large this is
-    const Rest = struct((e) => ({
-      open: true,
-      fields: { data: e.field(le.bytes, { to: e.space }) },
-    }))
-    expect(() => Rest.encode({ data: bytesOf(1) })).toThrow(/a struct does not say where it ends/)
-  })
-
-  test("must have a place that says where it ends", () => {
-    expect(() => Info.viewPrefix(bytesOf(1, 2))).toThrow(/does not say where it ends/)
-    expect(() => Info.measure(bytesOf(1, 2))).toThrow(/does not say where it ends/)
-    expect(() => Info.alloc()).toThrow(RangeError)
-    expect(structBytes(Info.alloc({ id: 1 }, 3))).toEqual(bytesOf(1, 0, 0))
-    // A size, a stride, or a field that says its size
-    const value = { id: 1, a: 3, b: undefined }
-    const S = struct({ size: 5, fields: { info: Info.at(1, { size: 4 }) } })
-    expect(S.read(bytesOf(9, 1, 0, 3, 0))).toEqual({ info: value })
-    expect(array(Info, { stride: 4 }).read(bytesOf(1, 0, 3, 0))).toEqual([value])
-    expect(Sized(Info).read(bytesOf(4, 1, 0, 3, 0)).data).toEqual(value)
   })
 
   test("can have a field that takes the rest, and others that depend on how much there is", () => {
@@ -1208,7 +1229,7 @@ describe("an open struct", () => {
       fields: { kind: u8, data: e.field(le.bytes, { to: e.space }) },
     }))
     expect(Rest.read(bytesOf(1, 2, 3))).toEqual({ kind: 1, data: bytesOf(2, 3) })
-    expect(Rest.encode({ kind: 1, data: bytesOf(2, 3) }, 3)).toEqual(bytesOf(1, 2, 3))
+    expect(write(Rest, 3, { kind: 1, data: bytesOf(2, 3) })).toEqual(bytesOf(1, 2, 3))
     // There is a heading if there is space for one before the results
     const Profile = struct((e) => {
       const count = e.field(u16)
@@ -1221,11 +1242,11 @@ describe("an open struct", () => {
       [6, 0.5],
     ] as const) {
       const value = { count: 2, heading, results: [1, 2] }
-      const bytes = Profile.encode(value, header + 4)
+      const bytes = write(Profile, header + 4, value)
       expect(bytes.subarray(header)).toEqual(bytesOf(1, 0, 2, 0))
       expect(Profile.read(bytes)).toEqual(value)
     }
-    expect(() => Profile.encode({ count: 0, heading: 1 }, 2)).toThrow(/^heading: It is not in this/)
+    expect(() => write(Profile, 2, { count: 0, heading: 1 })).toThrow(/^heading: It is not in this/)
   })
 })
 
@@ -1272,6 +1293,7 @@ describe("alloc", () => {
     // @ts-expect-error misspelled
     expect(() => Text.alloc({ txt: "a" })).toThrow(TypeError)
     expect(Text.alloc({ text: "a" }).n).toBe(1)
+    // @ts-expect-error it says itself how large it is
     expect(() => Text.alloc({ n: 2 }, 4)).toThrow(RangeError)
   })
 

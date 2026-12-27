@@ -2,7 +2,13 @@
 import { toObject, structByteLength, structBytes, type Struct } from "#src/mod.ts"
 import { update } from "#src/library-views.ts"
 import { be, le } from "#src/library-tools.ts"
-import { namespace, type AnyType, type ValueReader, type ValueWriter } from "#src/library.ts"
+import {
+  namespace,
+  type AnyType,
+  type ValueReader,
+  type ValueEncoder,
+  type ValueWriter,
+} from "#src/library.ts"
 import { structChunks, StreamReader } from "#src/library-stream.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { all } from "./formats/all.ts"
@@ -70,10 +76,12 @@ const allocated = (() => {
 
 test.each(allocated)("%s: a value that is read writes the same bytes", (_name, type, struct) => {
   const bytes = structBytes(update(struct as Struct))
-  const values = type as ValueReader<unknown> & ValueWriter<unknown>
+  const values = type as ValueReader<unknown> &
+    ValueWriter<unknown> &
+    Partial<ValueEncoder<unknown>>
   const value = values.read(bytes)
   expect(value).toEqual(toObject(struct as Struct))
-  expect(values.encode(value, bytes.length)).toEqual(bytes)
+  if (values.encode) expect(values.encode(value)).toEqual(bytes)
   const target = new Uint8Array(bytes.length).fill(255)
   values.write(target, value)
   expect(target).toEqual(bytes)
@@ -228,9 +236,8 @@ describe("a StreamReader", () => {
       /takes 5 bytes or more, but at most 4 are read/,
     )
     expect((await read([messageBytes], { maxSize: 5 }))?.text).toBe("one")
-    await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(
-      /Rest does not say where it ends/,
-    )
+    // @ts-expect-error it does not say where it ends
+    await expect(new StreamReader([messageBytes]).read(Rest)).rejects.toThrow(TypeError)
     const Nothing = be.struct({ size: 0, fields: {} })
     await expect(new StreamReader([messageBytes]).read(Nothing)).rejects.toThrow(/takes no bytes/)
   })

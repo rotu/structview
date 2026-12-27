@@ -159,13 +159,14 @@ const Profile = struct({
   fields: { count: u16.at(6) },
   optional: { mounting: f32, heading: f32 },
 })
-Profile.encode({ count: 1, mounting: 0.5 }) // 12 bytes
+Profile.read(bytes) // of 12 bytes: it has a mounting, and no heading
 ```
 
 - **The struct can end before any of its `optional` fields,** and then those after that are not there either: they read as `undefined`. This is of the struct, and not of a field. If each were there when it fits, a small one could take the place of a large one that does not.
 - **Each always has the same size,** so that it is plain where the struct can end, and nothing else depends on them.
-- **It is as large as what it is made from,** in `encode` and where a field says its size: it ends after the last optional field that is given. Those before that are there, and 0 if they are left out.
-- **`e.space` is for every other rule.** It is the size of the struct, and a type can go by it, with `none` for what is not there. A function cannot be run backwards, so to make one takes a size: `Profile.encode(value, 10)`. Here the results are at the end, and whether there is a heading before them depends on how many there are:
+- **It is not a whole type by itself:** something else has to say its size. That is its place, an array's stride, a field, or the bytes it is read from or written to. So it has `read`, `write` and `view`, and `alloc` with a size, but no `encode`, `viewPrefix` or `measure`, and TypeScript knows that. It cannot be an item of a sequence, either.
+- **Its size is not worked out from what it is made from.** If it were, a block with bytes of a later version would lose them when it is read and written again. So a field that says its size, or a stride, has to be given. Every field that there is space for is there, and is 0 if it is left out.
+- **`e.space` is for every other rule.** It is the size of the struct, and a type can go by it, with `none` for what is not there. A function cannot be run backwards, so here too, the size has to be given. Here the results are at the end, and whether there is a heading before them depends on how many there are:
 
   ```ts
   const Profile = struct((e) => {
@@ -175,8 +176,6 @@ Profile.encode({ count: 1, mounting: 0.5 }) // 12 bytes
     return { open: true, fields: { count, heading, results } }
   })
   ```
-
-- **Something must say its size:** its place, an array's stride, a field that says it, the bytes it is read from, or `alloc`'s second argument. Where nothing does (in a sequence, in `viewPrefix`, and in a stream) it is an error, since the bytes after it are something else's, and an optional field could take them for its own.
 
 ### Arrays and sequences
 
@@ -266,7 +265,7 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 | `Packet.view(bytes)`, or `new` | bytes | a view | shows the bytes as they are, and changes them |
 | `Packet.read(bytes)` | bytes | a value | plain objects and arrays, that nothing done to the bytes changes |
 | `Packet.write(bytes, value)` | a value |  | writes all of it, over whatever was there |
-| `Packet.encode(value)` | a value | new bytes | as `write` does |
+| `Packet.encode(value)` | a value | new bytes | as `write` does, for one that is not [open](#open-structs) |
 
 - **Structs and lists can be viewed, read and written.** A field whose type has no `set` is left out of what is written, and stays 0 unless another field is in the same bytes: to give it a value is an error. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.

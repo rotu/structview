@@ -84,7 +84,7 @@ export interface Shape {
   /** Whether it ends where its place does, so that something must say how large that is */
   readonly takesRest: boolean
 }
-/** In place of a size: as large as what it is made from */
+/** In place of a size: as large as what it is made from, for what that says the size of */
 export const FITTING: number = Infinity
 
 /** What something is being made from */
@@ -98,10 +98,10 @@ export interface Filling {
 export interface Scope {
   /**
    * @param made What the number is, going by what is being made: it is written, unless it is given
-   *   itself and is not for that to say
+   *   itself and is not for that to say. `null` if that does not say, so it must be given itself.
    * @returns `undefined`, if the field that would say it is not there
    */
-  number(link: Link, plan: Plan, made?: number): number | undefined
+  number(link: Link, plan: Plan, made?: number | null): number | undefined
 }
 
 /** Something that should hold in a struct or a list */
@@ -243,7 +243,7 @@ export function placeSized(
   scope?: Scope,
 ): Part {
   const part = plan.place(region, at, most, plan.shape(size, filling, scope), filling)
-  if (size === undefined || size === FITTING || part.size === size) return part
+  if (size === undefined || part.size === size) return part
   throw new RangeError(`${nameOf(plan)} is ${part.size} bytes, but should be ${size}`)
 }
 

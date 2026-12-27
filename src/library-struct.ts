@@ -193,7 +193,7 @@ export class StructPlan extends ViewedPlan {
   /** @param owner For one that is given a function: what its fields were made for */
   constructor({ fields, optional, size, open, finish }: StructOptions, owner?: object) {
     super()
-    const isOpen = open === true || optional !== undefined
+    const isOpen = open === true || Object.keys(optional ?? {}).length > 0
     if (isOpen && size !== undefined) throw new TypeError("A struct with a size is not open")
     const declare = (group: FieldsInfo, isOptional: boolean) =>
       Object.entries(group).map(([name, field]) => ({
@@ -262,7 +262,9 @@ export class StructPlan extends ViewedPlan {
   }
 
   shape(given?: number): Shape {
-    const size = this.fixedSize ?? (this.isOpen ? given : undefined)
+    // What it is made from does not say how large an open one is
+    const isGiven = this.isOpen && given !== FITTING
+    const size = this.fixedSize ?? (isGiven ? given : undefined)
     return { size, takesRest: this.isOpen && size === undefined }
   }
 
@@ -274,7 +276,7 @@ export class StructPlan extends ViewedPlan {
     filling?: Filling,
   ): StructFrame {
     if (takesRest) throwNoEnd(this)
-    if (size !== undefined && size !== FITTING && most < size) throwTooShort(this, size, most)
+    if (size !== undefined && most < size) throwTooShort(this, size, most)
     const { extents } = this
     if (extents !== undefined && filling === undefined) {
       const byteLength = size ?? most
@@ -417,11 +419,9 @@ class Layout implements StructFrame {
     let end = 0
     /** Whether the struct ends before an optional field, and so before those after it */
     let isCut = false
-    /** One that is to be as large as what it is made from ends after the last that this gives */
-    const last = size === FITTING ? entries.findLastIndex((e) => this.#isGiven(e)) : Infinity
     for (const e of entries) {
       const { index, at = end, isOptional, choose } = e
-      isCut ||= isOptional && (last < index || byteLength < at + e.plan.fixedSize!)
+      isCut ||= isOptional && byteLength < at + e.plan.fixedSize!
       if (isCut) {
         parts.push(undefined)
         continue
@@ -433,8 +433,7 @@ class Layout implements StructFrame {
       if (plan.expects) this.#settled?.add(index)
       ;({ end } = part)
     }
-    if (size === FITTING) end = Math.max(0, ...parts.map((part) => part?.end ?? 0))
-    this.byteLength = size === undefined || size === FITTING ? end : size
+    this.byteLength = size ?? end
     for (const e of entries) {
       const part = parts[e.index]
       if (part === undefined && this.#isGiven(e)) {
@@ -453,11 +452,6 @@ class Layout implements StructFrame {
     return this.#filling !== undefined && fillingFor(this.#filling, name).values !== undefined
   }
 
-  /** The size of the struct, for the fields in it that go by that */
-  get #space(): number {
-    return this.byteLength === FITTING ? throwNoEnd(this.plan) : this.byteLength
-  }
-
   /** What a field holds that is there already */
   #valueOf({ index, plan }: Entry): unknown {
     const part = this.parts[index]!
@@ -473,7 +467,7 @@ class Layout implements StructFrame {
     const { entries } = this.plan
     const type = e.choose!((field: { readonly [FIELD]: FieldInfo<unknown> }) => {
       const info = field[FIELD]
-      if (info.owner === this.plan.owner && info.isSpace === true) return this.#space
+      if (info.owner === this.plan.owner && info.isSpace === true) return this.byteLength
       const number = entries.find((other) => other.info === info)
       if (number === undefined) {
         throw new TypeError(`${nameOf(e.plan)} depends on a field that is not in its struct`)
@@ -507,18 +501,24 @@ class Layout implements StructFrame {
    * @param made What it is by what the field is made from. A place, or a stride, is not known from
    *   what is there, so one that is given is used.
    */
-  #number(e: Entry, link: Link, plan: Plan, made?: number): number | undefined {
+  #number(e: Entry, link: Link, plan: Plan, made?: number | null): number | undefined {
     const { says } = link
     const index = indexIn(this.plan.entries, e.index, link, this.plan.owner)
-    if (index === undefined) return sizeOf(this.#space, says, plan)
+    if (index === undefined) return sizeOf(this.byteLength, says, plan)
     const number = this.plan.entries[index]!
     const value = this.#valueOf(number) as number | undefined
     // It is `none`
     if (value === undefined) return undefined
     const settled = this.#settled
     if (settled === undefined) return sizeOf(value, says, plan)
+    if (made === null && !this.#isKnown(number)) {
+      const what = says === "to" ? "size" : says
+      throw new RangeError(
+        `${nameOf(plan)} does not say its ${what}, so ${nameOf(number.plan)} must be given`,
+      )
+    }
     const canSay = (says !== "at" && says !== "stride") || !this.#isKnown(number)
-    const known = sizeOf(made !== undefined && canSay ? made : value, says, plan)
+    const known = sizeOf(made != null && canSay ? made : value, says, plan)
     if (known !== value) {
       const own = this.parts[index]!.plan ?? number.plan
       if (settled.has(index)) {
@@ -569,11 +569,12 @@ class Layout implements StructFrame {
     const left = this.#left(at)
     if (ends === undefined) return placeSized(plan, this, at, left, undefined, own, scope)
     const from = ends.says === "to" ? 0 : at
-    if (own === undefined || !isMade) {
-      const size = this.#number(e, ends, plan)! + from - at
+    const fitted = own && isMade ? plan.shape(FITTING, own, scope) : undefined
+    if (fitted === undefined || fitted.takesRest) {
+      const size = this.#number(e, ends, plan, fitted && null)! + from - at
       return placeSized(plan, this, at, left, sizeOf(size, "size", plan), own, scope)
     }
-    let part = placeSized(plan, this, at, left, FITTING, own, scope)
+    let part = plan.place(this, at, left, fitted, own)
     const whole = roundUp(part.end - from, e.align ?? 1)
     if (whole !== part.end - from) {
       part = placeSized(plan, this, at, left, from + whole - at, own, scope)

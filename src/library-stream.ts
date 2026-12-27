@@ -145,7 +145,7 @@ export class StreamReader {
    *
    * @throws {RangeError} If the rest is not exactly one, or is larger than `maxSize`
    */
-  async readRest<T extends Viewable>(type: T): Promise<Viewed<T>> {
+  async readRest<T extends Omit<Viewable, "measure">>(type: T): Promise<Viewed<T>> {
     await this.#fill(this.#maxSize + 1)
     if (this.#maxSize < this.#bytes.length) {
       throw new RangeError(`The rest is more than the ${this.#maxSize} bytes that are read at most`)

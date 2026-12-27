@@ -193,12 +193,11 @@ export interface ValueWriter<Value> {
    *   `target`. Then nothing is written.
    */
   write(target: StructSource, value: Value): void
-  /**
-   * The bytes of a value: as `write` does, but new
-   *
-   * @param size Its size, for one that does not say where it ends
-   */
-  encode(value: Value, size?: number): Uint8Array<ArrayBuffer>
+}
+/** Makes the bytes of a value of a type, which has to say how many those are */
+export interface ValueEncoder<Value> {
+  /** The bytes of a value: as `write` does, but new */
+  encode(value: Value): Uint8Array<ArrayBuffer>
 }
 
 /** Says how large something is */
@@ -243,11 +242,14 @@ export interface Viewer<View> extends Measurer {
  *   }
  *   new Point(bytes).norm
  */
-export interface StructClass<View> extends Measurer {
+export interface StructClass<View> {
   /** The same as `view`: see `Viewer` */
   new (source: StructSource): View
   readonly prototype: View
   view<T>(this: new (source: StructSource) => T, source: StructSource): T
+}
+/** What a struct type has if it says itself where it ends */
+interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
   viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
   /**
    * A view of a new struct, with what `values` has and constants written, and the rest 0. Fill that
@@ -255,24 +257,38 @@ export interface StructClass<View> extends Measurer {
    *
    * @param values What its fields hold, by name, as `write` takes them. Numbers that say where
    *   others are should be here: a view does not look at them again.
-   * @param size Its size, for one that does not say where it ends
    * @throws {TypeError} If `values` has a field that there is not
    * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
    */
+  alloc<T>(this: new (source: StructSource) => T, values?: Assignable<NoInfer<View>>): T
+}
+/**
+ * What an open one has: its size is for something outside it to say, so it cannot be found in bytes
+ * that hold more, or made from a value alone
+ */
+interface OpenClass<View> {
+  /** As that of a struct that is not open, of `size` bytes */
   alloc<T>(
     this: new (source: StructSource) => T,
-    values?: Assignable<NoInfer<View>>,
-    size?: number,
+    values: Assignable<NoInfer<View>> | undefined,
+    size: number,
   ): T
 }
 
 type Values<View> = ValueReader<Plain<View>> & ValueWriter<Assignable<View>>
-type ListType<D extends Kind> = Type<D> & Viewer<D["reads"]> & Values<D["reads"]>
+type ListType<D extends Kind> = Type<D> &
+  Viewer<D["reads"]> &
+  Values<D["reads"]> &
+  ValueEncoder<Assignable<D["reads"]>>
 export type ArrayType<Item> = ListType<ArrayOf<Item>>
 export type SequenceType<Item> = ListType<SequenceOf<Item>>
-export type StructType<F, O = {}> = Type<StructOf<F, O>> &
+/** @template Open Whether it is `open`, as it is too if it has fields that are `optional` */
+export type StructType<F, O = {}, Open = false> = Type<StructOf<F, O>> &
   StructClass<StructView<F, O>> &
-  Values<StructView<F, O>>
+  Values<StructView<F, O>> &
+  ([Open, keyof O] extends [false, never]
+    ? ClosedClass<StructView<F, O>>
+    : OpenClass<StructView<F, O>>)
 
 // ---------------------------------------------------------------------------------------------
 // Basic types
@@ -381,7 +397,7 @@ export const sequence = <T extends AnyType>(
 
 type FieldGroup = { readonly [name: string]: AnyField }
 /** What declares a struct */
-interface StructDeclaration<F, O> {
+interface StructDeclaration<F, O, Open> {
   /**
    * Its fields, by name: each starts where the one written before it ends, unless it has an `at`.
    * They can overlap, and bytes that are in none are left alone.
@@ -394,8 +410,11 @@ interface StructDeclaration<F, O> {
   readonly optional?: O
   /** Its size in bytes, if that is not where the last field ends */
   readonly size?: number
-  /** Whether it ends where its place does, and can hold more than its fields */
-  readonly open?: boolean
+  /**
+   * Whether it ends where its place does, and can hold more than its fields. What takes such a
+   * struct must say its size.
+   */
+  readonly open?: Open
   readonly finish?: Finish<F, O>
 }
 /** Gives what fields should hold, by name: `undefined` for one that is wrong anyway */
@@ -490,17 +509,25 @@ export interface FieldMaker {
  * @throws {TypeError} If nothing says the size of a field
  * @throws {RangeError} If a field goes past the end of the struct
  */
-export function struct<const F extends FieldGroup, const O extends FieldGroup = {}>(
-  declare: (e: FieldMaker) => Omit<StructDeclaration<F, O>, "finish"> & { readonly finish?: never },
+export function struct<
+  const F extends FieldGroup,
+  const O extends FieldGroup = {},
+  const Open extends boolean = false,
+>(
+  declare: (
+    e: FieldMaker,
+  ) => Omit<StructDeclaration<F, O, Open>, "finish"> & { readonly finish?: never },
   // Apart, since TypeScript knows the fields only once it is through with `declare`
   options?: {
     // Of any fields, for a function that is declared elsewhere: TypeScript looks at that first
     readonly finish?: string extends keyof F ? (view: any, bytes: Uint8Array) => any : Finish<F, O>
   },
-): StructType<F, O>
-export function struct<const F extends FieldGroup, const O extends FieldGroup = {}>(
-  declaration: StructDeclaration<F, O>,
-): StructType<F, O>
+): StructType<F, O, Open>
+export function struct<
+  const F extends FieldGroup,
+  const O extends FieldGroup = {},
+  const Open extends boolean = false,
+>(declaration: StructDeclaration<F, O, Open>): StructType<F, O, Open>
 export function struct(
   declaration: StructOptions | ((e: FieldMaker) => StructOptions),
   options?: Pick<StructOptions, "finish">,
@@ -524,20 +551,24 @@ export function struct(
     view(this: typeof View, from: StructSource) {
       return new this(from)
     },
-    viewPrefix(this: typeof View, from: StructSource) {
-      const { dataView, byteOffset, byteLength } = locate(plan, from, false)
-      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
-    },
     // In place of Struct's, which takes a size
     alloc(this: typeof View, values?: object, size?: number) {
       return new this(allocate(plan, values, size, false))
     },
+    viewPrefix(this: typeof View, from: StructSource) {
+      const { dataView, byteOffset, byteLength } = locate(plan, from, false)
+      return new this({ buffer: dataView.buffer, byteOffset, byteLength })
+    },
   }
   for (const key of Reflect.ownKeys(own)) {
+    if (plan.isOpen && NEEDS_END.has(key)) continue
     Object.defineProperty(View, key, { value: own[key as "view"], configurable: true })
   }
   return View
 }
+
+/** What only a struct that says where it ends has */
+const NEEDS_END: ReadonlySet<unknown> = new Set(["encode", "measure", "viewPrefix"])
 
 /** What makes the fields of one struct */
 const makerOf = (owner: object): FieldMaker =>
@@ -613,7 +644,7 @@ function regionOf(source: StructSource): Struct {
   return new Struct("buffer" in source ? source : { buffer: source })
 }
 
-interface Offered extends Viewer<Struct>, ValueWriter<unknown> {
+interface Offered extends Viewer<Struct>, ValueWriter<unknown>, ValueEncoder<unknown> {
   read(source: StructSource): any
 }
 
@@ -639,6 +670,6 @@ function offersOf(plan: ViewedPlan): Offered {
       const bytes = structBytes(regionOf(target))
       bytes.set(allocate(plan, value, bytes.length, true))
     },
-    encode: (value: unknown, size?: number) => allocate(plan, value, size, true),
+    encode: (value: unknown) => allocate(plan, value, undefined, true),
   }
 }

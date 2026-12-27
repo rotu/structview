@@ -121,7 +121,7 @@ export class SequencePlan extends ViewedPlan {
   protected number(
     says: "length" | "stride",
     scope: Scope | undefined,
-    made: number | undefined,
+    made: number | null | undefined,
   ): number | undefined {
     const number = this.said[says]
     if (typeof number !== "object") return number
@@ -282,8 +282,10 @@ export class ArrayPlan extends SequencePlan {
     scope: Scope | undefined,
   ): number | undefined {
     if (typeof this.said.stride !== "object") return this.said.stride
-    const { size } = first === undefined ? item : this.item.shape(FITTING, first, scope)
-    return this.number("stride", scope, size === FITTING ? undefined : size)
+    // That of the first will do, since one that does not fit is an error
+    const made =
+      first === undefined ? item.size : (this.item.shape(FITTING, first, scope).size ?? null)
+    return this.number("stride", scope, made)
   }
 
   override endOf({ byteLength }: ListFrame): number {
