@@ -35,7 +35,7 @@ const { Header, Message, Messages, Pair, Rest } = namespace(
       Message,
       Messages: sequence(Message),
       Pair: array(u8, { length: 2 }),
-      Rest: struct((e) => ({ open: true, fields: { all: e.field(bytes, { to: e.space }) } })),
+      Rest: struct((e) => ({ fields: { all: e.rest(bytes) } })),
     }
   },
 )

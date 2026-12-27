@@ -41,7 +41,6 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
           name: e.field(cstring, { size: 4 }),
           raw: e.field(bytes, { size: 2 }),
         },
-        optional: { more: u8 },
       }
     })
     const Packet = struct({
@@ -69,7 +68,6 @@ const values = {
   tags: [6, 7],
   name: "hi",
   raw: new Uint8Array([0xaa, 0xbb]),
-  more: undefined,
 }
 
 /** A class with a length that stays writable, a nested struct, a computed field, and a getter */
@@ -109,7 +107,6 @@ describe("toObject", () => {
       tags: number[]
       name: string
       raw: Uint8Array
-      more: number | undefined
     }>()
     expectTypeOf(shape).toEqualTypeOf<Plain<InstanceType<typeof Shape>>>()
   })
@@ -155,7 +152,7 @@ describe("toObject", () => {
 
 describe("assign", () => {
   test("writes what toObject gives, and gives back the struct", () => {
-    const shape = Shape.alloc({ count: 2 }, bytes.length)
+    const shape = Shape.alloc({ count: 2 })
     expect(assign(shape, values)).toBe(shape)
     expect(structBytes(shape)).toEqual(bytes)
     assign(shape, toObject(shape))
@@ -204,8 +201,6 @@ describe("assign", () => {
     expect(() => assign(shape, { orgin: { x: 1 } })).toThrow(/orgin is not a member/)
     // @ts-expect-error a nested one is named by its path
     expect(() => assign(shape, { points: [{}, { z: 1 }] })).toThrow(/^points\.1\.z is not a member/)
-    // more is optional, and the bytes are too short for it
-    expect(() => assign(shape, { more: 1 })).toThrow(RangeError)
     // @ts-expect-error not an object
     expect(() => assign(shape, 3)).toThrow(TypeError)
   })

@@ -90,7 +90,8 @@ export abstract class ViewedPlan extends Plan {
     filling?: Filling,
   ): Frame
   protected abstract makeViews(): ViewType
-  protected abstract expectedIn(frame: Frame, prefix: string): Iterable<Expected>
+  /** @param frame One that `frame` gave */
+  abstract expectedIn(frame: Frame, prefix: string): Iterable<Expected>
 
   get views(): ViewType {
     return (this.id.views ??= this.makeViews())

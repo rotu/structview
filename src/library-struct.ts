@@ -9,6 +9,7 @@ import { DATAVIEW as importedDATAVIEW, OFFSET as importedOFFSET } from "./intern
 import { BasicPlan, NONE } from "./library-basic.ts"
 import {
   checkAlign,
+  checkHeld,
   FIELD,
   fillingFor,
   FITTING,
@@ -28,9 +29,10 @@ import {
   type FieldInfo,
   type Filling,
   type Frame,
+  type Found,
+  type Held,
   type Hook,
   type Link,
-  type Owner,
   type Params,
   type Part,
   type Scope,
@@ -117,11 +119,6 @@ export function fieldOf(
   }
 }
 
-/** Made for each struct that is given a function */
-export class StructOwner implements Owner {
-  readonly space: FieldInfo<number> = { plan: new BasicPlan(NONE), owner: this }
-}
-
 /** In place of a type that is chosen: nothing is known of it */
 class UnknownPlan extends BasicPlan {
   override settle(): void {}
@@ -133,7 +130,7 @@ class UnknownPlan extends BasicPlan {
   }
 }
 /** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook, owner: Owner): FieldInfo<unknown> => ({
+export const chosenInfo = (choose: Hook, owner: object): FieldInfo<unknown> => ({
   plan: new UnknownPlan(NONE),
   choose,
   owner,
@@ -143,8 +140,6 @@ export const chosenInfo = (choose: Hook, owner: Owner): FieldInfo<unknown> => ({
 interface Entry extends FieldInfo<unknown> {
   readonly name: string
   readonly index: number
-  /** Whether the struct can end before it */
-  readonly isOptional: boolean
   /** What it was declared as, which others mean it by */
   readonly info: FieldInfo<unknown>
   /** What other fields say of it, or of what is in it */
@@ -158,9 +153,7 @@ export interface FieldsInfo {
 /** What declares a struct */
 export interface StructOptions {
   readonly fields: FieldsInfo
-  readonly optional?: FieldsInfo | undefined
   readonly size?: number | undefined
-  readonly open?: boolean | undefined
   readonly finish?: Hook | undefined
 }
 
@@ -169,8 +162,12 @@ export interface StructOptions {
 
 export interface StructFrame extends Frame {
   readonly plan: StructPlan
-  /** Its fields: `undefined` for one that is not there */
-  readonly parts: readonly (Part | undefined)[]
+  /** Its fields */
+  readonly parts: readonly Part[]
+}
+export interface StructShape extends Shape {
+  /** The struct that a branch of a union is in */
+  readonly scope: Scope | undefined
 }
 
 export class StructPlan extends ViewedPlan {
@@ -178,71 +175,85 @@ export class StructPlan extends ViewedPlan {
   readonly entries: readonly Entry[]
   /** Where each field is, if that is the same in every struct */
   readonly extents: readonly Extent[] | undefined
-  /** Whether it ends where its place does, whatever its fields take of that */
-  readonly isOpen: boolean
+  /** The last field, if it takes what the others leave, so that something must say how much */
+  readonly rest: Entry | undefined
   readonly finish: Hook | undefined
   /** What its fields were made for */
-  readonly owner: Owner | undefined
+  readonly owner: object | undefined
+  /** Whether it is a branch of a union, whose fields can be those of the struct that is in */
+  readonly isBranch: boolean
   readonly expects: boolean
+  override readonly links: readonly Link[]
+  override readonly holds: readonly Held[]
   fixedSize: number | undefined
   protected get takes(): readonly (keyof Params)[] {
     return ["size"]
   }
 
   /** @param owner For one that is given a function: what its fields were made for */
-  constructor({ fields, optional, size, open, finish }: StructOptions, owner?: Owner) {
+  constructor({ fields, size, finish }: StructOptions, owner?: object, isBranch: boolean = false) {
     super()
-    const isOpen = open === true || Object.keys(optional ?? {}).length > 0
-    if (isOpen && size !== undefined) throw new TypeError("A struct with a size is not open")
-    const declare = (group: FieldsInfo, isOptional: boolean) =>
-      Object.entries(group).map(([name, field]) => ({
-        name,
-        info: infoOf(name, field),
-        isOptional,
-      }))
-    const declared = [...declare(fields, false), ...declare(optional ?? {}, true)]
-    for (const { name, info, isOptional } of declared) {
-      if (isOptional && name in fields) throw new TypeError(`There are two fields ${name}`)
-      if (info.owner === undefined) continue
-      if (info.owner !== owner || info === info.owner.space) {
+    const declared = Object.entries(fields).map(([name, field]) => ({
+      name,
+      info: infoOf(name, field),
+    }))
+    const holds = declared.flatMap(({ name, info }): readonly Held[] => [
+      ...(info.owner === undefined ? [] : [{ name, info }]),
+      ...info.plan.holds,
+    ])
+    for (const { name, info } of holds) {
+      if (!isBranch && info.owner !== owner) {
         throw new TypeError(`${name} is a field that was made for another struct`)
       }
-      const first = declared.find((other) => other.info === info)!
-      if (first.name !== name) throw new TypeError(`${name} is the same field as ${first.name}`)
     }
+    checkHeld(holds)
     /** Where the last field ends, if that is always the same */
     let last: number | undefined = 0
-    const entries = declared.map(({ name, info, isOptional }, index): Entry => {
-      const { choose, align } = info
+    const outer: Link[] = []
+    const entries = declared.map(({ name, info }, index): Entry => {
+      const { choose, align, isRest } = info
       // JavaScript puts these first, wherever they are written
       if (info.at === undefined && /^(0|[1-9]\d*)$/.test(name)) {
         throw new TypeError(`${name} is a number, so its order is lost`)
       }
+      if (isRest === true && (size !== undefined || index < declared.length - 1)) {
+        throw new TypeError(
+          `${name} is the rest of its struct, so it must be last, and the struct has no size of its own`,
+        )
+      }
+      // It would not be plain what it is from the start of: the struct that it is for, or the branch
+      const isPlaced = info.at !== undefined || info.links?.some(({ says }) => says !== "size")
+      if (isBranch && info.owner !== undefined && isPlaced === true) {
+        throw new TypeError(`${name} is in a union, so it cannot say where it is`)
+      }
       // What depends on another field is not placed before that is read
       const links = [...(info.links ?? []), ...info.plan.links]
-      for (const link of links) indexIn(declared, index, link, owner)
-      const isFree = choose !== undefined || links.length > 0
+      for (const link of links) {
+        if (indexIn(declared, index, link, owner, isBranch) === undefined) outer.push(link)
+      }
+      const isFree = choose !== undefined || links.length > 0 || info.plan.isLocal
       const at: number | undefined = isFree ? undefined : (info.at ?? last)
       const { fixedSize } = info.plan
       const isKnown = at !== undefined && fixedSize !== undefined
       last = isKnown ? at + fixedSize : undefined
       const plan = info.plan.as({ name, struct: this.id })
-      if (!isOpen && size === undefined && links.some(({ number }) => number === owner?.space)) {
-        throw new TypeError(`${name} depends on the size of its struct, which must be open`)
-      }
-      return { name, index, isOptional, at, choose, align, info, plan, links }
+      return { name, index, at, choose, align, isRest, info, plan, links }
     })
     const extents = entries.flatMap(({ at, plan: { fixedSize } }) => {
       if (at === undefined || fixedSize === undefined) return []
       return { at, size: fixedSize, end: at + fixedSize }
     })
+    const rest = entries.find((e) => e.isRest)
     this.entries = entries
     this.extents = extents.length === entries.length ? extents : undefined
-    this.isOpen = isOpen
+    this.rest = rest
     this.finish = finish
     this.owner = owner
+    this.isBranch = isBranch
+    this.links = outer
+    this.holds = isBranch ? holds : []
     this.expects = finish !== undefined || entries.some((e) => e.plan.expects)
-    this.fixedSize = isOpen ? undefined : (size ?? last)
+    this.fixedSize = rest === undefined ? (size ?? last) : undefined
     if (size !== undefined) sizeOf(size, "size", this)
     for (const e of entries) checkField(e, this)
   }
@@ -250,46 +261,57 @@ export class StructPlan extends ViewedPlan {
   protected settle(): void {
     const { size } = this.said
     if (size === this.fixedSize) return
-    if (!this.isOpen) {
+    if (this.rest === undefined) {
       throw new TypeError(`${nameOf(this)} says itself where it ends, so it does not take a size`)
     }
     this.fixedSize = size
   }
 
   get takesRest(): boolean {
-    return this.isOpen && this.fixedSize === undefined
+    return this.rest !== undefined && this.fixedSize === undefined
   }
 
-  shape(given?: number): Shape {
-    // What it is made from does not say how large an open one is
-    const isGiven = this.isOpen && given !== FITTING
-    const size = this.fixedSize ?? (isGiven ? given : undefined)
-    return { size, takesRest: this.isOpen && size === undefined }
+  shape(given?: number, filling?: Filling, scope?: Scope): StructShape {
+    const { rest } = this
+    const size = this.fixedSize ?? (given === FITTING || rest === undefined ? undefined : given)
+    const isFitting = given === FITTING && filling !== undefined && this.saysRest(filling)
+    return {
+      size,
+      takesRest: this.takesRest && size === undefined && !isFitting,
+      scope: this.isBranch ? scope : undefined,
+    }
+  }
+  /** Whether what it is made from says how large its last field is */
+  private saysRest(filling: Filling): boolean {
+    if (this.rest === undefined) return true
+    const { name, plan, choose, links } = this.rest
+    const own = fillingFor(filling, name)
+    if (own.values === undefined) return false
+    // If other fields say what it is, that is found when it has its place
+    return choose !== undefined || links.length > 0 || !plan.shape(FITTING, own).takesRest
   }
 
   protected frame(
     dataView: DataView,
     byteOffset: number,
     most: number,
-    { size, takesRest }: Shape,
+    { size, takesRest, scope }: StructShape,
     filling?: Filling,
   ): StructFrame {
     if (takesRest) throwNoEnd(this)
     if (size !== undefined && most < size) throwTooShort(this, size, most)
     const { extents } = this
     if (extents !== undefined && filling === undefined) {
-      const byteLength = size ?? most
-      const isShort = this.isOpen && extents.some(({ end }) => byteLength < end)
-      if (!isShort) return { plan: this, dataView, byteOffset, byteLength, parts: extents }
+      return { plan: this, dataView, byteOffset, byteLength: size!, parts: extents }
     }
-    return new Layout(this, dataView, byteOffset, size, most, filling).run()
+    return new Layout(this, dataView, byteOffset, size, most, scope, filling).run()
   }
 
-  protected *expectedIn(frame: StructFrame, prefix: string): Generator<Expected> {
+  *expectedIn(frame: StructFrame, prefix: string): Generator<Expected> {
     const { parts } = frame
     for (const { name, index, plan } of this.entries) {
-      const part = parts[index]
-      if (part !== undefined) yield* (part.plan ?? plan).expected(frame, part, prefix + name)
+      const part = parts[index]!
+      yield* (part.plan ?? plan).expected(frame, part, prefix + name)
     }
     if (this.finish === undefined) return
     const view = this.views.make(frame)
@@ -333,7 +355,7 @@ function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo<
 
 /**
  * Which field a number is, that another takes, or something in its type: it must be before that in
- * the same struct. `undefined` for the size of that.
+ * the same struct. `undefined` if it is not in a branch of a union, but in what that is in.
  *
  * @param owner What the fields of that struct were made for
  */
@@ -341,28 +363,34 @@ function indexIn(
   fields: readonly Pick<Entry, "name" | "info">[],
   index: number,
   { says, number }: Link,
-  owner: Owner | undefined,
+  owner: object | undefined,
+  isBranch: boolean,
 ): number | undefined {
   const { name } = fields[index]!
-  if (number.owner === undefined || number.owner !== owner) {
+  if (number.owner === undefined || (!isBranch && number.owner !== owner)) {
     throw new TypeError(
       `The ${says} of ${name} is a field that was not made by the "e" of the same struct`,
     )
   }
-  if (number === number.owner.space) return undefined
   const from = fields.findIndex((other) => other.info === number)
-  if (from < 0) throw new TypeError(`The ${says} of ${name} is a field that is not in its struct`)
+  if (from < 0) {
+    if (isBranch) return undefined
+    throw new TypeError(`The ${says} of ${name} is a field that is not in its struct`)
+  }
   if (index < from) {
     throw new TypeError(`${name} must be after ${fields[from]!.name}, which is read first`)
   }
   return from
 }
 
-function checkField({ plan, at, isOptional, links, choose }: Entry, struct: StructPlan): void {
+function checkField({ plan, at, links, choose, isRest }: Entry, struct: StructPlan): void {
   const saysSize = links.some(({ says }) => says === "size" || says === "to")
-  if (plan.takesRest && !saysSize && choose === undefined) throwNoSize(plan)
-  if (isOptional && (links.length > 0 || plan.fixedSize === undefined)) {
-    throw new TypeError(`${nameOf(plan)} is optional, so its size must always be the same`)
+  if (isRest === true) {
+    if (choose === undefined && !plan.takesRest) {
+      throw new TypeError(`${nameOf(plan)} says itself where it ends, so it is not the rest`)
+    }
+  } else if (plan.takesRest && !saysSize && choose === undefined) {
+    throw new TypeError(`${nameOf(plan)} does not say where it ends: give it a size`)
   }
   if (at === undefined) return
   sizeOf(at, "offset", plan)
@@ -370,10 +398,6 @@ function checkField({ plan, at, isOptional, links, choose }: Entry, struct: Stru
   if (struct.fixedSize !== undefined && struct.fixedSize < end) {
     throw new RangeError(`${nameOf(plan)} ends at ${end}, but its struct at ${struct.fixedSize}`)
   }
-}
-
-function throwNoSize(plan: Plan): never {
-  throw new TypeError(`${nameOf(plan)} does not say where it ends: give it a size`)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -386,9 +410,11 @@ class Layout implements StructFrame {
   readonly byteOffset: number
   /** Until all its fields have a place, the most that it can be */
   byteLength: number
-  readonly parts: (Part | undefined)[] = []
+  readonly parts: Part[] = []
   readonly #size: number | undefined
   readonly #filling: Filling | undefined
+  /** The struct that a branch of a union is in */
+  readonly #outer: Scope | undefined
   /** Which numbers something went by, in one that is being made, so that they cannot change */
   readonly #settled: Set<number> | undefined
 
@@ -398,6 +424,7 @@ class Layout implements StructFrame {
     byteOffset: number,
     size: number | undefined,
     most: number,
+    outer: Scope | undefined,
     filling: Filling | undefined,
   ) {
     this.plan = plan
@@ -405,42 +432,31 @@ class Layout implements StructFrame {
     this.byteOffset = byteOffset
     this.byteLength = size ?? most
     this.#size = size
+    this.#outer = outer
     this.#filling = filling
     this.#settled = filling && new Set()
   }
 
   run(): StructFrame {
-    const { plan: struct, parts, byteLength } = this
+    const { plan: struct, parts } = this
     const { entries, extents } = struct
-    const filling = this.#filling
-    const size = this.#size
-    if (filling !== undefined) checkMembers(struct, filling)
+    if (this.#filling !== undefined) checkMembers(struct, this.#filling)
     let end = 0
-    /** Whether the struct ends before an optional field, and so before those after it */
-    let isCut = false
     for (const e of entries) {
-      const { index, at = end, isOptional, choose } = e
-      isCut ||= isOptional && byteLength < at + e.plan.fixedSize!
-      if (isCut) {
-        parts.push(undefined)
-        continue
-      }
-      const plan = choose === undefined ? e.plan : this.#choose(e)
+      const plan = e.choose === undefined ? e.plan : this.#choose(e)
       const part = this.#place(e, plan, end)
-      parts.push(choose === undefined ? part : { ...part, plan })
+      parts.push(e.choose === undefined ? part : { ...part, plan })
       // One that is always the same is not for what it is said of to change
-      if (plan.expects) this.#settled?.add(index)
+      if (plan.expects) this.#settled?.add(e.index)
       ;({ end } = part)
     }
-    this.byteLength = size ?? end
-    for (const e of entries) {
-      const part = parts[e.index]
-      if (part === undefined && this.#isGiven(e)) {
-        throw new RangeError(`${inside(filling!.path, e.name)} is not in this struct`)
-      }
-      if (extents !== undefined || part === undefined || part.end <= this.byteLength) continue
+    this.byteLength = this.#size ?? end
+    if (extents !== undefined) return this
+    for (const { plan, index } of entries) {
+      const part = parts[index]!
+      if (part.end <= this.byteLength) continue
       throw new RangeError(
-        `${nameOf(e.plan)} ends at ${part.end}, but ${nameOf(struct)} at ${this.byteLength}`,
+        `${nameOf(plan)} ends at ${part.end}, but ${nameOf(struct)} at ${this.byteLength}`,
       )
     }
     return this
@@ -463,35 +479,44 @@ class Layout implements StructFrame {
 
   /** The type of a field that is chosen for each struct */
   #choose(e: Entry): Plan {
-    const { entries } = this.plan
-    const type = e.choose!((field: { readonly [FIELD]: FieldInfo<unknown> }) => {
-      const info = field[FIELD]
-      if (info === this.plan.owner?.space) return this.byteLength
-      const number = entries.find((other) => other.info === info)
-      if (number === undefined) {
-        throw new TypeError(`${nameOf(e.plan)} depends on a field that is not in its struct`)
-      }
-      const { index, name } = number
-      if (this.parts[index] === undefined) {
-        throw new TypeError(`${nameOf(e.plan)} depends on ${name}, which is not before it`)
-      }
-      // It is written with what it is said of, so that must be there
-      const isWaiting = (other: Entry) =>
-        this.parts[other.index] === undefined && other.links.some((link) => link.number === info)
-      if (this.#filling !== undefined && !this.#isKnown(number) && entries.some(isWaiting)) {
-        throw new TypeError(
-          `${nameOf(e.plan)} depends on ${name}, which is not known before what it is said of`,
-        )
-      }
-      this.#settled?.add(index)
-      return this.#valueOf(number)
-    }) as { readonly [TYPE]?: unknown; readonly [FIELD]: { readonly plan: Plan } } | undefined
+    const type = e.choose!((field: { readonly [FIELD]: FieldInfo<unknown> }) =>
+      this.#ask(e, field[FIELD]),
+    ) as { readonly [TYPE]?: unknown; readonly [FIELD]: { readonly plan: Plan } } | undefined
     if (type?.[TYPE] !== true) throw new TypeError(`${nameOf(e.plan)} was not given a type`)
     return type[FIELD].plan.as(e.plan.field!)
+  }
+  /** What a field holds, that `e` or something in it depends on */
+  #ask(e: Entry, info: FieldInfo<unknown>): unknown {
+    const { entries } = this.plan
+    const number = entries.find((other) => other.info === info)
+    if (number === undefined) {
+      if (this.#outer !== undefined) return this.#outer.ask(info)
+      throw new TypeError(`${nameOf(e.plan)} depends on a field that is not in its struct`)
+    }
+    const { index, name } = number
+    if (this.parts[index] === undefined) {
+      throw new TypeError(`${nameOf(e.plan)} depends on ${name}, which is not before it`)
+    }
+    // It is written with what it is said of, so that must be there
+    const isWaiting = (other: Entry) =>
+      this.parts[other.index] === undefined && other.links.some((link) => link.number === info)
+    if (this.#filling !== undefined && !this.#isKnown(number) && entries.some(isWaiting)) {
+      throw new TypeError(
+        `${nameOf(e.plan)} depends on ${name}, which is not known before what it is said of`,
+      )
+    }
+    this.#settled?.add(index)
+    return this.#valueOf(number)
   }
 
   #isKnown(number: Entry): boolean {
     return this.#settled?.has(number.index) === true || this.#isGiven(number)
+  }
+
+  #find(info: FieldInfo<unknown>): Found {
+    const number = this.plan.entries.find((other) => other.info === info)
+    if (number === undefined) return this.#outer!.find(info)
+    return { value: this.#valueOf(number), isKnown: this.#isKnown(number) }
   }
 
   /**
@@ -502,9 +527,15 @@ class Layout implements StructFrame {
    */
   #number(e: Entry, link: Link, plan: Plan, made?: number | null): number | undefined {
     const { says } = link
-    const index = indexIn(this.plan.entries, e.index, link, this.plan.owner)
-    if (index === undefined) return sizeOf(this.byteLength, says, plan)
-    const number = this.plan.entries[index]!
+    const { entries, owner, isBranch } = this.plan
+    const index = indexIn(entries, e.index, link, owner, isBranch)
+    if (index === undefined) {
+      if (this.#outer !== undefined) return this.#outer.number(link, plan, made)
+      throw new TypeError(
+        `${nameOf(plan)} depends on a field of a struct, so it is only for that struct`,
+      )
+    }
+    const number = entries[index]!
     const value = this.#valueOf(number) as number | undefined
     // It is `none`
     if (value === undefined) return undefined
@@ -541,10 +572,19 @@ class Layout implements StructFrame {
   #place(e: Entry, plan: Plan, end: number): Part {
     const own = this.#filling && fillingFor(this.#filling, e.name)
     let at = e.info.at ?? end
-    if (e.links.length === 0 && e.choose === undefined) {
+    if (e.links.length === 0 && e.choose === undefined && !e.isRest && !plan.isLocal) {
       return plan.place(this, at, this.#left(at), plan.shape(), own)
     }
-    const scope: Scope = { number: (link, of, made) => this.#number(e, link, of, made) }
+    const scope: Scope = {
+      number: (link, of, made) => this.#number(e, link, of, made),
+      ask: (info) => this.#ask(e, info),
+      find: (info) => this.#find(info),
+    }
+    if (e.isRest) {
+      const left = this.#left(at)
+      if (this.#size !== undefined) return placeSized(plan, this, at, left, left, own, scope)
+      return plan.place(this, at, left, plan.shape(FITTING, own, scope), own)
+    }
     /** Which number says how large it is, or where it ends, if one that is there does */
     let ends: Link | undefined
     /** Whether that is written, from how large it is */
@@ -559,10 +599,10 @@ class Layout implements StructFrame {
         }
         at = start ?? at
       } else {
-        const number = this.plan.entries.find(({ info }) => info === link.number)
-        if (number !== undefined && this.#valueOf(number) === undefined) continue
+        const { value, isKnown } = this.#find(link.number)
+        if (value === undefined) continue
         ends = link
-        isMade = number !== undefined && (this.#isGiven(e) || !this.#isKnown(number))
+        isMade = this.#isGiven(e) || !isKnown
       }
     }
     const left = this.#left(at)
@@ -602,29 +642,22 @@ function memberOf({
   name,
   index,
   at,
-  isOptional,
   choose,
   plan,
 }: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
-  if (
-    at !== undefined &&
-    !isOptional &&
-    plan.fixedSize !== undefined &&
-    plan instanceof BasicPlan
-  ) {
+  if (at !== undefined && plan.fixedSize !== undefined && plan instanceof BasicPlan) {
     return fixedMember(plan.type, plan.isSettable, { at, size: plan.fixedSize }, DATAVIEW, OFFSET)
   }
   return {
     get() {
       const frame = this[FRAME]
-      const part = frame.parts[index]
-      return part && (part.plan ?? plan).get(frame, part)
+      const part = frame.parts[index]!
+      return (part.plan ?? plan).get(frame, part)
     },
     ...((plan.isSettable || choose !== undefined) && {
       set(value: unknown) {
         const frame = this[FRAME]
-        const part = frame.parts[index]
-        if (part === undefined) throw new RangeError(`${name} is not in this struct`)
+        const part = frame.parts[index]!
         ;(part.plan ?? plan).set(frame, part, value, name)
       },
     }),
