@@ -90,7 +90,6 @@ Another combinator is an ordinary function that takes types and gives one.
   | nothing | where the last field written does | most structs |
   | `size: 8` | always there | one with a hole at the end, or whose fields overlap |
   | `e.rest(bytes)`, as the last field | where its place does | one that ends with whatever is left |
-  | `e.optional(field)` | where its place does | one whose size says which fields it has |
 
 - **Bytes after the end are not the struct's,** and are an error if its place is larger. One that is to hold more than its fields, such as those of a later version, says so with a [`rest`](#the-rest-of-a-struct).
 - **Fields can overlap, and there can be holes, at the end too.** Nothing needs a field for padding, and a format of which only a part is known can be written down as it is. So a field that should have moved when another grew, and did not, is not caught. Where fields overlap, writing one changes the others.
@@ -221,44 +220,6 @@ const Message = struct((e) => {
 - **Nothing is kept,** so each `view.block` looks again. To read much of one, keep it in a variable.
 - **Writing goes the other way.** What is given says how large a field is, and that is written in the number that says so. What cannot be read is not made, so all of it is looked at, but for fields in parallel.
 
-### Optional fields
-
-In some formats, the size of a block is all that says which fields it has:
-
-```ts
-const Profile = struct((e) => ({
-  fields: { id: u8, angle: e.optional(u16), gain: e.optional(u8) },
-}))
-const Block = struct((e) => {
-  const size = e.field(u8)
-  return { fields: { size, profile: e.field(Profile, { size }) } }
-})
-Block.read(bytes) // { size: 3, profile: { id: 7, angle: 90, gain: undefined } }
-Block.encode({ profile: { id: 7, angle: 90 } }) // the size is written: 3
-```
-
-- **It is `undefined` if it would end after the struct does.** That is about the view, and not the layout: a field has its place, whether it is there or not. So a small one is never taken to be where a large one does not fit.
-- **Such a struct does not say where it ends,** so what is said above of one with a rest is so for it too.
-- **`check` tells if the size fits.** Reading does not mind a field that is cut off, or bytes after the last. `check` reports the struct for them.
-- **To keep them, end with a rest:** `more: e.rest(bytes)`. It starts after the last field that is there.
-- **A field that says its size is written from what it is given.** The struct ends after the last of that, and any field before it is there too, as 0. But a size that is given itself is used, since there can be more than what is known.
-- **It works in parallel.** Here there is a heading if there is space for one before the results, and then there are `results` too:
-
-  ```ts
-  const Profile = struct((e) => {
-    const count = e.field(u16)
-    const plain = e.field(array(u16, { length: count }))
-    const heading = e.field(f32)
-    const results = e.field(array(u16, { length: count }))
-    e.layout(e.seq(count, e.par(plain, e.seq(heading, results))))
-    return {
-      fields: { count, plain, heading: e.optional(heading), results: e.optional(results) },
-    }
-  })
-  ```
-
-- **How large it is must be known before what is in it is read.** It can be a list whose length is another field, but not a sequence.
-
 ### Arrays and sequences
 
 |  | `array` | `sequence` |
@@ -366,7 +327,7 @@ check(p) // [], or the paths of what does not hold what it should: ["magic"]
 - **Writing does not move anything.** How large each field is, and where, is settled when the struct is made: by the values that it is made from, and then never again.
 - **`alloc` takes any of the values that `encode` does,** and gives a view. A count without its items is a struct to fill in, with room for as many.
 - **A view keeps its fields where they were when it was made,** whatever is written later. Write a count of 3 where there were 2, and the view has 2 items still, inside the same bounds. View the bytes again to see what they say now. So a number that others depend on can be written like any other.
-- **A struct with a rest, or with optional fields, needs a size,** which is the second argument: `Block.alloc({ kind: 3 }, 22)`.
+- **A struct with a rest needs a size,** which is the second argument: `Block.alloc({ kind: 3 }, 22)`.
 
 ### Exact, or by prefix
 
@@ -387,7 +348,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 - **It is an asynchronous generator, and not a transform stream,** which would be about as fast, but could not read a header first, or leave what follows. `ReadableStream.from(input.readAll(Packet))` is a stream of packets, where there is such a function.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first number that something depends on and that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
 - **`input.readItems(Options)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
-- **A struct with a rest, or with optional fields, cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Block)` waits for the end. One in a struct that says its size can.
+- **A struct with a rest cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Block)` waits for the end. One in a struct that says its size can.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`.
 - **Leaving a loop early leaves the stream open,** since something else may be read next. `cancel` ends it.
@@ -410,7 +371,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
-| Fields that are there if there is space | **`e.optional`, which is about the view.** Before, it was an option of each field (last in `56fc736`), so each was there if it fit, and could be read from the bytes of another before it that did not. |
+| Fields that are there if there is space | **Not for now.** `e.optional(field)` made one `undefined` if its place was past the end of its struct (last in `1cc0ccb`). It is not settled what it should be of: the struct, or something in it that has a size. Until then, `e.rest(bytes)` has what is there, for the program to look into. |
 | What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
 | Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | Which of the fields in parallel is there | **Nothing depends on it.** Each could once say its own size, or have a type that a tag chose (last in `7f3a787`). So all of them were read to find where the next field is, and that failed for bytes that were not theirs. |
@@ -422,7 +383,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | What the items of a list take from fields | **It is said in the type of the items.** It was once said with the field, in an option `of` for its items, with another in that for theirs (last in `540e5bf`). So a row was described in two places, and the padding between rows as if it were in a row. |
 | How views are made | One private constructor per struct, whose prototype has the members' accessors. Measured on Node 24 with 12 layouts in use, reading three fields: about 2.7 ns an item where the code handles one layout, as fast as hand-written DataView code, but about 130 ns in one loop shared by every layout, where a single constructor that looks fields up in the layout takes about 48 ns. These were measured on an earlier draft. |
 | Fields with an `at` | **They are no part of the layout.** One once moved those written after it (last in `6c44cfb`), so whether a field was where it said, or also said where others are, was for the order to tell. |
-| Where a struct ends | **Where its last field does,** or it says so, or its last field is the `rest`, or some are optional. A hole at the end is there only if a `size` says so. |
+| Where a struct ends | **Where its last field does,** or it says so, or its last field is the `rest`. A hole at the end is there only if a `size` says so. |
 | Numbers that others depend on | **Like any other,** and a view keeps its fields where they were when it was made. They were read-only once, which could not be enforced, since fields can overlap and anyone can write to the buffer. |
 | Where the rules of a type are | **With the type.** Each step of finding where things are once had a case for each kind of type (last in `fe34c82`), and a struct worked out the numbers of the lists in it, and of those in them. |
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |

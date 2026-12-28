@@ -106,8 +106,6 @@ export const chosenInfo = (choose: Hook, owner: object): FieldInfo => ({
 export interface FieldsInfo {
   readonly [name: string]: {
     readonly [FIELD]: FieldInfo
-    /** Whether the struct can end before it does */
-    readonly isOptional?: boolean
     /** Whether it takes all that its struct has after the field before it */
     readonly isRest?: boolean
   }
@@ -149,7 +147,6 @@ export interface Owner {
 export interface Placed {
   /** `undefined` if a view does not have it */
   readonly name: string | undefined
-  readonly isOptional: boolean
   readonly isRest: boolean
   /** Whether it is in parallel with others, so that its bytes may not be its own */
   readonly isInPar: boolean
@@ -186,7 +183,6 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
   const views = Object.entries(fields).map(([name, field]) => ({
     name,
     info: infoOf(name, field),
-    isOptional: field.isOptional === true,
     isRest: field.isRest === true,
     isInPar: false,
   }))
@@ -223,7 +219,7 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     if (isRest && view === undefined) {
       throw new TypeError(`The rest of a struct must be one of its fields, or it would be lost`)
     }
-    placed.push({ name: view?.name, info, isOptional: view?.isOptional === true, isRest, isInPar })
+    placed.push({ name: view?.name, info, isRest, isInPar })
     return placed.length - 1
   }
   const flow = views.filter(({ info }) => info.at === undefined)

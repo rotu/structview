@@ -54,10 +54,6 @@ declare const KNOWN: unique symbol
 export interface RestField<D> extends Field<D> {
   readonly isRest: true
 }
-/** One that a struct can end before, so that has no end itself */
-export interface OptionalField<D> extends Field<D> {
-  readonly isOptional: true
-}
 /** Anything that `struct` takes as a field: a type can be one that says no more */
 /** Anything that `struct` takes as a field: a type can be one that says no more */
 export type AnyField = Field<any>
@@ -119,15 +115,13 @@ interface SizeOptions {
 export type Reads<T> = T extends Field<infer D extends Kind> ? D["reads"] : never
 /** What it can be set to: `never`, if it cannot be */
 type Sets<T> = T extends Field<infer D extends Kind> ? D["sets"] : never
-/** What a member of a view for a field reads as */
-type Member<T> = T extends OptionalField<any> ? Reads<T> | undefined : Reads<T>
 /** What a struct of the fields `F` reads as */
 export type StructView<F> = Struct &
   Flat<
     {
-      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Member<F[K]>
+      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Reads<F[K]>
     } & {
-      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Member<F[K]>
+      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Reads<F[K]>
     }
   >
 
@@ -290,9 +284,9 @@ export type StructType<F, Open = IsOpen<F>> = Type<StructOf<F>> &
   StructClass<StructView<F>> &
   Values<StructView<F>> &
   ([Open] extends [false] ? ClosedClass<StructView<F>> : OpenClass<StructView<F>>)
-/** Whether a struct has a field that is optional, or the rest */
+/** Whether a struct has a field that is the rest */
 type IsOpen<F> = true extends {
-  [K in keyof F]: F[K] extends RestField<any> | OptionalField<any> ? true : false
+  [K in keyof F]: F[K] extends RestField<any> ? true : false
 }[keyof F]
   ? true
   : false
@@ -525,14 +519,6 @@ export interface FieldMaker {
    * them, or the rest of the struct. What is in one is looked at when it is asked for.
    */
   par(...items: readonly Layout[]): Layout
-  /**
-   * For the `fields` of a struct: one that is `undefined` if it would end after the struct does. It
-   * has its place, whether it is there or not. What takes such a struct must say its size.
-   *
-   * @example
-   *   return { fields: { id: u8, angle: e.optional(u16) } }
-   */
-  optional<D>(field: Field<D>): OptionalField<D>
 }
 /**
  * Where fields are in their struct: one that an `e` made, or what `seq` and `par` make of those. It
@@ -623,11 +609,6 @@ const makerOf = (owner: Owner): FieldMaker => {
       [FIELD]: fieldOf(infoOf(type), options),
     }),
     rest: (type: Source) => ({ [FIELD]: infoOf(type), isRest: true }),
-    optional: (field: AnyField) => ({
-      [FIELD]: field[FIELD],
-      isRest: (field as FieldsInfo[string]).isRest,
-      isOptional: true,
-    }),
     seq: (...items: readonly Item[]) => new Seq(items),
     par: (...items: readonly Item[]) => new Par(items),
     layout: (layout: Item) => {
