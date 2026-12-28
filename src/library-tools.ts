@@ -50,9 +50,11 @@ const scalar = <T>(type: ScalarType<T>): Basic<T> =>
 /** An integer. Another number is an error, where a DataView would wrap it. */
 function int<T extends number | bigint>(name: string, type: ScalarType<T>): Basic<T> {
   const bits = 8 * type.BYTE_LENGTH
-  const min = name.startsWith("i") ? -(2n ** BigInt(bits - 1)) : 0n
-  const max = min + 2n ** BigInt(bits) - 1n
   const isBig = bits === 64
+  const least = name.startsWith("i") ? -(2n ** BigInt(bits - 1)) : 0n
+  const most = least + 2n ** BigInt(bits) - 1n
+  // Of the same kind as its values, since comparing a number with a bigint is slow
+  const [min, max] = isBig ? [least, most] : [Number(least), Number(most)]
   return basic<T>({
     size: type.BYTE_LENGTH,
     get: (dataView, byteOffset) => type.decode(dataView, byteOffset),
