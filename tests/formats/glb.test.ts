@@ -146,9 +146,9 @@ describe("GLB", () => {
     const chunks = [{ type: "BIN", data: vertexBytes() }]
     const file = { magic: "glTF", version: 2, json: { type: "JSON", data: json }, chunks }
     expect(Glb.encode(file)).toEqual(triangle)
-    // It is for the program to give what a file always has
+    // What every file has need not be given
     const { magic: _, ...rest } = file
-    expect(check(Glb.view(Glb.encode(rest)))).toEqual(["magic"])
+    expect(Glb.encode(rest)).toEqual(triangle)
     expect(Glb.encode(Glb.read(triangle))).toEqual(triangle)
   })
 
@@ -157,7 +157,6 @@ describe("GLB", () => {
     bytes[4] = 1
     const glb = new Glb(bytes)
     expect(check(glb)).toEqual(["version"])
-    expect(() => (glb.version = 1)).toThrow(/It always holds 2, not 1/)
     glb.version = 2
     expect(check(glb)).toEqual([])
   })

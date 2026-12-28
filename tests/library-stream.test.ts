@@ -21,7 +21,7 @@ import { Wave } from "./formats/wav.schema.ts"
 
 const { Header, Message, Messages, Pair, Rest } = namespace(
   be,
-  ({ struct, constant, array, sequence, u8, u16, utf8, bytes }) => {
+  ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
     const Message = struct((e) => {
       const length = e.field(u16)
       return { fields: { length, text: e.field(utf8, { size: length }) } }
@@ -29,7 +29,7 @@ const { Header, Message, Messages, Pair, Rest } = namespace(
     return {
       Header: struct({
         size: 3,
-        fields: { magic: constant(u16, 0x4c47).at(0), version: u8.at(2) },
+        fields: { magic: u16.at(0), version: u8.at(2) },
       }),
       Message,
       Messages: sequence(Message),
@@ -349,10 +349,10 @@ test("a sequence whose items say which is the last ends there, whatever they are
 test("a count in the bytes can be anything: only the items that are there are gone through", async () => {
   const { FixedList, VariedList, Filled } = namespace(
     le,
-    ({ struct, constant, sequence, u8, u16, u32, bytes }) => {
+    ({ struct, sequence, u8, u16, u32, bytes }) => {
       const Fixed = struct({ size: 2, fields: { x: u16.at(0) } })
       const Varied = struct((e) => {
-        const n = e.field(constant(u8, 1))
+        const n = e.field(u8)
         return { fields: { n, data: e.field(bytes, { size: n }) } }
       })
       const Counted = <T extends AnyType>(Item: T) =>

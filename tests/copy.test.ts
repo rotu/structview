@@ -22,9 +22,9 @@ import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 import { describe, expect, expectTypeOf, test } from "vitest"
 
-const { Point, Points, Wide, Shape, Packet } = namespace(
+const { Point, Points, Wide, Shape } = namespace(
   le,
-  ({ struct, constant, array, u8, u16, u64, f64, cstring, bytes }) => {
+  ({ struct, array, u8, u16, u64, f64, cstring, bytes }) => {
     const Point = struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } })
     const Points = array(Point, { length: 2 })
     const Wide = struct({ size: 16, fields: { y: f64.at(0), x: f64.at(8) } })
@@ -42,11 +42,7 @@ const { Point, Points, Wide, Shape, Packet } = namespace(
         },
       }
     })
-    const Packet = struct({
-      size: 3,
-      fields: { start: constant(u8, 0x7e).at(0), id: u8.at(1), sum: u8.at(2) },
-    })
-    return { Point, Points, Wide, Shape, Packet }
+    return { Point, Points, Wide, Shape }
   },
 )
 
@@ -183,13 +179,6 @@ describe("assign", () => {
     expect(() => assign(shape, { raw: new Uint8Array(3) })).toThrow(/2 bytes/)
     // @ts-expect-error not an array
     expect(() => assign(shape, { points: 3 })).toThrow(/^points must be an array/)
-  })
-
-  test("a constant can only be given what it always holds", () => {
-    const p = assign(Packet.alloc(), { start: 0x7e, id: 1, sum: 99 })
-    expect(toObject(p)).toEqual({ start: 0x7e, id: 1, sum: 99 })
-    expect(() => assign(p, { start: 0 })).toThrow(/It always holds 126, not 0/)
-    expect(p.start).toBe(0x7e)
   })
 
   test("a member the struct does not have is an error", () => {

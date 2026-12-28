@@ -176,9 +176,10 @@ export function allocate(
 }
 
 /**
- * What does not hold what it should, by path: `["points.0.kind"]`. That is a constant, or a struct
- * or a list whose fields or items do not end where it does, or anything that cannot be read. Fields
- * in parallel are not looked at, since nothing says which of them are there.
+ * What does not hold what it should, by path: `["points.0.kind"]`. That is what a struct's own
+ * `check` says, or a struct or a list whose fields or items do not end where it does, or anything
+ * that cannot be read. Fields in parallel are not looked at, since nothing says which of them are
+ * there.
  *
  * @throws {TypeError} If `view` is not one of a declared type
  */

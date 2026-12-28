@@ -4,7 +4,7 @@
  *   their own.
  */
 import { rejectOthers } from "./library-layout.ts"
-import { basic, constant, type AnyType, type Basic, type BasicOf, type Field } from "./library.ts"
+import { basic, type AnyType, type Basic, type BasicOf, type Field } from "./library.ts"
 
 /** Some bits in a row: `{ from: 0, count: 4 }` are the 4 least significant */
 export interface BitRange {
@@ -13,10 +13,7 @@ export interface BitRange {
 }
 
 /** Some of the bits of an integer, by name: a number is which bit a flag is */
-export type BitGroup = {
-  /** @param value What they always hold, as a `constant` does */
-  readonly [name: string]: number | (BitRange & { readonly value?: number })
-}
+export type BitGroup = { readonly [name: string]: number | BitRange }
 /** A field for each: a flag is a boolean, and the others are numbers */
 export type BitFields<B> = {
   readonly [K in keyof B]: Field<BasicOf<B[K] extends number ? boolean : number, true>>
@@ -90,12 +87,8 @@ export function bitTypes(isLittle: boolean): BitTypes {
       },
     })
   }
-  const typeOf = (size: number, part: BitGroup[string]): AnyType => {
-    if (typeof part === "number") return flag(size, part)
-    const { value, ...range } = part
-    const type = bits(size, range)
-    return value === undefined ? type : constant(type, value)
-  }
+  const typeOf = (size: number, part: BitGroup[string]): AnyType =>
+    typeof part === "number" ? flag(size, part) : bits(size, part)
   const each = (size: number, group: BitGroup) =>
     Object.fromEntries(Object.entries(group).map(([name, part]) => [name, typeOf(size, part)]))
   return { bits, flag, each }

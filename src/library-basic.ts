@@ -1,4 +1,4 @@
-/** @file Types that are not made of others: how `BasicType`s and constants are used */
+/** @file Types that are not made of others: how `BasicType`s are used */
 
 import type { BasicType } from "./library.ts"
 import {
@@ -20,47 +20,15 @@ import {
 export class BasicPlan extends Plan {
   readonly kind = "value"
   readonly type: BasicType<any>
-  /** What it should always hold, for a constant */
-  readonly value: unknown
   readonly fixedSize: number | undefined
 
-  constructor(type: BasicType<any>, value?: unknown) {
+  constructor(type: BasicType<any>) {
     super()
     this.type = type
-    this.value = value
     this.fixedSize = type.size
-    if (!this.expects) return
-    this.fixedSize ??= sizeOfValue(type, value, "A constant")
-    // An error now, if it cannot be written
-    writeValue(type, new DataView(new ArrayBuffer(this.fixedSize)), value, "A constant")
   }
 
-  /** The same type, but one that should always hold `value`. It can have a name of its own. */
-  constant(value: unknown): BasicPlan {
-    const { type } = this
-    /** As it is written over zeros, since a type can leave some of the bits */
-    const written = (given: unknown, size: number): string => {
-      const bytes = new Uint8Array(size)
-      writeValue(type, new DataView(bytes.buffer), given, "A constant")
-      return bytes.join()
-    }
-    const only: BasicType<unknown> = {
-      ...type,
-      set:
-        type.set &&
-        ((dataView, at, given, size) => {
-          if (written(given, size) !== written(value, size)) {
-            throw new RangeError(`It always holds ${String(value)}, not ${String(given)}`)
-          }
-          type.set!(dataView, at, given, size)
-        }),
-    }
-    return new BasicPlan(only, value)
-  }
-
-  get expects(): boolean {
-    return this.value !== undefined
-  }
+  readonly expects = false
   get isSettable(): boolean {
     return this.type.set !== undefined
   }
@@ -99,16 +67,7 @@ export class BasicPlan extends Plan {
   }
 
   *failing(region: Region, part: Part, path: string): Generator<string> {
-    if (this.fixedSize !== undefined && part.size !== this.fixedSize) {
-      yield path
-      return
-    }
-    if (!this.expects) return
-    const { buffer, byteOffset, byteLength } = placeIn(region, part)
-    const bytes = new Uint8Array(buffer, byteOffset, byteLength)
-    const written = bytes.slice()
-    writeValue(this.type, new DataView(written.buffer), this.value, path)
-    if (written.some((x, i) => x !== bytes[i])) yield path
+    if (this.fixedSize !== undefined && part.size !== this.fixedSize) yield path
   }
 }
 

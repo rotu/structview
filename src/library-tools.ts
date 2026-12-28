@@ -30,7 +30,6 @@ import { bitTypes, type BitFields, type BitGroup, type BitTypes } from "./librar
 import {
   array,
   basic,
-  constant,
   sequence,
   structOf,
   type Basic,
@@ -146,7 +145,6 @@ export interface Tools {
   readonly array: typeof array
   readonly sequence: typeof sequence
   readonly basic: typeof basic
-  readonly constant: typeof constant
   readonly bits: BitTypes["bits"]
   readonly flag: BitTypes["flag"]
   /**
@@ -209,7 +207,7 @@ const toolsOf = (numbers: Numbers, isLittle: boolean): Tools => {
   const struct = structOf(each)
   const bitfields: Tools["bitfields"] = (size, group) =>
     struct((e) => ({ fields: e.bitfields(size, group) }))
-  const combinators = { struct, array, sequence, basic, constant, bits, flag, bitfields }
+  const combinators = { struct, array, sequence, basic, bits, flag, bitfields }
   return Object.freeze({ ...combinators, ...types })
 }
 

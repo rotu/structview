@@ -42,15 +42,19 @@ const Sized = <T extends AnyType>(Type: T) =>
   })
 
 /** A bit of everything */
-const { Packet } = namespace(le, ({ struct, array, sequence, constant, u8, u16, u64 }) => {
-  const Packet = struct((e) => {
-    const [count, size] = [e.field(u8), e.field(u8)]
-    const points = e.field(array(Point, { length: count }))
-    const tags = e.field(array(u16, { length: 2 }))
-    const names = e.field(sequence(Text, { length: count }), { size })
-    const start = e.field(constant(u16, 0x5242))
-    return { fields: { start, version: u8, count, size, points, tags, names, id: u64, sum: u8 } }
-  })
+const { Packet } = namespace(le, ({ struct, array, sequence, u8, u16, u64 }) => {
+  const Packet = struct(
+    (e) => {
+      const [count, size] = [e.field(u8), e.field(u8)]
+      const points = e.field(array(Point, { length: count }))
+      const tags = e.field(array(u16, { length: 2 }))
+      const names = e.field(sequence(Text, { length: count }), { size })
+      return {
+        fields: { start: u16, version: u8, count, size, points, tags, names, id: u64, sum: u8 },
+      }
+    },
+    { init: () => ({ start: 0x5242 }), check: ({ start }) => ({ start: start === 0x5242 }) },
+  )
   return { Packet }
 })
 const packetBytes = new Uint8Array([
@@ -213,7 +217,7 @@ describe.each(Object.entries(cases))("%s", (_name, [type, bytes, value]) => {
 // ---- types ----
 
 describe("a type", () => {
-  const { struct, constant, array, sequence, u8, u16, utf8 } = le
+  const { struct, array, sequence, u8, u16, utf8 } = le
 
   test("is not a field, which has a place in a struct", () => {
     const field = u8.at(1)
@@ -243,11 +247,7 @@ describe("a type", () => {
       () => sequence(Text, { stride: 2 }),
       // @ts-expect-error its size is for its field to say
       () => array(u8, { size: 2 }),
-      // @ts-expect-error not a number
-      () => constant(u16, "x"),
-      () => constant(u16, -1),
       () => u16.at(0, { size: 1 }),
-      () => constant(utf8, "abc").at(0, { size: 2 }),
       () => array(u8, { length: 2 }).at(0, { size: 3 }),
       () => array(u8, { length: 0.5 }),
       () => array(u16, { length: 2, stride: 1 }),
@@ -255,35 +255,6 @@ describe("a type", () => {
     ]) {
       expect(wrong).toThrow(/./)
     }
-  })
-
-  test("can be a constant, wherever a type can be", () => {
-    const { constant, basic } = le
-    const Mark = constant(u8, 7)
-    // It is one in each place, and not only in a field
-    const S = struct({ fields: { kind: u8, marks: array(Mark, { length: 2 }), more: Mark } })
-    // It is written if it is given, as anything is, and cannot be something else
-    expect(S.encode({ kind: 1 })).toEqual(bytesOf(1, 0, 0, 0))
-    expect(S.encode({ kind: 1, marks: [7, 7], more: 7 })).toEqual(bytesOf(1, 7, 7, 7))
-    expect(() => S.encode({ marks: [7, 2] })).toThrow(/^marks\.1: It always holds 7, not 2/)
-    const view = S.view(bytesOf(1, 7, 8, 9))
-    expect(S.read(bytesOf(1, 7, 8, 9))).toEqual({ kind: 1, marks: [7, 8], more: 9 })
-    expect(check(view)).toEqual(["marks.1", "more"])
-    expect(() => (view.more = 1)).toThrow(/always holds 7, not 1/)
-    expect(() => view.marks.setItem(0, 1)).toThrow(/always holds 7, not 1/)
-    assign(view, { marks: [7, 7], more: 7 })
-    expect(structBytes(view)).toEqual(bytesOf(1, 7, 7, 7))
-
-    // The type that it is made of is as it was, and it has a name of its own
-    const { Magic } = namespace(le, () => ({ Magic: constant(utf8, "abc") }))
-    expect(() => array(Magic, { length: 1, stride: 2 })).toThrow(/./)
-    expect(() => Magic.at(0, { size: 2 })).toThrow(RangeError)
-    expect(() => Magic.at(0, { length: 1 } as {})).toThrow(/A field does not take length/)
-    // @ts-expect-error a struct is not one value
-    expect(() => constant(Text, {})).toThrow(/Text cannot be a constant/)
-    const readOnly = basic({ size: 1, get: () => 1 })
-    // @ts-expect-error there is nothing to write it with
-    expect(() => constant(readOnly, 1)).toThrow(/cannot be written/)
   })
 
   test("a struct that says itself where it ends can be given the size that has to be", () => {
@@ -317,15 +288,6 @@ describe("a type", () => {
     // There is space for three in the first by then
     expect(() => S.encode({ n: 3, ys: [1, 2] })).toThrow(/ys: It needs n to be 2, but it is 3/)
     expect(() => S.encode({ ys: [1, 2] })).toThrow(/ys: It needs n to be 2, but it is 0/)
-  })
-
-  test("a number that is a constant can only be what it always is", () => {
-    const S = struct((e) => {
-      const n = e.field(le.constant(u8, 2))
-      return { fields: { n, data: e.field(le.bytes, { size: n }) } }
-    })
-    expect(S.encode({ data: bytesOf(5, 6) })).toEqual(bytesOf(2, 5, 6))
-    expect(() => S.encode({ data: bytesOf(5) })).toThrow(/always holds 2, not 1/)
   })
 
   test("integers hold what they are given, or throw", () => {
@@ -370,11 +332,10 @@ describe("a type", () => {
     const nibble = (from: number) => le.bits(1, { from, count: 4 })
     const S = struct({
       size: 1,
-      fields: { version: constant(nibble(4), 4).at(0), size: nibble(0).at(0) },
+      fields: { version: nibble(4).at(0), size: nibble(0).at(0) },
     })
     expect(S.encode({ version: 4, size: 5 })).toEqual(bytesOf(0x45))
     const s = new S(bytesOf(0x15))
-    expect(check(s)).toEqual(["version"])
     s.version = 4
     expect(structBytes(s)).toEqual(bytesOf(0x45))
 
@@ -394,7 +355,7 @@ describe("a type", () => {
 })
 
 describe("a type by itself", () => {
-  const { struct, constant, array, u8, u16, utf8 } = le
+  const { struct, array, u8, u16, utf8 } = le
   const { Texts } = namespace(le, () => ({
     Texts: struct((e) => {
       const count = e.field(u16)
@@ -414,7 +375,6 @@ describe("a type by itself", () => {
 
   test("does not give its name to the types it is made of", () => {
     expect(() => u8.at(0, { size: 2 })).toThrow(/u8 is 1 bytes, but should be 2/)
-    expect(() => constant(utf8, "abc").at(0, { size: 1 })).toThrow(RangeError)
     const byte = le.basic({ size: 1, get: (dv, at) => dv.getUint8(at) })
     namespace(le, () => ({ Bytes: array(byte) }))
     expect(() => byte.at(0, { size: 2 })).toThrow(/a value is 1 bytes, but should be 2/)
@@ -903,7 +863,6 @@ describe("a view", () => {
         { n: 3, text: "Z" },
       ],
     })
-    expect(() => (view.start = 3)).toThrow(/It always holds 21058, not 3/)
   })
 
   test("keeps its fields where they were when it was made", () => {
@@ -1027,7 +986,7 @@ const write = <V>(type: ValueWriter<V>, size: number, value: NoInfer<V>) => {
 }
 
 describe("the rest of a struct", () => {
-  const { struct, constant, array, sequence, u8, u16, bytes } = le
+  const { struct, array, sequence, u8, u16, bytes } = le
   const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
 
   test("is what the other fields leave of its place", () => {
@@ -1123,20 +1082,20 @@ describe("the rest of a struct", () => {
   })
 
   test("is not told where it ends twice, or by a struct that says it already", () => {
-    const Fixed = struct({ fields: { mark: constant(u8, 7) } })
+    const Fixed = struct({ fields: { mark: u8 } })
     expect(Sized(Fixed).encode({ data: { mark: 7 } })).toEqual(bytesOf(1, 7))
     expect(() => Sized(Fixed).read(bytesOf(2, 7, 0))).toThrow(/is 1 bytes, but should be 2/)
   })
 })
 
 describe("a layout", () => {
-  const { struct, array, constant, u8, u16, bytes, utf8 } = le
+  const { struct, array, u8, u16, bytes, utf8 } = le
 
   test("says where fields are, apart from which of them a view has", () => {
     const Text = struct((e) => {
       const n = e.field(u8)
       const text = e.field(utf8, { size: n })
-      const mark = e.field(constant(u8, 7))
+      const mark = e.field(u8)
       e.layout(e.seq(mark, n, text))
       return { fields: { text } }
     })
@@ -1145,8 +1104,6 @@ describe("a layout", () => {
     expect(Text.read(bytesOf(7, 2, 104, 105))).toEqual({ text: "hi" })
     expectTypeOf(Text.read(bytesOf(7, 0))).toEqualTypeOf<{ text: string }>()
     expect(() => Text.encode({ n: 2 } as never)).toThrow(/n: It is not a member/)
-    // Something in it is wrong that has no name
-    expect(check(Text.view(bytesOf(9, 0)))).toEqual([""])
     // Those with a place of their own are not in it, and can be past it
     const Apart = struct((e) => {
       const a = e.field(u8)
@@ -1336,7 +1293,7 @@ describe("bits", () => {
     const S = struct((e) => {
       const first = e.bitfields(2, {
         size: { from: 0, count: 4 },
-        kind: { from: 4, count: 3, value: 5 },
+        kind: { from: 4, count: 3 },
         last: 15,
       })
       const data = e.field(bytes, { size: first.size })
@@ -1347,8 +1304,6 @@ describe("bits", () => {
     expect(S.encode(value)).toEqual(all)
     expect(S.read(all)).toEqual({ ...value, size: 2 })
     expectTypeOf(S.read(all).last).toEqualTypeOf<boolean>()
-    expect(check(S.view(all))).toEqual([])
-    expect(check(S.view(bytesOf(1, 0, 0, 9)))).toEqual(["kind"])
     expect(() => S.view(all.subarray(0, 2))).toThrow(/needs 2 bytes, but only 1 /)
     expect(() => S.encode({ data: new Uint8Array(16) })).toThrow(/^data: 4 bits cannot hold 16/)
   })
@@ -1386,7 +1341,7 @@ describe("bits", () => {
 })
 
 describe("fields in parallel", () => {
-  const { struct, constant, array, sequence, u8, u16, u32, f32, utf8, bytes } = le
+  const { struct, array, sequence, u8, u16, u32, f32, utf8, bytes } = le
   const Any = struct((e) => {
     const kind = e.field(u8)
     const x = e.field(u16)
@@ -1628,7 +1583,7 @@ describe("fields in parallel", () => {
   test("are not written unless they are given, or checked, since nothing says which is there", () => {
     const S = struct((e) => {
       const code = e.field(u16)
-      const mark = e.field(constant(u8, 9))
+      const mark = e.field(u8)
       const id = e.field(u8)
       e.layout(e.par({ size: 2 }, code, e.seq(mark, id)))
       return { fields: { code, mark, id } }
@@ -1728,7 +1683,7 @@ describe("write", () => {
   test("puts a whole value over whatever was there: what is left out is 0", () => {
     const target = new Uint8Array(18).fill(255)
     Packet.write(target, { count: 0, sum: 9 })
-    expect(target).toEqual(bytesOf(...Array<number>(17).fill(0), 9))
+    expect(target).toEqual(bytesOf(0x42, 0x52, ...Array<number>(15).fill(0), 9))
   })
 
   test("changes nothing if there is an error, which says where it is", () => {
@@ -1748,8 +1703,8 @@ describe("alloc", () => {
   test("makes a struct with room for as many as it is told, to fill in", () => {
     const p = Packet.alloc({ count: 2, size: 7, names: [{ n: 2 }, { n: 3 }] })
     expect(p).toBeInstanceOf(Packet)
-    expect(toObject(p)).toMatchObject({ start: 0, version: 0, sum: 0, tags: [0, 0] })
-    expect(check(p)).toEqual(["start"])
+    expect(toObject(p)).toMatchObject({ start: 0x5242, version: 0, sum: 0, tags: [0, 0] })
+    expect(check(p)).toEqual([])
     expect(assign(p, packetValue)).toBe(p)
     expect(structBytes(p)).toEqual(packetBytes)
   })
@@ -1769,17 +1724,98 @@ describe("alloc", () => {
 })
 
 describe("check", () => {
-  const { struct, constant, array, u8, bytes } = le
+  const { struct, array, u8 } = le
 
   test("goes through all that is in a struct, by path; and that is read whatever it holds", () => {
-    const Item = struct({ fields: { tag: constant(u8, 7), n: u8 } })
-    const S = struct({
-      fields: { items: array(Item, { length: 2 }), zeros: constant(bytes, new Uint8Array(2)) },
-    })
-    const s = new S(bytesOf(7, 2, 6, 3, 0, 5))
-    expect(check(s)).toEqual(["items.1.tag", "zeros"])
+    const Item = struct(
+      { fields: { tag: u8, n: u8 } },
+      { check: ({ tag, n }) => ({ tag: tag === 7, n: n < 9 }) },
+    )
+    const S = struct(
+      { fields: { items: array(Item, { length: 2 }), sum: u8 } },
+      // It can go by all of it, and need not say something of each
+      { check: ({ items: [a, b], sum }) => ({ sum: sum === a!.n + b!.n }) },
+    )
+    const s = new S(bytesOf(7, 2, 6, 3, 4))
+    expect(check(s)).toEqual(["items.1.tag", "sum"])
     expect(s.items.item(1).tag).toBe(6)
     expect(check(s.items.item(1))).toEqual(["tag"])
     expect(check(s.items.item(0))).toEqual([])
+    // @ts-expect-error there is no such field
+    struct({ fields: { a: u8 } }, { check: ({ a }) => ({ b: a === 1 }) })
+  })
+
+  test("reports a struct whose own check asks for what cannot be read", () => {
+    const S = struct(
+      (e) => ({ fields: { n: u8, texts: e.field(le.sequence(Text), { size: 2 }) } }),
+      { check: ({ n, texts }) => ({ n: n === [...texts].length }) },
+    )
+    const Two = struct({ fields: { s: S } })
+    expect(check(Two.view(bytesOf(1, 1, 65)))).toEqual([])
+    expect(check(Two.view(bytesOf(1, 9, 65)))).toEqual(["s.texts.0", "s"])
+    // An error of another kind is for whoever wrote it
+    const wrong = () => {
+      throw new TypeError("mine")
+    }
+    expect(() => check(struct({ fields: {} }, { check: wrong }).view(bytesOf()))).toThrow("mine")
+  })
+})
+
+describe("init", () => {
+  const { struct, sequence, u8, bytes } = le
+  const Chunk = struct(
+    (e) => {
+      const size = e.field(u8)
+      return { fields: { kind: u8, size, data: e.field(bytes, { size }), count: u8 } }
+    },
+    { init: ({ data }) => ({ kind: 7, data: bytesOf(1, 2), count: data?.length ?? 2 }) },
+  )
+  const whole = bytesOf(7, 2, 1, 2, 2)
+
+  test("gives what is not given, before anything is written", () => {
+    // The size of what it gives is written too
+    expect(Chunk.encode({})).toEqual(whole)
+    expect(structBytes(Chunk.alloc())).toEqual(whole)
+    const target = new Uint8Array(5)
+    Chunk.write(target, { kind: undefined })
+    expect(target).toEqual(whole)
+    // It can go by what is given
+    expect(Chunk.encode({ data: bytesOf(9) })).toEqual(bytesOf(7, 1, 9, 1))
+    // @ts-expect-error a number
+    struct({ fields: { a: u8 } }, { init: () => ({ a: "b" }) })
+    // @ts-expect-error it has no such field
+    const Wrong = struct({ fields: { a: u8 } }, { init: () => ({ b: 1 }) })
+    expect(() => Wrong.encode({})).toThrow(/^b: It is not a member/)
+  })
+
+  test("can give the rest of a struct, whose size something else holds", () => {
+    const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }), {
+      init: () => ({ data: bytesOf(5, 6) }),
+    })
+    expect(Sized(Block).encode({ data: { kind: 1 } })).toEqual(bytesOf(3, 1, 5, 6))
+  })
+
+  test("does not change what is given, so what is read can be written back", () => {
+    const other = bytesOf(0, 1, 5, 8)
+    expect(Chunk.encode(Chunk.read(other))).toEqual(other)
+    expect(Chunk.encode(Chunk.view(other))).toEqual(other)
+    const view = Chunk.view(other.slice())
+    expect(structBytes(assign(view, { count: 3 }))).toEqual(bytesOf(0, 1, 5, 3))
+  })
+
+  test("is for each struct that is given something, wherever it is", () => {
+    const chunks = [{}, { kind: 1 }]
+    expect(sequence(Chunk, { length: 2 }).encode(chunks)).toEqual(
+      bytesOf(7, 2, 1, 2, 2, 1, 2, 1, 2, 2),
+    )
+    const Mark = struct({ fields: { mark: u8 } }, { init: () => ({ mark: 9 }) })
+    const S = struct((e) => {
+      const [code, a, b] = [e.field(u8), e.field(Mark), e.field(Mark)]
+      e.layout(e.seq(e.par({ size: 1 }, code, a), b))
+      return { fields: { code, a, b } }
+    })
+    // Nothing else says which of those in parallel is there
+    expect(S.encode({ code: 3 })).toEqual(bytesOf(3, 0))
+    expect(S.encode({ a: {}, b: {} })).toEqual(bytesOf(9, 9))
   })
 })

@@ -3,6 +3,7 @@
  *   and each other; and what the types of those fields take from it (`Scope`)
  */
 
+import { toObject } from "./copy.ts"
 import { Struct } from "./core.ts"
 import type { BasicType } from "./library.ts"
 import { DATAVIEW as importedDATAVIEW, OFFSET as importedOFFSET } from "./internals.ts"
@@ -59,6 +60,12 @@ const OFFSET: typeof importedOFFSET = importedOFFSET
 export interface StructOptions {
   readonly fields: FieldsInfo
   readonly size?: number | undefined
+}
+
+/** What the fields should hold: see `StructHooks` */
+export interface Hooks {
+  readonly init?: (given: any) => object
+  readonly check?: (view: any) => { readonly [name: string]: boolean | undefined }
 }
 
 /** Where something starts, as far as that is known before there are any bytes */
@@ -119,9 +126,11 @@ export class StructPlan extends ViewedPlan {
   private readonly byField: ReadonlyMap<FieldInfo, Entry>
   readonly expects: boolean
   readonly fixedSize: number | undefined
+  private readonly hooks: Hooks
   /** @param owner For one that is given a function: what its fields were made for */
-  constructor({ fields, size }: StructOptions, owner?: Owner) {
+  constructor({ fields, size }: StructOptions, hooks: Hooks = {}, owner?: Owner) {
     super()
+    this.hooks = hooks
     const { placed, layout, before, after } = placesOf(fields, owner)
     /** Which of them depend on what the bytes hold: what is after those has no place yet */
     const isFree = placed.map(({ info }) => isSaid(info))
@@ -210,7 +219,7 @@ export class StructPlan extends ViewedPlan {
     this.canMove = entries.some(({ at }) => at !== undefined)
     this.canOverlap = this.canMove || entries.some((e) => e.isInPar || e.info.integer)
     this.byField = made
-    this.expects = entries.some((e) => e.plan.expects || canMisfit(e))
+    this.expects = hooks.check !== undefined || entries.some((e) => e.plan.expects || canMisfit(e))
     if (size !== undefined) {
       sizeOf(size, "size", this)
       if (this.isOpen) throw new TypeError("A struct with a size has no rest")
@@ -230,7 +239,19 @@ export class StructPlan extends ViewedPlan {
     return this.isOpen
   }
 
-  shape(given?: number, filling?: Filling): Shape {
+  /** With what `init` gives for what is not given */
+  private filled(filling: Filling | undefined): Filling | undefined {
+    const { init } = this.hooks
+    const values = filling?.values
+    // Not an object: an error, which is found where it is written
+    if (init === undefined || typeof values !== "object" || values === null) return filling
+    const given = values instanceof Struct ? toObject(values) : values
+    const isGiven = ([, value]: [string, unknown]) => value !== undefined
+    const own = Object.fromEntries(Object.entries(given).filter(isGiven))
+    return { values: { ...init(given), ...own }, path: filling!.path }
+  }
+  shape(given?: number, own?: Filling): Shape {
+    const filling = this.filled(own)
     const isGiven = this.isOpen && given !== FITTING
     const size = this.fixedSize ?? (isGiven ? given : undefined)
     const isFitting = given === FITTING && filling !== undefined && this.saysSize(filling)
@@ -261,8 +282,9 @@ export class StructPlan extends ViewedPlan {
     byteOffset: number,
     most: number,
     { size, takesRest }: Shape,
-    filling?: Filling,
+    own?: Filling,
   ): StructFrame {
+    const filling = this.filled(own)
     if (takesRest) throwNoEnd(this)
     if (size !== undefined && most < size) throwTooShort(this, size, most)
     const { extents } = this
@@ -281,6 +303,20 @@ export class StructPlan extends ViewedPlan {
       if (isInPar) continue
       yield* plan.failing(frame, part, name === undefined ? own : prefix + name)
     }
+    yield* this.failingCheck(frame, prefix)
+  }
+
+  private *failingCheck(frame: StructFrame, prefix: string): Generator<string> {
+    let all
+    try {
+      all = this.hooks.check?.(this.views.make(frame)) ?? {}
+    } catch (error) {
+      // It asked for something that cannot be read
+      if (!(error instanceof RangeError)) throw error
+      yield prefix.slice(0, -1)
+      return
+    }
+    for (const [name, isRight] of Object.entries(all)) if (isRight === false) yield prefix + name
   }
 
   protected makeViews(): ViewType {

@@ -7,7 +7,7 @@ import { namespace } from "#src/library.ts"
 
 export const { Glb, JsonChunk, Chunk } = namespace(
   le,
-  ({ struct, constant, sequence, basic, u32, utf8, bytes }) => {
+  ({ struct, sequence, basic, u32, utf8, bytes }) => {
     /** JSON as text. It is padded with spaces, where other text is padded with zeros. */
     const json = basic({
       get: (dataView: DataView, at: number, size: number): string =>
@@ -25,31 +25,42 @@ export const { Glb, JsonChunk, Chunk } = namespace(
       sizeOf: (value: string) => Math.ceil(new TextEncoder().encode(value).length / 4) * 4,
     })
     // Every chunk is padded to a multiple of 4 bytes, and its length counts the padding
-    const JsonChunk = struct((e) => {
-      const length = e.field(u32)
-      const data = e.field(json, { size: length })
-      return { fields: { length, type: constant(utf8, "JSON"), data } }
-    })
+    const JsonChunk = struct(
+      (e) => {
+        const length = e.field(u32)
+        const data = e.field(json, { size: length })
+        return {
+          fields: { length, type: e.field(utf8, { size: 4 }), data },
+        }
+      },
+      { init: () => ({ type: "JSON" }), check: ({ type }) => ({ type: type === "JSON" }) },
+    )
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
     const Chunk = struct((e) => {
       const length = e.field(u32)
       const data = e.field(bytes, { size: length })
       return { fields: { length, type: e.field(utf8, { size: 4 }), data } }
     })
-    const Glb = struct((e) => {
-      /** That of the file. The chunks after the JSON are as many as fill it. */
-      const length = e.field(u32)
-      const chunks = e.field(sequence(Chunk), { to: length })
-      return {
-        fields: {
-          magic: constant(utf8, "glTF"),
-          version: constant(u32, 2),
-          length,
-          json: JsonChunk,
-          chunks,
-        },
-      }
-    })
+    const Glb = struct(
+      (e) => {
+        /** That of the file. The chunks after the JSON are as many as fill it. */
+        const length = e.field(u32)
+        const chunks = e.field(sequence(Chunk), { to: length })
+        return {
+          fields: {
+            magic: e.field(utf8, { size: 4 }),
+            version: u32,
+            length,
+            json: JsonChunk,
+            chunks,
+          },
+        }
+      },
+      {
+        init: () => ({ magic: "glTF", version: 2 }),
+        check: ({ magic, version }) => ({ magic: magic === "glTF", version: version === 2 }),
+      },
+    )
     return { Glb, JsonChunk, Chunk }
   },
 )

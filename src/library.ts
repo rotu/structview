@@ -33,7 +33,7 @@ import {
   type Layout as LayoutOf,
   type Owner,
 } from "./library-layout.ts"
-import { StructPlan, type StructOptions } from "./library-struct.ts"
+import { StructPlan, type Hooks, type StructOptions } from "./library-struct.ts"
 import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -306,10 +306,7 @@ export interface BasicType<Value> {
    * writes is what the field holds.
    */
   set?(dataView: DataView, byteOffset: number, value: Value, byteLength: number): void
-  /**
-   * How many bytes a value takes, for a type without a size: for a field that holds it, and for a
-   * constant
-   */
+  /** How many bytes a value takes, for a type without a size, when a field that holds it is written */
   sizeOf?(value: Value): number
 }
 type SettableType<Value> = BasicType<Value> & Required<Pick<BasicType<Value>, "set">>
@@ -326,24 +323,6 @@ export function basic<Value>(type: BasicType<Value>): Type<BasicOf<Value, false>
 export function basic(type: BasicType<unknown>): unknown {
   if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
   return { ...type, ...typeOf(new BasicPlan(type)) }
-}
-
-/**
- * A type that always holds one value, such as a magic number. It cannot be set to another. Reading
- * another is not an error: `check` finds it. It is not written unless it is given.
- *
- * @example
- *   const Header = struct({ fields: { magic: constant(utf8, "RIFF"), size: u32 } })
- *
- * @throws {RangeError} If the type cannot hold it
- */
-export const constant = <Value>(
-  type: TypeOf<BasicOf<Value, true>>,
-  value: NoInfer<Value>,
-): Type<BasicOf<Value, true>> => {
-  const plan = planOf(type)
-  if (!(plan instanceof BasicPlan)) throw new TypeError(`${nameOf(plan)} cannot be a constant`)
-  return typeOf(plan.constant(value)) as never
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -419,6 +398,19 @@ export function sequence<T extends AnyType>(
 }
 
 type FieldGroup = { readonly [name: string]: AnyField }
+/** What the fields of a struct should hold, apart from where they are */
+export interface StructHooks<F> {
+  /**
+   * What fields of a new one hold if they are not given, such as a magic number. It runs before
+   * anything is written, maybe more than once, and is not run for a struct in another that is given
+   * nothing.
+   *
+   * @param given What it is made from
+   */
+  readonly init?: (given: Assignable<StructView<F>>) => Assignable<StructView<F>>
+  /** Whether fields hold what they should, by name. Only `check` runs it, so any can be read. */
+  readonly check?: (view: StructView<F>) => { readonly [K in keyof F]?: boolean }
+}
 /** What declares a struct */
 interface StructDeclaration<F> {
   /**
@@ -539,20 +531,27 @@ interface LayoutGroup {
  *     return { fields: { length, type: u32, data } }
  *   })
  *
+ * @param hooks What its fields should hold, which is apart from where they are
  * @throws {TypeError} If nothing says the size of a field
  * @throws {RangeError} If a field goes past the end of the struct
  */
 export interface DeclareStruct {
-  <const F extends FieldGroup>(declare: (e: FieldMaker) => StructDeclaration<F>): StructType<F>
-  <const F extends FieldGroup>(declaration: StructDeclaration<F>): StructType<F>
+  <const F extends FieldGroup>(
+    declare: (e: FieldMaker) => StructDeclaration<F>,
+    hooks?: StructHooks<NoInfer<F>>,
+  ): StructType<F>
+  <const F extends FieldGroup>(
+    declaration: StructDeclaration<F>,
+    hooks?: StructHooks<NoInfer<F>>,
+  ): StructType<F>
 }
 /** @param bitsOf What gives the types that `e.bitfields` are of */
 export const structOf = (bitsOf: BitTypes["each"]): DeclareStruct =>
-  ((declaration: StructOptions | ((e: FieldMaker) => StructOptions)) =>
+  ((declaration: StructOptions | ((e: FieldMaker) => StructOptions), hooks?: Hooks) =>
     classOf(
       typeof declaration === "function"
-        ? declaredBy(declaration, bitsOf)
-        : new StructPlan(declaration),
+        ? declaredBy(declaration, hooks, bitsOf)
+        : new StructPlan(declaration, hooks),
     )) as DeclareStruct
 
 function classOf(plan: StructPlan): unknown {
@@ -572,7 +571,8 @@ function classOf(plan: StructPlan): unknown {
     },
     // In place of Struct's, which takes a size
     alloc(this: typeof View, values?: object, size?: number) {
-      return new this(allocate(plan, values, size, false))
+      // One that is given nothing is a new one too. It has no `__proto__`, which could be a field.
+      return new this(allocate(plan, values ?? Object.create(null), size, false))
     },
     ...(!plan.takesRest && {
       viewPrefix(this: typeof View, from: StructSource) {
@@ -589,12 +589,13 @@ function classOf(plan: StructPlan): unknown {
 
 function declaredBy(
   declare: (e: FieldMaker) => StructOptions,
+  hooks: Hooks | undefined,
   bitsOf: BitTypes["each"],
 ): StructPlan {
   const owner: Owner = {}
   const declaration = declare(makerOf(owner, bitsOf))
   owner.isDeclared = true
-  return new StructPlan(declaration, owner)
+  return new StructPlan(declaration, hooks, owner)
 }
 
 /** What makes the fields of one struct, which `owner` stands for */

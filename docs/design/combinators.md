@@ -17,24 +17,25 @@ So making a view of a struct over bytes has three stages:
 ## Types
 
 ```ts
-export const { Point, Text, Shape } = namespace(
-  le,
-  ({ struct, array, constant, u8, u16, f32, utf8 }) => {
-    const Point = struct({ fields: { x: f32, y: f32 } })
-    const Text = struct((e) => {
-      const length = e.field(u16)
-      return { fields: { length, data: e.field(utf8, { size: length }) } }
-    })
-    const Shape = struct((e) => {
+export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f32, utf8 }) => {
+  const Point = struct({ fields: { x: f32, y: f32 } })
+  const Text = struct((e) => {
+    const length = e.field(u16)
+    return { fields: { length, data: e.field(utf8, { size: length }) } }
+  })
+  const Shape = struct(
+    (e) => {
       const count = e.field(u8)
       const points = e.field(array(Point, { length: count }))
-      return {
-        fields: { magic: constant(u16, 0x5348), count, points, name: Text },
-      }
-    })
-    return { Point, Text, Shape }
-  },
-)
+      return { fields: { magic: u16, count, points, name: Text } }
+    },
+    {
+      init: () => ({ magic: 0x5348 }),
+      check: ({ magic }) => ({ magic: magic === 0x5348 }),
+    },
+  )
+  return { Point, Text, Shape }
+})
 ```
 
 **Three things are apart:**
@@ -69,7 +70,6 @@ Types are made of others by functions, the **combinators**. These are the core:
 | `array(item, options?)`        | items at equal distances                             |
 | `sequence(item, { until }?)`   | items that each start where the one before ends      |
 | `basic({ size, get, set, … })` | a type from functions that read and write its values |
-| `constant(type, value)`        | one that always holds that value                     |
 | `bits(size, { from, count })`  | an unsigned number that is some bits of an integer   |
 | `flag(size, bit)`              | a boolean that is one of them                        |
 | `bitfields(size, { … })`       | a struct of those of one integer, by name            |
@@ -204,7 +204,7 @@ const Message = struct((e) => {
 - **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if there is no space for that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
 - **What is written is what is given.** What is not given is left alone.
 - **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
-- **`check` leaves them alone too:** a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
+- **`check` leaves them alone too:** what is in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
 
 ### What a view looks at
 
@@ -272,7 +272,7 @@ const u24 = basic({
 ```
 
 - **`get` and `set` are what a field's getter and setter do.** `set` takes what `get` gives. Without one, a field cannot be set.
-- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a constant, and for a number that is written from it.
+- **Without a `size`, it takes the size its place gives it,** as a third argument. `sizeOf(value)` says how many bytes a value takes, for a number that is written from it.
 - **`get` can give something live.** A field of `bytes` gives a `Uint8Array` to change in place. Setting it copies as many bytes in. A value that is read has a copy.
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
@@ -285,7 +285,7 @@ const u24 = basic({
 const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4 })
 const Packet = struct((e) => {
   const first = e.bitfields(1, {
-    version: { from: 4, count: 4, value: 1 },
+    version: { from: 4, count: 4 },
     size: { from: 0, count: 4 },
   })
   return { fields: { ...first, flags: Flags, data: e.field(bytes, { size: first.size }) } }
@@ -296,7 +296,7 @@ packet.version // the high bits of the first byte
 packet.flags.syn = true
 ```
 
-- **A number is a flag,** which reads as a boolean. `{ from, count }` is a number, which always holds its `value` if it has one, as a `constant` does.
+- **A number is a flag,** which reads as a boolean. `{ from, count }` is a number.
 - **`bitfields` is a struct** as large as its integer, so a view has them together, as `flags` here.
 - **`e.bitfields` gives fields,** so a view of the struct has each of them, and others can depend on them. They have the same bytes, so they are next to each other: to put another field between them is an error.
 - **Setting one leaves the others,** and those that have no name. What does not fit is a `RangeError`, as for any integer.
@@ -304,16 +304,31 @@ packet.flags.syn = true
 
 ## What is written, and what is checked
 
-**Only what is given is written,** and the numbers that say how large that is, how many, or where. The rest is 0. A magic number has to be given, as anything else has, and so has a checksum:
+**Only what is given is written,** and the numbers that say how large that is, how many, or where. The rest is 0. What a struct should hold is said apart from where its fields are, by two functions:
 
 ```ts
-const ip = Ipv4.view(Ipv4.encode({ version: 4, ttl: 64, options, payload }))
-ip.header_checksum = headerChecksum(ip) // a function, in the schema file
+const Ipv4 = struct(
+  (e) => ({ fields: { … } }),
+  {
+    init: () => ({ version: 4 }),
+    check: (ip) => ({
+      version: ip.version === 4,
+      header_checksum: ip.header_checksum === headerChecksum(ip),
+    }),
+  },
+)
+
+const ip = Ipv4.view(Ipv4.encode({ ttl: 64, options, payload }))
+ip.header_checksum = headerChecksum(ip) // of its bytes, so it is for after that
+check(ip) // []
 ```
 
-- **The library cannot know which fields are there,** so it cannot fill them in. In a `par`, a constant or a checksum of one may be over what another holds. A number that says a size is not like that: it is written only for something that is given.
-- **A constant is a type that holds one value,** such as `constant(u16, 0x4d42)`. To write another is an error. It can be an item of a list, and can have a name. It is made of a basic type, and has the size of its value if that has none: `constant(utf8, "RIFF")` is 4 bytes.
-- **Reading bytes that do not hold what they should is not an error:** the field reads what is there. `check(view)` gives the paths of constants that are something else, of structs and lists whose content does not end where they do, and of what cannot be read. The caller decides what that means, so a damaged packet can still be looked at.
+- **`init` gives what is not given,** such as a magic number, to a struct that is made: by `encode`, `write` or `alloc`. It runs before anything is written, so what it gives has its size written as well. It is given what the struct is made from, to work out others from that.
+- **What is given is never changed,** so what is read can be written back as it was. If `init` gives something that has a size, and only the size is given, they do not agree: it can look at what is given, or leave that to the caller.
+- **It runs for each struct that is given something,** even `{}`. One in another that is given nothing is 0, since in an `e.par` nothing else says whether it is there.
+- **`check` says whether fields hold what they should,** by name. It can go by all of the struct, as for a checksum. Nothing runs it but the function `check(view)`.
+- **They are given after the fields,** and not with them, since TypeScript only knows the fields then.
+- **Reading bytes that do not hold what they should is not an error:** the field reads what is there. `check(view)` gives the paths of what the structs in it say is wrong, of structs and lists whose content does not end where they do, and of what cannot be read. The caller decides what that means, so a damaged packet can still be looked at.
 - **A size that is around a struct is a size.** The length of a TLS message counts what follows it, so [its type](../../tests/formats/tls.schema.ts) has a struct for that, whose `size` it is. It needs nothing that computes it.
 
 ## Views and values
@@ -329,7 +344,6 @@ A primitive in a DataView is a value, which is got and set whole: `getUint16`, `
 
 - **Structs and lists can be viewed, read and written.** A field whose type has no `set` is left out of what is written, and stays 0 unless another field is in the same bytes: to give it a value is an error. A function that takes a type asks for what it uses: `ValueReader`, `ValueWriter` or `Viewer`.
 - **`write` is not `assign`.** `assign(view, values)` changes some fields of a struct that is there, and moves none. `write` works out where each goes from the value, as `alloc` does, and must take all the bytes it is given. What is left out is 0. If it throws, it has written nothing.
-- **A constant that is wrong is not written back wrong:** it is an error to give one that was read. For that, copy the bytes.
 - **A list is written from anything with a `length` that can be iterated over,** as `assign` takes. A generator is not, since it can take more than one try to find how many bytes that is.
 - **What no field covers is not in a value.** Holes, and bytes after the last item of a sequence, are 0 when it is written.
 - **`toObject(view)` and `assign(view, values)` are ordinary functions,** which use a struct's properties and know nothing of types, so they work on a struct from `defineStruct` too.
@@ -396,8 +410,8 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | Which of the fields in parallel is there | **Nothing depends on it.** Each could once say its own size, or have a type that a tag chose (last in `7f3a787`). So all of them were read to find where the next field is, and that failed for bytes that were not theirs. |
 | How large an `e.par` is | **It is told,** as an array's stride is. It was as long as the longest of what was in it (last in `c21edca`), so each of those had to say a size, and to make one, some had to be written before the others. |
-| A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
-| Checksums, and other values that follow from the rest | **For the program to compute.** A struct could have a function `finish`, that gave what its fields should hold, and constants were written without being given (last in `73a3f77`). With fields in parallel, there is no telling which of those are there. |
+| A value that is always the same | **For `init` and `check`.** It was an option of a field, `value` (last in `fa6ef1e`), and then a type, `constant(u16, 0x4d42)` (last in `a176693`). A type says what bytes mean. It did not say when such a value is written, and could not say anything of a checksum. |
+| Checksums, and other values that follow from the rest | **`init`, from what is given, or the program, from the bytes.** A struct could have a function `finish`, that gave what its fields should hold (last in `73a3f77`). With fields in parallel, there is no telling which of those are there, so `init` only runs for a struct that is given something. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |
 | Types and fields | **Two things.** A type was once a function that gave another with more said of it, `u16({ at: 2 })` (last in commit `0f8ab1c`). So a type with a place was a type still, and `array(u16({ at: 2 }))` was taken, and the place ignored. |
 | How many items a list has | **It is said in its type.** A field could say it too, for its list (last in `01d5b46`), so there were two ways to say one thing, and each took a copy of the type. |
@@ -437,4 +451,4 @@ A list that takes its `length` from a field asks the struct that it is in, its `
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when they are needed, as a short buffer is.
-- **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, constants of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.
+- **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.

@@ -37,17 +37,6 @@ const stereo = [
   [3, -3],
 ]
 
-/** What every file has */
-const fixed = {
-  riff: "RIFF",
-  wave: "WAVE",
-  format_id: "fmt ",
-  format_size: 16,
-  audio_format: 1,
-  bits_per_sample: 16,
-  data_id: "data",
-}
-
 describe("WAV", () => {
   test("reads the format and the frames, each with a sample for each channel", () => {
     const wav = new Wave(waveBytes(stereo))
@@ -61,7 +50,7 @@ describe("WAV", () => {
   })
 
   test("alloc makes a file from the channels and the data's size", () => {
-    const wav = Wave.alloc({ ...fixed, channels: 2, data_size: 12 })
+    const wav = Wave.alloc({ channels: 2, data_size: 12 })
     expect(structByteLength(wav)).toBe(44 + 12)
     expect(wav.frames.length).toBe(3)
     wav.frames.item(2).set([5, 6])
@@ -72,7 +61,7 @@ describe("WAV", () => {
 
   test("encode works out the channels and the data's size from the frames", () => {
     const rates = { sample_rate: 44100, byte_rate: 44100 * 4, block_align: 4 }
-    const wave = { ...fixed, riff_size: 36 + 12, ...rates, frames: stereo }
+    const wave = { riff_size: 36 + 12, ...rates, frames: stereo }
     expect(Wave.encode(wave)).toEqual(waveBytes(stereo))
     // One without any still has its channels
     const none = Wave.read(Wave.encode({ channels: 2, frames: [] }))

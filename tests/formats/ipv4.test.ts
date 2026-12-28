@@ -101,7 +101,7 @@ describe("IPv4", () => {
     expect(Ipv4.read(shorter).total_length).toBe(25)
     expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/4 bits cannot hold 5.75/)
     const other = ipv4Bytes({ payload: [], versionIhl: 0x65 })
-    expect(check(new Ipv4(other))).toEqual(["version"])
+    expect(check(new Ipv4(other))).toEqual(["version", "header_checksum"])
   })
 
   test("the header's checksum counts itself as 0", () => {
