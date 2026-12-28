@@ -12,9 +12,9 @@ import {
   sizeOf,
   throwMisfit,
   TYPE,
+  type Called,
   type Count,
   type FieldInfo,
-  type Plan,
   type Says,
 } from "./library-plan.ts"
 
@@ -30,7 +30,7 @@ export interface FieldParams extends Pick<FieldInfo, "align"> {
 }
 
 /** What is given where a number is: that, or a field that holds one */
-export function countOf(value: unknown, what: Says, plan?: Plan): Count | undefined {
+export function countOf(value: unknown, what: Says, plan?: Called): Count | undefined {
   if (typeof value !== "object" && typeof value !== "function") return value as number | undefined
   const of = plan === undefined ? "a list" : nameOf(plan)
   const field = value as FieldsInfo[string] & { readonly [TYPE]?: unknown }
@@ -109,13 +109,36 @@ export class Seq<F> {
     this.items = items
   }
 }
-/** Each starts at the same place, and what is after them where the longest ends */
+/** Each starts at the same place, and has no more than `size`. What is after them is after that. */
 export class Par<F> {
   readonly items: readonly Layout<F>[]
-  constructor(items: readonly Layout<F>[]) {
+  readonly size: Count
+  /** How many fields have their places before it, which `size` can be one of */
+  readonly after: number
+  constructor(items: readonly Layout<F>[], size: Count, after = 0) {
     this.items = items
+    this.size = size
+    this.after = after
   }
 }
+/** What errors call one */
+export const PAR: Called = { name: "e.par", kind: "layout" }
+
+export function parOf<F>(
+  options: { readonly size?: unknown },
+  items: readonly Layout<F>[],
+): Par<F> {
+  const { size, ...others } = options
+  const count = FIELD in options || "items" in options ? undefined : countOf(size, "size", PAR)
+  if (count === undefined)
+    throw new TypeError("e.par is given its size first: e.par({ size: 4 }, …)")
+  rejectOthers("e.par", others)
+  if (typeof count === "number") sizeOf(count, "size", PAR)
+  return new Par(items, count)
+}
+
+export const fieldsOf = <F>(layout: Layout<F>): readonly F[] =>
+  layout instanceof Seq || layout instanceof Par ? layout.items.flatMap(fieldsOf) : [layout as F]
 
 /** Stands for a struct that is given a function: its fields are made for this */
 export interface Owner {
@@ -132,6 +155,8 @@ export interface Placed {
   readonly isRest: boolean
   /** Whether it is in parallel with others, so that its bytes may not be its own */
   readonly isInPar: boolean
+  /** Whether nothing comes after it in its struct; or if it `isInPar`, in its branch of that */
+  readonly isLast: boolean
   /** What it was declared as, which others mean it by */
   readonly info: FieldInfo
 }
@@ -165,6 +190,7 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     info: infoOf(name, field),
     isRest: field.isRest === true,
     isInPar: false,
+    isLast: false,
   }))
   const checkOwner = (info: FieldInfo, name: string) => {
     if (info.owner === owner) return
@@ -179,9 +205,34 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
   const isEarly = ({ info }: Placed) => typeof info.at === "number" && !isSaid(info)
   const placed: Placed[] = views.filter(isEarly)
   const before = placed.map((_, i) => i)
-  const take = (item: Layout<FieldsInfo[string]>, isInPar: boolean): Layout<number> => {
-    if (item instanceof Seq) return new Seq(item.items.map((each) => take(each, isInPar)))
-    if (item instanceof Par) return new Par(item.items.map((each) => take(each, true)))
+  const put = (field: Placed): number => {
+    if (field.isRest && field.isInPar) {
+      throw new TypeError(
+        `${labelOf(field)} is the rest of its struct, which e.par does not give: a field without a size takes what is left of that`,
+      )
+    }
+    if (field.isRest && !field.isLast) {
+      throw new TypeError(`${labelOf(field)} is the rest of its struct, so it must be last`)
+    }
+    return placed.push(field) - 1
+  }
+  const take = (
+    item: Layout<FieldsInfo[string]>,
+    isInPar: boolean,
+    isLast: boolean,
+  ): Layout<number> => {
+    if (item instanceof Seq) {
+      const last = item.items.length - 1
+      return new Seq(item.items.map((each, i) => take(each, isInPar, isLast && i === last)))
+    }
+    if (item instanceof Par) {
+      const after = placed.length
+      return new Par(
+        item.items.map((each) => take(each, true, true)),
+        item.size,
+        after,
+      )
+    }
     const info = item?.[FIELD]
     if (info?.owner === undefined) {
       throw new TypeError(`A layout is of fields that were made by the "e" of its struct`)
@@ -199,8 +250,7 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     if (isRest && view === undefined) {
       throw new TypeError(`The rest of a struct must be one of its fields, or it would be lost`)
     }
-    placed.push({ name: view?.name, info, isRest, isInPar })
-    return placed.length - 1
+    return put({ name: view?.name, info, isRest, isInPar, isLast })
   }
   const flow = views.filter(({ info }) => info.at === undefined)
   let layout: Layout<number>
@@ -208,25 +258,13 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     // JavaScript puts these first, wherever they are written
     const lost = flow.find(({ name }) => /^(0|[1-9]\d*)$/.test(name))
     if (lost !== undefined) throw new TypeError(`${lost.name} is a number, so its order is lost`)
-    layout = new Seq(flow.map((field) => placed.push(field) - 1))
+    const last = flow.at(-1)
+    layout = new Seq(flow.map((field) => put({ ...field, isLast: field === last })))
   } else {
-    layout = take(owner.layout, false)
+    layout = take(owner.layout, false, true)
     const missing = flow.find(({ info }) => !placed.some((other) => other.info === info))
     if (missing !== undefined) throw new TypeError(`${missing.name} is not in the layout`)
   }
-  checkRest(layout, placed, true)
   const late = views.filter((field) => field.info.at !== undefined && !isEarly(field))
   return { placed, layout, before, after: late.map((field) => placed.push(field) - 1) }
-}
-
-/** @param isLast Whether nothing comes after it */
-function checkRest(layout: Layout<number>, placed: readonly Placed[], isLast: boolean): void {
-  if (layout instanceof Seq) {
-    const last = layout.items.length - 1
-    for (const [i, item] of layout.items.entries()) checkRest(item, placed, isLast && i === last)
-  } else if (layout instanceof Par) {
-    for (const item of layout.items) checkRest(item, placed, isLast)
-  } else if (placed[layout]!.isRest && !isLast) {
-    throw new TypeError(`${labelOf(placed[layout]!)} is the rest of its struct, so it must be last`)
-  }
 }

@@ -167,13 +167,13 @@ const Message = struct((e) => {
   const code = e.field(u16)
   const ratio = e.field(f32)
   const sum = e.field(u8)
-  e.layout(e.seq(kind, e.par(code, ratio), sum))
+  e.layout(e.seq(kind, e.par({ size: 4 }, code, ratio), sum))
   return { fields: { kind, code, ratio, sum } }
 })
 ```
 
 - **It is called, and not part of what the function gives,** since TypeScript has no use for it. It is called once.
-- **`e.seq` is for fields one after another, and `e.par` for fields in parallel,** which start at the same place. What is after those starts where the longest ends. Each takes fields, and other layouts: `e.par(plain, e.seq(heading, results))`.
+- **`e.seq` is for fields one after another, and `e.par` for fields in parallel,** which start at the same place. A `seq` takes its size from what is in it, and a `par` is given its own. Each takes fields, and other layouts: `e.par({ size }, plain, e.seq(heading, results))`.
 - **A field has one place,** so to put one in a layout twice is an error.
 - **It has every field that a view has,** but for those with an `at`. Those are where that says whatever the layout is, so one in a layout is an error.
 - **It can have fields that a view does not.** Such a field has no name, so it cannot be given a value. It is for a number that something else is written from. A `rest` cannot be one, or what is in it would be lost.
@@ -183,18 +183,23 @@ const Message = struct((e) => {
 `e.par` is what C calls a union.
 
 - **Nothing picks one.** Nothing in the bytes says which is there, so a view has all of them, and each reads those bytes in its own way. The wrong one reads as something too. For the program to know which is right is up to the format.
-- **Each has a size that is known before what is in any of them is read.** It is always the same, or a field before them says it, or it is the rest of the struct. So nothing depends on which is there, and what is after them stays where it is. A number in one of them cannot be the size of another field, in the same group or after it: what needs that is a struct of its own, with a `size`:
+- **It has a size of its own,** a number or a field before it. What is after it starts that many bytes later, whatever is in it. So nothing depends on which is there:
 
   ```ts
   const kind = e.field(u8)
   const size = e.field(u16)
-  const v4 = e.field(Ipv4Address, { size })
-  const host = e.field(Host, { size }) // has a length of its own, and then a name
+  const v4 = e.field(Ipv4Address)
+  const host = e.field(Host) // has a length of its own, and then a name
+  const raw = e.field(bytes)
   const port = e.field(u16)
-  e.layout(e.seq(kind, size, e.par(v4, host), port))
+  e.layout(e.seq(kind, size, e.par({ size }, v4, host, raw), port))
   ```
 
-- **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if they cannot be that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
+- **That is never worked out from what is in it.** To write the struct above, give it the `size`, as well as the `host`: nothing says that the longest of what is given is all that there is.
+- **One can take less than all of it,** as a `u16` beside an `f32` does. If the last field in one does not always have the same size, and says none, it is given what is left. So `raw` is all of it, and `host` has to be as large as that.
+- **What is in it cannot say where others are.** A number in one cannot be the size of another field, in the same group or after it. What needs that is a struct of its own.
+- **`e.rest` cannot be in one,** since that is the rest of the struct. If only what a struct is in says how large it is, the rest of it can be `bytes`, for the program to view as one type or another.
+- **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if there is no space for that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
 - **What is written is what is given.** What is not given is left alone.
 - **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
 - **`check` leaves them alone too:** a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
@@ -363,6 +368,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
 | Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | Which of the fields in parallel is there | **Nothing depends on it.** Each could once say its own size, or have a type that a tag chose (last in `7f3a787`). So all of them were read to find where the next field is, and that failed for bytes that were not theirs. |
+| How large an `e.par` is | **It is told,** as an array's stride is. It was as long as the longest of what was in it (last in `c21edca`), so each of those had to say a size, and to make one, some had to be written before the others. |
 | A value that is always the same | **A type, `constant(u16, 0x4d42)`.** It was an option of a field, `value` (last in `fa6ef1e`). It says what the bytes hold, as a type does, and not where they are. |
 | Checksums, and other values that follow from the rest | **For the program to compute.** A struct could have a function `finish`, that gave what its fields should hold, and constants were written without being given (last in `73a3f77`). With fields in parallel, there is no telling which of those are there. |
 | Whose a field is | **That of the struct whose `e` made it.** One made outside a struct could be put in two. |

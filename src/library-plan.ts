@@ -56,6 +56,8 @@ export interface Part extends Extent {
   readonly frame?: Frame | undefined
   /** What its type knows of it there, if that is the same in every struct */
   readonly shape?: Shape | undefined
+  /** Throws why it is not there, for one in parallel with others, which may be there instead */
+  readonly problem?: (() => never) | undefined
 }
 /** Something that there is a view of, in some bytes */
 export interface Frame extends Region {
@@ -139,7 +141,9 @@ export abstract class Plan {
 }
 
 /** What something is called in errors. It is not worth working out before there is one. */
-export const nameOf = ({ name, kind }: Plan): string =>
+/** What errors call something: a type, or what is as large as something says without being one */
+export type Called = Pick<Plan, "name" | "kind">
+export const nameOf = ({ name, kind }: Called): string =>
   name ?? `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`
 
 export function nameType(plan: Plan, name: string): void {
@@ -151,7 +155,7 @@ export function nameType(plan: Plan, name: string): void {
  *
  * @param what What it is, of the `plan`
  */
-export function sizeOf(value: unknown, what: string, plan: Plan): number {
+export function sizeOf(value: unknown, what: string, plan: Called): number {
   if (typeof value === "number" && Number.isSafeInteger(value) && 0 <= value) return value
   throw new RangeError(
     `The ${what} of ${nameOf(plan)} is ${String(value)}, which is not a non-negative integer`,
@@ -196,7 +200,7 @@ export const fillingOf = (values: unknown, path: string): Filling | undefined =>
 export function throwNoEnd(plan: Plan): never {
   throw new RangeError(`${nameOf(plan)} does not say where it ends, so something must say its size`)
 }
-export function throwTooShort(plan: Plan, needed: number, given: number): never {
+export function throwTooShort(plan: Called, needed: number, given: number): never {
   throw new RangeError(`${nameOf(plan)} needs ${needed} bytes, but only ${given} are left`)
 }
 

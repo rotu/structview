@@ -24,7 +24,7 @@ import {
 import {
   countOf,
   fieldOf,
-  Par,
+  parOf,
   rejectOthers,
   Seq,
   type FieldParams,
@@ -480,19 +480,24 @@ export interface FieldMaker {
    * but none with an `at`. It is called once.
    *
    * @example
-   *   e.layout(e.seq(kind, e.par(code, ratio), sum))
+   *   e.layout(e.seq(kind, e.par({ size: 4 }, code, ratio), sum))
    *   return { fields: { kind, code, ratio, sum } }
    */
   layout(layout: Layout): void
   /** A layout: each starts where the one before it ends */
   seq(...items: readonly Layout[]): Layout
   /**
-   * A layout: each starts at the same place, and what is after them starts where the longest ends.
-   * A view has the fields of all of them, since nothing says which is there. How large each is must
-   * be known before what is in any of them is read: always the same, or said by a field before
-   * them, or the rest of the struct. What is in one is looked at when it is asked for.
+   * A layout: each starts at the same place, and what is after them starts `size` bytes after that,
+   * whatever is in it. A view has the fields of all of them, since nothing says which is there:
+   * what is in one is looked at when it is asked for. One can take less, and the last field in it
+   * can be of a type that says no size, and take what is left.
+   *
+   * @example
+   *   e.layout(e.seq(size, e.par({ size }, code, ratio, e.seq(heading, text))))
+   *
+   * @param options.size A number, or a field that holds it, which must be given if what is in it is
    */
-  par(...items: readonly Layout[]): Layout
+  par(options: { readonly size: Count }, ...items: readonly Layout[]): Layout
 }
 /**
  * Where fields are in their struct: one that an `e` made, or what `seq` and `par` make of those. It
@@ -580,7 +585,7 @@ const makerOf = (owner: Owner): FieldMaker => {
     }),
     rest: (type: AnyType) => ({ [FIELD]: infoOf(type), isRest: true }),
     seq: (...items: readonly Item[]) => new Seq(items),
-    par: (...items: readonly Item[]) => new Par(items),
+    par: (options: { readonly size?: unknown }, ...items: readonly Item[]) => parOf(options, items),
     layout: (layout: Item) => {
       if (owner.isDeclared === true) throw new TypeError("The struct is declared already")
       if (owner.layout !== undefined) throw new TypeError("A struct has one layout")

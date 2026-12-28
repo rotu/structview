@@ -107,7 +107,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
    ```ts
    const version = e.field(bits(u8, { from: 4, count: 4 }))
    const ihl = e.field(bits(u8, { from: 0, count: 4 }))
-   e.layout(e.seq(e.par(version, ihl), length))
+   e.layout(e.seq(e.par({ size: 1 }, version, ihl), length))
    ```
 
    The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.

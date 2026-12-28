@@ -1185,7 +1185,7 @@ describe("a layout", () => {
       [
         by((e, n) => {
           const data = e.field(bytes, { size: n })
-          e.layout(e.par(n, e.seq(e.field(u8), data)))
+          e.layout(e.par({ size: 4 }, n, e.seq(e.field(u8), data)))
           return { n, data }
         }),
         /data: It depends on n, which is in parallel with others/,
@@ -1193,7 +1193,7 @@ describe("a layout", () => {
       [
         by((e, n) => {
           const data = e.field(bytes, { size: n })
-          e.layout(e.seq(e.par(n, e.field(u16)), data))
+          e.layout(e.seq(e.par({ size: 2 }, n, e.field(u16)), data))
           return { n, data }
         }),
         /data: It depends on n, which is in parallel with others/,
@@ -1201,21 +1201,24 @@ describe("a layout", () => {
       [
         by((e, n) => {
           const text = e.field(Sized(utf8))
-          e.layout(e.par(n, text))
+          e.layout(e.par({ size: 4 }, n, e.seq(text, e.field(u8))))
           return { n, text }
         }),
-        /text: It is in parallel with others, so its size must be known before/,
+        /text: Something is after it in e.par, so its size must be known before/,
       ],
       [
         by((e, n) => {
           const some = e.field(bytes, { size: n })
-          e.layout(e.seq(e.par(n, e.field(u8)), some))
+          e.layout(e.seq(e.par({ size: 1 }, n, e.field(u8)), some))
           return { n, some }
         }),
         /some: It depends on n, which is in parallel with others/,
       ],
       [by((e, n) => (e.layout(e.seq(n, n)), { n })), /n is one field, but it has two places/],
-      [by((e, n) => (e.layout(e.par(n, n)), { n })), /n is one field, but it has two places/],
+      [
+        by((e, n) => (e.layout(e.par({ size: 1 }, n, n)), { n })),
+        /n is one field, but it has two places/,
+      ],
       [by((e, n) => (e.layout(e.seq()), { n })), /n is not in the layout/],
       [by((e, n) => (e.layout(n), { n, a: u8 })), /a is not in the layout/],
       [by((e, n) => (e.layout(n), e.layout(n), { n })), /has one layout/],
@@ -1224,7 +1227,7 @@ describe("a layout", () => {
       [by((e, n) => ({ n, a: array(e.seq(n)) })), /Expected a type, and not a field or a layout/],
       // @ts-expect-error nor is a type a layout: it has no place in the struct
       [by((e, n) => (e.layout(e.seq(n, u8)), { n })), /made by the "e"/],
-      [by((e, n) => ((late = e), e.layout(n), { u: e.par(n) })), /u has no type/],
+      [by((e, n) => ((late = e), e.layout(n), { u: e.par({ size: 1 }, n) })), /u has no type/],
       [
         by((e, n) => (e.layout(e.seq(e.rest(bytes), n)), { n })),
         /rest of a struct must be one of its/,
@@ -1239,11 +1242,11 @@ describe("a layout", () => {
         const data = e.rest(bytes)
         const n = e.field(u8)
         const after = e.field(u8)
-        e.layout(isLast ? e.seq(after, e.par(data, n)) : e.seq(e.par(data, n), after))
+        e.layout(isLast ? e.seq(after, n, data) : e.seq(data, n, after))
         return { fields: { data, n, after } }
       })
     expect(rest(false)).toThrow(/data is the rest of its struct, so it must be last/)
-    expect(rest(true)().read(bytesOf(1, 2, 3))).toEqual({ data: bytesOf(2, 3), n: 2, after: 1 })
+    expect(rest(true)().read(bytesOf(1, 2, 3))).toEqual({ data: bytesOf(3), n: 2, after: 1 })
   })
 })
 
@@ -1255,7 +1258,7 @@ describe("fields in parallel", () => {
     const y = e.field(f32)
     const pair = e.field(array(u8, { length: 2 }))
     const end = e.field(u8)
-    e.layout(e.seq(kind, e.par(x, y, pair), end))
+    e.layout(e.seq(kind, e.par({ size: 4 }, x, y, pair), end))
     return { fields: { kind, x, y, pair, end } }
   })
 
@@ -1305,34 +1308,35 @@ describe("fields in parallel", () => {
   const Tagged = struct((e) => {
     const kind = e.field(u8)
     const size = e.field(u8)
-    const code = e.field(u32, { size })
-    const pair = e.field(Pair, { size })
-    const text = e.field(Sized(utf8), { size })
-    const items = e.field(array(u16), { size })
+    const code = e.field(u32)
+    const pair = e.field(Pair)
+    const text = e.field(Sized(utf8))
+    const items = e.field(array(u16))
     const port = e.field(u8)
-    e.layout(e.seq(kind, size, e.par(code, pair, text, items), port))
+    e.layout(e.seq(kind, size, e.par({ size }, code, pair, text, items), port))
     return { fields: { kind, size, code, pair, text, items, port } }
   })
 
   test("are only looked into when they are asked for, so it does not matter which are not there", () => {
     const text = bytesOf(1, 3, 2, 104, 105, 9)
-    expect(Tagged.encode({ kind: 1, text: { data: "hi" }, port: 9 })).toEqual(text)
+    expect(Tagged.encode({ kind: 1, size: 3, text: { data: "hi" }, port: 9 })).toEqual(text)
     const view = Tagged.view(text)
     expect([view.text.data, view.port]).toEqual(["hi", 9])
-    expect(() => view.code).toThrow(/code: .* is 4 bytes, but should be 3/)
-    expect(() => (view.code = 1)).toThrow(/u32 is 4 bytes, but should be 3/)
+    expect(() => view.code).toThrow(/code: u32 needs 4 bytes, but only 3 are left/)
+    expect(() => (view.code = 1)).toThrow(/u32 needs 4 bytes, but only 3 are left/)
     expect(() => view.pair).toThrow(/pair: .* needs 4 bytes, but only 3 are left/)
     expect(() => view.items).toThrow(/items: The length of an array is 1.5/)
     expect(structBytes(view)).toEqual(text)
     // Its value has all of them, so there is none if one is not there
     expect(() => Tagged.read(text)).toThrow(RangeError)
     const pair = bytesOf(2, 4, 255, 0, 1, 0, 9)
-    expect(Tagged.encode({ kind: 2, pair: { a: 255, b: 1 }, port: 9 })).toEqual(pair)
+    expect(Tagged.encode({ kind: 2, size: 4, pair: { a: 255, b: 1 }, port: 9 })).toEqual(pair)
     expect(Tagged.view(pair)).toMatchObject({ code: 0x100ff, pair: { a: 255, b: 1 }, port: 9 })
     expect(() => Tagged.view(pair).text).toThrow(RangeError)
     expect(Tagged.measure(pair)).toBe(pair.length)
     expect(() => Tagged.view(bytesOf(2, 200, 0))).toThrow(/needs 200 bytes, but only 1 are left/)
-    expect(() => Tagged.view(bytesOf(2, 5, 0, 0, 0, 0, 0, 9)).pair).toThrow(/should be 5/)
+    // The last in it that says no size takes all of it, so it has to be that large
+    expect(() => Tagged.view(bytesOf(1, 3, 1, 65, 0, 9)).text).toThrow(/is 2 bytes, .* be 3/)
     expect(check(Tagged.view(text))).toEqual([])
   })
 
@@ -1340,9 +1344,9 @@ describe("fields in parallel", () => {
     const S = struct((e) => {
       const width = e.field(u8)
       const size = e.field(u8)
-      const rows = e.field(array(array(u8, { length: width })), { size })
-      const raw = e.field(bytes, { size })
-      e.layout(e.seq(width, size, e.par(rows, raw)))
+      const rows = e.field(array(array(u8, { length: width })))
+      const raw = e.field(bytes)
+      e.layout(e.seq(width, size, e.par({ size }, rows, raw)))
       return { fields: { width, size, rows, raw } }
     })
     const all = bytesOf(2, 4, 1, 2, 3, 4)
@@ -1350,26 +1354,147 @@ describe("fields in parallel", () => {
       [1, 2],
       [3, 4],
     ])
-    expect(S.encode({ width: 2, raw: bytesOf(1, 2, 3, 4) })).toEqual(all)
+    expect(S.encode({ width: 2, size: 4, raw: bytesOf(1, 2, 3, 4) })).toEqual(all)
+    // They are looked at when the view is made, but are an error only for who asks for them
+    const other = S.view(bytesOf(3, 4, 1, 2, 3, 4))
+    expect(other.raw).toEqual(bytesOf(1, 2, 3, 4))
+    expect(() => other.rows).toThrow(/rows: The length of an array is 1\.3/)
   })
 
-  test("can have the rest, whatever that is read as, and a struct that has a size", () => {
-    const Text = struct((e) => {
-      const n = e.field(u8)
-      return { size: 4, fields: { n, data: e.field(utf8, { size: n }) } }
-    })
+  test("have a size of their own, which is not worked out from what they hold", () => {
     const S = struct((e) => {
-      const text = e.field(Text)
-      const items = e.rest(array(u16))
-      const raw = e.rest(bytes)
-      e.layout(e.par(text, items, raw))
-      return { fields: { text, items, raw } }
+      const size = e.field(u8)
+      const code = e.field(u16)
+      const mark = e.field(u8)
+      const text = e.field(utf8)
+      const end = e.field(u8)
+      e.layout(e.seq(size, e.par({ size }, code, e.seq(mark, text)), end))
+      return { fields: { size, code, mark, text, end } }
     })
-    const view = S.view(bytesOf(9, 8, 7, 6, 5))
-    expect(view.raw).toEqual(bytesOf(9, 8, 7, 6, 5))
-    expect(() => view.items).toThrow(/items: The length of an array is 2.5/)
-    expect(() => view.text).toThrow(/data: .* needs 9 bytes, but only 3 are left/)
-    expect(Sized(S).encode({ data: { raw: bytesOf(9, 8, 7, 6) } })).toEqual(bytesOf(4, 9, 8, 7, 6))
+    // One can take less, and the last in it takes what is left if it says no size
+    const all = bytesOf(4, 1, 104, 105, 33, 9)
+    expect(S.read(all)).toEqual({ size: 4, code: 0x6801, mark: 1, text: "hi!", end: 9 })
+    expect(S.encode({ size: 4, mark: 1, text: "hi!", end: 9 })).toEqual(all)
+    expect(S.encode({ size: 4, code: 1, end: 9 })).toEqual(bytesOf(4, 1, 0, 0, 0, 9))
+    expect(S.encode({ size: 2, end: 9 })).toEqual(bytesOf(2, 0, 0, 9))
+    expect(S.encode({ end: 9 })).toEqual(bytesOf(0, 9))
+    expect(() => S.encode({ code: 1 })).toThrow(
+      /e\.par does not say its size, so size must be given/,
+    )
+    expect(() => S.encode({ size: 1, code: 1 })).toThrow(/^code: u16 needs 2 bytes, but only 1/)
+    expect(() => S.encode({ size: 3, mark: 1, text: "hi!" })).toThrow(/^text: /)
+    // What cannot be there is an error for whoever asks for it, and so is all that is after it
+    const none = S.view(bytesOf(0, 9))
+    expect(none.end).toBe(9)
+    expect(() => none.mark).toThrow(/mark: u8 needs 1 bytes, but only 0 are left/)
+    expect(() => (none.code = 1)).toThrow(/needs 2 bytes, but only 0/)
+    expect(() => S.view(bytesOf(3, 1, 1))).toThrow(/^a struct: e\.par needs 3 bytes, but only 2/)
+
+    const Last = struct((e) => {
+      const size = e.field(u8)
+      const [a, b, c, text] = [e.field(u8), e.field(u16), e.field(bytes), e.field(Sized(utf8))]
+      const d = e.field(u8)
+      const inner = e.par({ size: 0 }, e.field(bytes))
+      e.layout(
+        e.seq(size, e.par({ size }, e.seq(a, b, c), e.seq(d, text), e.seq(e.field(u16), inner))),
+      )
+      return { fields: { size, a, b, c, d, text } }
+    })
+    const last = Last.view(bytesOf(1, 7))
+    expect([last.a, last.d, structBytes(last).length]).toEqual([7, 7, 2])
+    expect(() => last.b).toThrow(/b: u16 needs 2 bytes, but only 0 are left/)
+    expect(() => last.c).toThrow(/c: There is no space for what is before it/)
+    expect(Last.measure(bytesOf(1))).toBe(2)
+
+    // What is before that is there, and so is what is around it
+    const Lists = struct((e) => {
+      const [size, n] = [e.field(u8), e.field(u8)]
+      const [mark, items] = [e.field(u8), e.field(array(u8, { length: n }))]
+      const spread = e.field(array(u16, { length: 2, stride: n }))
+      const [raw, end] = [e.field(bytes, { size: n }), e.field(u8)]
+      const late = e.field(bytes, { at: n, size: 0 })
+      const branch = e.seq(mark, items, e.field(u8))
+      e.layout(e.seq(size, n, e.par({ size }, raw, branch, e.seq(spread, e.field(u8))), end))
+      return { size: 8, fields: { size, n, mark, items, spread, raw, end, late } }
+    })
+    const lists = Lists.view(bytesOf(3, 7, 5, 6, 7, 8, 0, 4))
+    expect([lists.mark, lists.end]).toEqual([5, 8])
+    expect(() => lists.items).toThrow(/items: an array needs 7 bytes, but only 2 are left/)
+    expect(() => Lists.view(bytesOf(3, 9, 5, 6, 7, 8, 0, 4))).toThrow(/^late: /)
+    expect(() => Lists.view(bytesOf(6, 1, 0, 0, 0, 0, 0, 0))).toThrow(/^end: /)
+    const Alone = struct((e) => {
+      const [size, n] = [e.field(u8), e.field(u8)]
+      e.layout(e.seq(size, e.par({ size }, n)))
+      return { fields: { size, n } }
+    })
+    expect(Alone.encode({ size: 3, n: 1 })).toEqual(bytesOf(3, 1, 0, 0))
+
+    // If it is a number, all of them are where they always are
+    const Fixed = struct((e) => {
+      const [a, raw, b] = [e.field(u8), e.field(bytes), e.field(u16)]
+      const inner = e.field(array(u16))
+      e.layout(e.seq(e.par({ size: 5 }, b, e.seq(a, e.par({ size: 4 }, raw, inner))), e.field(u8)))
+      return { fields: { a, raw, b, inner } }
+    })
+    expect(array(Fixed, { length: 2 }).measure(bytesOf())).toBe(12)
+    expect(Fixed.read(bytesOf(1, 2, 3, 4, 5, 6))).toEqual({
+      a: 1,
+      raw: bytesOf(2, 3, 4, 5),
+      b: 0x201,
+      inner: [0x302, 0x504],
+    })
+    expect(Fixed.encode({ a: 1, inner: [2, 3] })).toEqual(bytesOf(1, 2, 0, 3, 0, 0))
+  })
+
+  test("that cannot be so are an error when they are declared", () => {
+    const by = (declare: (e: FieldMaker, a: Field<BasicOf<number, true>>) => any) => () =>
+      struct((e) => {
+        const a = e.field(u16)
+        return { fields: { a }, ...declare(e, a) }
+      })
+    for (const [wrong, message] of [
+      // @ts-expect-error it has no size
+      [by((e, a) => e.layout(e.par(a))), /e\.par is given its size first/],
+      // @ts-expect-error it has no size
+      [by((e, a) => e.layout(e.par({}, a))), /e\.par is given its size first/],
+      [by((e, a) => e.layout(e.par({ size: 2, to: 1 } as never, a))), /e\.par does not take to/],
+      [by((e, a) => e.layout(e.par({ size: -1 }, a))), /The size of e\.par is -1/],
+      [by((e, a) => e.layout(e.par({ size: 1 }, a))), /a: It ends at 2, but the e\.par .* at 1/],
+      [
+        by((e, a) => e.layout(e.par({ size: 2 }, e.par({ size: 3 }, a)))),
+        /e\.par: It ends at 3, but the e\.par that it is in at 2/,
+      ],
+      [
+        by((e, a) => (e.layout(e.par({ size: 4 }, a)), { size: 3 })),
+        /e\.par ends at 4, but its struct at 3/,
+      ],
+      [
+        by((e, a) => e.layout(e.seq(e.par({ size: a }, e.field(u8)), a))),
+        /e\.par: It must be after a, which is read first/,
+      ],
+      [
+        by((e, a) => e.layout(e.par({ size: a }, a))),
+        /e\.par: It must be after a, which is read first/,
+      ],
+      [
+        by((e, a) => e.layout(e.seq(a, e.par({ size: e.field(u8) }, e.field(u8))))),
+        /e\.par: It depends on a field that is not in its struct/,
+      ],
+      [
+        by((e, a) => {
+          const raw = e.rest(bytes)
+          e.layout(e.seq(a, e.par({ size: 4 }, raw)))
+          return { fields: { a, raw } }
+        }),
+        /raw is the rest of its struct, which e\.par does not give/,
+      ],
+      [
+        by((e, a) => e.layout(e.par({ size: 5 }, a, e.field(array(u16))))),
+        /The length of an array is 2\.5/,
+      ],
+    ] as const) {
+      expect(wrong).toThrow(message)
+    }
   })
 
   test("are not written unless they are given, or checked, since nothing says which is there", () => {
@@ -1377,7 +1502,7 @@ describe("fields in parallel", () => {
       const code = e.field(u16)
       const mark = e.field(constant(u8, 9))
       const id = e.field(u8)
-      e.layout(e.par(code, e.seq(mark, id)))
+      e.layout(e.par({ size: 2 }, code, e.seq(mark, id)))
       return { fields: { code, mark, id } }
     })
     expect(S.encode({ code: 0x101 })).toEqual(bytesOf(1, 1))
@@ -1406,7 +1531,7 @@ describe("fields in parallel", () => {
       struct((e) => {
         const [size, at] = [e.field(u8), e.field(u8)]
         const [text, raw] = [e.field(Text, { size }), e.field(bytes, { size })]
-        e.layout(e.seq(size, at, isInPar ? e.par(text, raw) : e.seq(text, raw)))
+        e.layout(e.seq(size, at, isInPar ? e.par({ size }, text, raw) : e.seq(text, raw)))
         return { fields: { size, at, text, raw, over: e.field(u8, { at }) } }
       })
     const over = { size: 1, at: 2, over: 5 }
@@ -1427,7 +1552,7 @@ describe("fields in parallel", () => {
       const c = e.field(u8)
       const items = e.field(array(u8, { length: count }))
       const end = e.field(u8)
-      e.layout(e.seq(count, e.par(e.seq(a, e.par(b, c)), items), end))
+      e.layout(e.seq(count, e.par({ size: 4 }, e.seq(a, e.par({ size: 2 }, b, c)), items), end))
       return { fields: { count, a, b, c, items, end } }
     })
     expect(S.read(bytesOf(4, 1, 2, 3, 4, 5))).toEqual({
@@ -1439,9 +1564,9 @@ describe("fields in parallel", () => {
       end: 5,
     })
     expect(S.encode({ items: [1, 2, 3, 4], end: 5 })).toEqual(bytesOf(4, 1, 2, 3, 4, 5))
-    expect(S.encode({ items: [1], end: 5 })).toEqual(bytesOf(1, 1, 0, 0, 5))
-    expect(S.encode({ c: 2, end: 5 })).toEqual(bytesOf(0, 0, 2, 0, 5))
-    const both = bytesOf(1, 1, 0, 0, 5, 4, 1, 2, 3, 4, 5)
+    expect(S.encode({ items: [1], end: 5 })).toEqual(bytesOf(1, 1, 0, 0, 0, 5))
+    expect(S.encode({ c: 2, end: 5 })).toEqual(bytesOf(0, 0, 2, 0, 0, 5))
+    const both = bytesOf(1, 1, 0, 0, 0, 5, 4, 1, 2, 3, 4, 5)
     expect(
       sequence(S)
         .read(both)
@@ -1459,7 +1584,7 @@ test("what is after fields in parallel is after those that are not given too", (
     const raw = e.field(bytes, { size: count })
     const end = e.field(u8)
     const late = e.field(array(u8, { length: count }))
-    e.layout(e.seq(count, e.par(b, a, raw), end, late))
+    e.layout(e.seq(count, e.par({ size: 4 }, b, a, raw), end, late))
     return { fields: { count, a, b, raw, end, late } }
   })
   const all = Counted.encode({ a: [1, 2], end: 9 })

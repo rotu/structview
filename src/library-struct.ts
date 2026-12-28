@@ -22,6 +22,8 @@ import {
   throwNoEnd,
   throwTooShort,
   whatIs,
+  type Called,
+  type Count,
   type Extent,
   type FieldInfo,
   type Filling,
@@ -32,9 +34,11 @@ import {
   type Shape,
 } from "./library-plan.ts"
 import {
-  labelOf,
-  Par,
+  fieldsOf,
   isSaid,
+  labelOf,
+  PAR,
+  Par,
   placesOf,
   Seq,
   type FieldsInfo,
@@ -57,7 +61,7 @@ export interface StructOptions {
   readonly size?: number | undefined
 }
 
-/** Where a field starts, as far as that is known before there are any bytes */
+/** Where something starts, as far as that is known before there are any bytes */
 interface Start {
   /** `undefined` if that is not the same in every struct */
   readonly at?: number | undefined
@@ -73,8 +77,8 @@ interface Entry extends Placed {
   readonly size: number | Entry | undefined
   readonly to: Entry | undefined
   readonly align: number | undefined
-  /** All that it takes numbers from, or something in its type does */
-  readonly numbers: ReadonlySet<Entry>
+  /** Whether it takes what is left of the `e.par` that it is in */
+  readonly takesLeft: boolean
   /** Where it is, if that is the same in every struct that has it */
   readonly extent: Part | undefined
 }
@@ -126,21 +130,37 @@ export class StructPlan extends ViewedPlan {
     const sizeAt = ({ plan, size: own }: FieldInfo) =>
       typeof own === "number" ? own : plan.fixedSize
     const starts: Start[] = []
-    const place = (item: Layout<number>, start: Start): Start => {
-      if (item instanceof Seq) return item.items.reduce((end, each) => place(each, end), start)
-      if (item instanceof Par) {
-        const ends = [start, ...item.items.map((each) => place(each, start))]
-        const isKnown = ends.every(({ at }) => at !== undefined)
-        const least = Math.max(...ends.map((end) => end.least))
-        return { at: isKnown ? least : undefined, least }
+    /** The sizes of those that take what is left of an `e.par`, where that is always the same */
+    const left: number[] = []
+    /** @param most Where what it is in ends, if that is always the same */
+    const place = (item: Layout<number>, start: Start, most = Infinity): Start => {
+      if (item instanceof Seq) {
+        return item.items.reduce((end, each) => place(each, end, most), start)
       }
-      const { info } = placed[item]!
+      if (item instanceof Par) {
+        const { size } = item
+        if (typeof size === "object") {
+          about(PAR.name!, () => numberFor(size, placed, owner, item.after))
+          for (const each of item.items) place(each, { least: start.least })
+          return { least: start.least }
+        }
+        const end = start.least + size
+        if (most < end) throwPast(PAR.name!, end, PAR, most)
+        for (const each of item.items) place(each, start, end)
+        return { at: start.at === undefined ? undefined : end, least: end }
+      }
+      const field = placed[item]!
+      const { info } = field
       const { at } = info
       const from =
         typeof at === "object" ? { least: 0 } : at === undefined ? start : { at, least: at }
       starts[item] = from
-      const size = sizeAt(info)
+      if (takesLeft(field) && from.at !== undefined && most !== Infinity) {
+        left[item] = Math.max(most - from.at, 0)
+      }
+      const size = sizeAt(info) ?? left[item]
       const least = from.least + (size ?? 0)
+      if (most < least) throwPast(labelOf(field), least, PAR, most)
       const isKnown = from.at !== undefined && size !== undefined && !isFree[item]
       return { at: isKnown ? least : undefined, least }
     }
@@ -151,27 +171,29 @@ export class StructPlan extends ViewedPlan {
     const made = new Map<FieldInfo, Entry>()
     for (const [index, field] of placed.entries()) {
       const { plan, align, at, size, to, owner: of } = field.info
-      const numbers = new Set<Entry>()
-      const from = (info: FieldInfo): Entry => {
-        const number = about(labelOf(field), () => numberFor(info, placed, owner, made))
-        numbers.add(number)
-        return number
-      }
+      const from = (info: FieldInfo): Entry =>
+        entries[about(labelOf(field), () => numberFor(info, placed, owner, index))]!
       const place = starts[index]!.at
-      const known = isFree[index] ? undefined : sizeAt(field.info)
+      const own = sizeAt(field.info) ?? left[index]
+      const known = isFree[index] ? undefined : own
       const entry: Entry = {
         ...field,
         index,
         plan,
         at: typeof at === "object" ? from(at) : at,
-        size: typeof size === "object" ? from(size) : size,
+        size: typeof size === "object" ? from(size) : (size ?? left[index]),
         to: to && from(to),
         align,
-        numbers,
+        takesLeft: takesLeft(field),
         extent:
           place === undefined || known === undefined
             ? undefined
-            : { at: place, size: known, end: place + known, shape: plan.shape(known) },
+            : {
+                at: place,
+                size: known,
+                end: place + known,
+                shape: about(labelOf(field), () => plan.shape(known)),
+              },
       }
       for (const info of plan.numbers) from(info)
       entries.push(entry)
@@ -195,8 +217,13 @@ export class StructPlan extends ViewedPlan {
       if (this.isOpen) throw new TypeError("A struct with a size has no rest")
     }
     this.fixedSize = this.isOpen ? undefined : (size ?? last)
+    const least = Math.max(...ends.map((end) => end.least))
     for (const e of entries) {
       about(labelOf(e), () => checkField(e, starts[e.index]!.least + (sizeAt(e.info) ?? 0), this))
+    }
+    // The fields are not, so it is an `e.par`
+    if (size !== undefined && size < least) {
+      throw new RangeError(`${PAR.name} ends at ${least}, but its struct at ${size}`)
     }
   }
 
@@ -212,12 +239,12 @@ export class StructPlan extends ViewedPlan {
   }
   /** Whether what it is made from says how large it is: if it has a rest, that must be there */
   private saysSize(filling: Filling): boolean {
-    return this.entries.every(({ isRest, isInPar, name, plan, numbers }) => {
+    return this.entries.every(({ isRest, name, plan, info }) => {
       if (!isRest) return true
       const own = fillingFor(filling, name!)
-      if (own === undefined) return isInPar
+      if (own === undefined) return false
       // If other fields say what it is, that is found when it has its place
-      return numbers.size > 0 || !plan.shape(FITTING, own).takesRest
+      return isSaid(info) || !plan.shape(FITTING, own).takesRest
     })
   }
 
@@ -274,25 +301,28 @@ export class StructPlan extends ViewedPlan {
  * struct
  *
  * @param owner What the fields of that struct were made for
- * @param made Those that are before it
+ * @param count How many of them have their places before what takes it
+ * @returns Which of them it is
  */
 function numberFor(
   info: FieldInfo,
   placed: readonly Placed[],
   owner: Owner | undefined,
-  made: ReadonlyMap<FieldInfo, Entry>,
-): Entry {
+  count: number,
+): number {
   if (info.owner === undefined || info.owner !== owner) {
     throw new TypeError(`It depends on a field that was not made by the "e" of the same struct`)
   }
-  const number = made.get(info)
-  if (number !== undefined) {
-    checkAlone(number)
-    return number
-  }
-  const later = placed.find((other) => other.info === info)
-  if (later === undefined) throw new TypeError("It depends on a field that is not in its struct")
-  throw new TypeError(`It must be after ${labelOf(later)}, which is read first`)
+  const index = placed.findIndex((other) => other.info === info)
+  if (index === -1) throw new TypeError("It depends on a field that is not in its struct")
+  const number = placed[index]!
+  if (count <= index)
+    throw new TypeError(`It must be after ${labelOf(number)}, which is read first`)
+  if (!number.isInPar) return index
+  // Nothing says whether it is there
+  throw new TypeError(
+    `It depends on ${labelOf(number)}, which is in parallel with others, so may not be there`,
+  )
 }
 
 function leadOf(
@@ -322,23 +352,19 @@ function leadOf(
 
 /** @param end Where it ends, or the least that can be */
 function checkField(e: Entry, end: number, struct: StructPlan): void {
-  const { plan, at, size, to, extent, isRest, isInPar } = e
+  const { plan, at, size, to, extent, isRest } = e
   const saysSize = (size ?? to) !== undefined
   if (isRest) {
     if (!plan.takesRest) {
       throw new TypeError(`${nameOf(plan)} says itself where it ends, so it is not the rest`)
     }
-  } else if (plan.takesRest && !saysSize) {
+  } else if (plan.takesRest && !saysSize && !takesLeft(e)) {
     throw new TypeError(`${nameOf(plan)} does not say where it ends: give it a size`)
   }
-  if (isInPar && !isRest && !saysSize) {
-    // Whatever the numbers that it goes by are
-    const shape = plan.shape(undefined, undefined, { number: () => 0 })
-    if (shape.size === undefined) {
-      throw new TypeError(
-        "It is in parallel with others, so its size must be known before what it holds is read",
-      )
-    }
+  if (e.isInPar && !e.isLast && !saysSize && !isSized(plan)) {
+    throw new TypeError(
+      "Something is after it in e.par, so its size must be known before what it holds is read",
+    )
   }
   if (typeof at === "number") sizeOf(at, "offset", plan)
   if (struct.fixedSize !== undefined && struct.fixedSize < end) {
@@ -351,22 +377,27 @@ function checkField(e: Entry, end: number, struct: StructPlan): void {
 const canMisfit = ({ plan, size, to, isRest }: Entry): boolean =>
   (isRest || (size ?? to) !== undefined) &&
   !(plan instanceof BasicPlan && plan.fixedSize === undefined)
-/** Nothing says whether a number that is in parallel with others is there */
-function checkAlone(number: Placed): void {
-  if (!number.isInPar) return
-  throw new TypeError(
-    `It depends on ${labelOf(number)}, which is in parallel with others, so may not be there`,
+/** Whether it takes what is left of the `e.par` that it is in, since nothing else says its size */
+const takesLeft = ({ isInPar, isLast, info: { plan, size, to } }: Placed): boolean =>
+  isInPar && isLast && (size ?? to) === undefined && !isSized(plan)
+/** Whether its size is known without what it holds, whatever the numbers are that it goes by */
+function isSized(plan: Plan): boolean {
+  // Any that items can be that far apart by
+  const number = (says: Says) => (says === "stride" ? 2 ** 32 : 1)
+  return plan.shape(undefined, undefined, { number }).size !== undefined
+}
+function throwPrevious(): never {
+  throw new RangeError("There is no space for what is before it")
+}
+function throwPast(what: string, end: number, within: Called, most: number): never {
+  throw tell(
+    new RangeError(`It ends at ${end}, but the ${nameOf(within)} that it is in at ${most}`),
+    () => what,
   )
 }
 
 // ---------------------------------------------------------------------------------------------
 // Where the fields are
-
-/** Where something is whose content has not been looked at */
-function unread(plan: Plan, at: number, size: number, most: number): Part {
-  if (most < size) throwTooShort(plan, size, most)
-  return { at, size, end: at + size }
-}
 
 /** A struct whose fields are given their places, one after another */
 class Placing implements StructFrame {
@@ -384,8 +415,12 @@ class Placing implements StructFrame {
   readonly #most: number
   /** Where the last of what is there ends */
   #reach = 0
-  /** Which field is given its place, for errors */
+  /** Which field is given its place */
   #now: Entry | undefined
+  /** Where the `e.par` ends that this is in */
+  #end: number | undefined
+  /** Whether it is in a branch of one that may not be what is there */
+  #isDoubtful = false
   /** What each field holds that is given a value, if another could change that */
   readonly #held: Map<Entry, unknown> = new Map()
 
@@ -420,7 +455,7 @@ class Placing implements StructFrame {
     this.byteLength = this.#size ?? this.#reach
     for (const e of this.byteLength < this.#reach && extents === undefined ? entries : []) {
       const part = parts[e.index]!
-      if (part.end <= this.byteLength) continue
+      if (part.end <= this.byteLength || part.problem !== undefined) continue
       this.#throwOf(e, `It ends at ${part.end}, but ${nameOf(struct)} at ${this.byteLength}`)
     }
     if (this.#filling !== undefined && struct.canMove) this.#checkPlaces()
@@ -491,14 +526,7 @@ class Placing implements StructFrame {
     if (layout instanceof Seq) {
       return layout.items.reduce<number>((end, item) => this.#placeAll(item, end), start)
     }
-    if (layout instanceof Par) {
-      // Those that are given first, since a number that they are the size of can say that of others
-      const isLater = layout.items.map((item) => !this.#hasGiven(item))
-      const items = [false, true].flatMap((later) =>
-        layout.items.filter((_, i) => isLater[i] === later),
-      )
-      return Math.max(start, ...items.map((item) => this.#placeAll(item, start)))
-    }
+    if (layout instanceof Par) return this.#placePar(layout, start)
     const e = this.plan.entries[layout]!
     this.#now = e
     const { extent } = e
@@ -511,8 +539,56 @@ class Placing implements StructFrame {
     const part = this.#place(e, start)
     this.parts[layout] = part
     if (!this.#held.has(e)) this.#hold(e, part)
-    this.#reach = Math.max(this.#reach, part.end)
+    // Past the end of an `e.par`, if it is not there
+    if (part.problem === undefined) this.#reach = Math.max(this.#reach, part.end)
     return part.end
+  }
+  /** What is in it does not say how large it is, or where what is after it starts */
+  #placePar(par: Par<number>, start: number): number {
+    const { items, size } = par
+    if (this.#isPast(start)) throwPrevious()
+    const given = items.filter((item) => this.#hasGiven(item))
+    const end = start + this.#sizeOf(size, given.length > 0, this.#left(start))
+    const [outer, wasDoubtful] = [this.#end, this.#isDoubtful]
+    this.#end = end
+    // Those that are given are written first, so that the others go by the same numbers
+    for (const item of given) this.#placeAll(item, start)
+    this.#isDoubtful = true
+    for (const item of items) if (!given.includes(item)) this.#tryAll(item, start)
+    this.#end = outer
+    this.#isDoubtful = wasDoubtful
+    this.#reach = Math.max(this.#reach, end)
+    return end
+  }
+  /** Whether there is no space for what is before `at`, so that nothing is there */
+  #isPast(at: number): boolean {
+    return this.#isDoubtful && this.#end! < at
+  }
+  /** How large an `e.par` is */
+  #sizeOf(count: Count, isGiven: boolean, left: number): number {
+    try {
+      const size =
+        typeof count === "number"
+          ? count
+          : this.#number("size", this.plan.entryOf(count)!, PAR, isGiven ? null : undefined)
+      return size <= left ? size : throwTooShort(PAR, size, left)
+    } catch (error) {
+      throw tell(error, () => (this.#filling ? whatIs(this.#filling.path) : nameOf(this.plan)))
+    }
+  }
+  /** As `#placeAll`, for what may not be there: if it cannot be, that is for whoever asks for it */
+  #tryAll(item: Layout<number>, start: number): void {
+    try {
+      this.#placeAll(item, start)
+    } catch (error) {
+      const told = tell(error, () => this.#pathOf(this.#now!))
+      const problem = () => {
+        throw told
+      }
+      for (const index of fieldsOf(item)) {
+        this.parts[index] ??= { at: start, size: 0, end: start, problem }
+      }
+    }
   }
   /** Whether anything in a layout is given a value */
   #hasGiven(layout: Layout<number>): boolean {
@@ -555,7 +631,7 @@ class Placing implements StructFrame {
    * @param made What it is by what the field is made from. A place, or a stride, is not known from
    *   what is there, so one that is given is used.
    */
-  #number(e: Entry, says: Says, number: Entry, plan: Plan, made?: number | null): number {
+  #number(says: Says, number: Entry, plan: Called, made?: number | null): number {
     const { index } = number
     const value = this.#valueOf(number)
     const settled = this.#settled
@@ -574,7 +650,10 @@ class Placing implements StructFrame {
       }
       const part = this.parts[index]!
       const { at, size } = part
-      placeSized(number.plan, this, at, size, size, { values: known, path: this.#pathOf(e) })
+      placeSized(number.plan, this, at, size, size, {
+        values: known,
+        path: this.#pathOf(this.#now!),
+      })
       if (this.#held.has(number)) this.#hold(number, part)
     }
     settled.add(index)
@@ -582,7 +661,7 @@ class Placing implements StructFrame {
   }
 
   #left(at: number): number {
-    return Math.max(this.byteLength - at, 0)
+    return Math.max((this.#end ?? this.byteLength) - at, 0)
   }
 
   /** A field, with what others say of it: those are read, or if it is being made, written */
@@ -592,44 +671,42 @@ class Placing implements StructFrame {
       this.#filling && e.name !== undefined ? fillingFor(this.#filling, e.name) : undefined
     const { plan, at: start, size: said, to } = e
     let at = typeof start === "number" ? start : end
+    if (this.#isPast(at)) return { at, size: 0, end: at, problem: throwPrevious }
     // If its size is known without what is in it, that is not looked at before it is asked for. In
     // one that is being made it is, or no one could read that, unless others may be there instead.
-    const isAlone = this.#filling !== undefined && !e.isInPar
-    const isUnread = own === undefined && !isAlone && plan.numbers.length === 0
+    const isUnread =
+      own === undefined &&
+      (this.#filling === undefined || this.#isDoubtful) &&
+      plan.numbers.length === 0
     const scope: Scope | undefined =
       plan.numbers.length === 0
         ? undefined
         : {
             number: (says, from, of, made) =>
-              this.#number(e, says, this.plan.entryOf(from)!, of, made),
+              this.#number(says, this.plan.entryOf(from)!, of, made),
           }
-    if (e.isRest) {
-      const left = this.#left(at)
-      if (this.#size !== undefined) {
-        if (isUnread) return unread(plan, at, left, left)
-        return placeSized(plan, this, at, left, left, own, scope)
-      }
-      return plan.place(this, at, left, plan.shape(FITTING, own, scope), own)
+    if (e.isRest && this.#size === undefined) {
+      return plan.place(this, at, this.#left(at), plan.shape(FITTING, own, scope), own)
     }
     if (typeof start === "object") {
-      at = this.#number(e, "at", start, plan, own && at)
+      at = this.#number("at", start, plan, own && at)
     }
     const left = this.#left(at)
     /** The number that says how large it is, or where it ends */
     const number = to ?? (typeof said === "object" ? said : undefined)
     if (number === undefined) {
-      const size = typeof said === "number" ? said : undefined
+      const size = typeof said === "number" ? said : e.isRest || e.takesLeft ? left : undefined
       const known = size ?? plan.fixedSize
-      if (isUnread && known !== undefined) return unread(plan, at, known, left)
+      if (isUnread && known !== undefined) return this.#unread(plan, at, known)
       return placeSized(plan, this, at, left, size, own, scope)
     }
     const says = to === undefined ? "size" : "to"
     const from = to === undefined ? at : 0
     const fitted = own ? plan.shape(FITTING, own, scope) : undefined
     if (fitted === undefined || fitted.takesRest) {
-      const size = this.#number(e, says, number, plan, fitted && null) + from - at
+      const size = this.#number(says, number, plan, fitted && null) + from - at
       sizeOf(size, "size", plan)
-      if (isUnread) return unread(plan, at, size, left)
+      if (isUnread) return this.#unread(plan, at, size)
       return placeSized(plan, this, at, left, size, own, scope)
     }
     let part = plan.place(this, at, left, fitted, own)
@@ -639,8 +716,16 @@ class Placing implements StructFrame {
     }
     // Before that is written, which can be over it
     this.#hold(e, part)
-    this.#number(e, says, number, plan, whole)
+    this.#number(says, number, plan, whole)
     return part
+  }
+  /** Where something is whose content has not been looked at */
+  #unread(plan: Plan, at: number, size: number): Part {
+    const part = { at, size, end: at + size }
+    const left = this.#left(at)
+    if (size <= left) return part
+    if (!this.#isDoubtful) throwTooShort(plan, size, left)
+    return { ...part, problem: () => throwTooShort(plan, size, left) }
   }
 }
 
@@ -663,18 +748,23 @@ function checkMembers({ entries }: StructPlan, { values, path }: Filling): void 
 // ---------------------------------------------------------------------------------------------
 // Views
 
+/** Where a field is, unless it cannot be there */
+function partOf({ parts }: StructFrame, { index }: Entry): Part {
+  const part = parts[index]!
+  return part.problem === undefined ? part : part.problem()
+}
+
 /** A member: a getter, and a setter if it can be set, which read and write the bytes */
 function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> {
-  const { name, index, extent, plan } = e
+  const { name, extent, plan } = e
   if (extent !== undefined && plan instanceof BasicPlan) {
     return fixedMember(plan.type, plan.isSettable, extent, DATAVIEW, OFFSET)
   }
   return {
     get() {
       const frame = this[FRAME]
-      const part = frame.parts[index]!
       try {
-        return plan.get(frame, part)
+        return plan.get(frame, partOf(frame, e))
       } catch (error) {
         throw tell(error, () => frame.plan.labelOf(e))
       }
@@ -682,8 +772,7 @@ function memberOf(e: Entry): PropertyDescriptor & ThisType<Framed<StructFrame>> 
     ...(plan.isSettable && {
       set(value: unknown) {
         const frame = this[FRAME]
-        const part = frame.parts[index]!
-        plan.set(frame, part, value, name!)
+        plan.set(frame, partOf(frame, e), value, name!)
       },
     }),
   }
