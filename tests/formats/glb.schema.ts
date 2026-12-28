@@ -28,9 +28,12 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     const JsonChunk = struct(
       (e) => {
         const length = e.field(u32)
-        const data = e.field(json, { size: length })
         return {
-          fields: { length, type: e.field(utf8, { size: 4 }), data },
+          fields: {
+            length,
+            type: e.field(utf8, { size: 4 }),
+            ...e.seq({ size: length }, { data: json }),
+          },
         }
       },
       { init: () => ({ type: "JSON" }), check: ({ type }) => ({ type: type === "JSON" }) },
@@ -38,21 +41,25 @@ export const { Glb, JsonChunk, Chunk } = namespace(
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
     const Chunk = struct((e) => {
       const length = e.field(u32)
-      const data = e.field(bytes, { size: length })
-      return { fields: { length, type: e.field(utf8, { size: 4 }), data } }
+      return {
+        fields: {
+          length,
+          type: e.field(utf8, { size: 4 }),
+          ...e.seq({ size: length }, { data: bytes }),
+        },
+      }
     })
     const Glb = struct(
       (e) => {
         /** That of the file. The chunks after the JSON are as many as fill it. */
         const length = e.field(u32)
-        const chunks = e.field(sequence(Chunk), { to: length })
         return {
           fields: {
             magic: e.field(utf8, { size: 4 }),
             version: u32,
             length,
             json: JsonChunk,
-            chunks,
+            ...e.seq({ end: length }, { chunks: sequence(Chunk) }),
           },
         }
       },

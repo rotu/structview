@@ -42,9 +42,9 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | Kaitai | Here |
 | --- | --- |
 | `seq` | `fields`, each with its offset worked out if it is fixed, and else after the one before it |
-| `size`, `repeat: expr`, `repeat: eos` | a region: a field that says its `size` or `length`, or the rest |
-| `size` with `type` (a substream) | a field with a `size` whose type is a struct; `_io` is the region |
-| `pos` instances | fields with an `at`, which can be another field |
+| `size`, `repeat: expr`, `repeat: eos` | an `e.seq` with a `size`, a list with a `length`, or the rest |
+| `size` with `type` (a substream) | a struct in an `e.seq` with a `size`; `_io` is that |
+| `pos` instances | fields with an `at`; one that is in the bytes is for the program to go to |
 | the size of a type given by its parent | the region holding it |
 | `contents` | `init` and `check` |
 | `valid` | `check` |
@@ -107,13 +107,13 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.
 9. **`defineStruct` and `defineArray`:** side by side with this for good, or built on it one day.
 10. **Speed:** fields after a variable part read a per-view base offset. Benchmarks for them wait until the design settles.
-11. **Fields that a view does not have,** but that are only in the layout. They have no name, so `init` and `check` cannot say anything of them.
+11. **Fields that a view does not have,** such as a number that a list is written from. Each field has a name, so a view has all of them.
 12. **When wrong values matter.** Only when asked, for now, by `check`. An access that rejects what does not hold (an option of `read`, say) could come later, most likely for a stream reader, which has to find where a packet starts.
 13. **A value that `init` and `check` both have** is written twice, such as a magic number. A function of a few lines can compare a view with an object of them, as in [the WAV schema](../../tests/formats/wav.schema.ts). Whether the library should have it is open.
 14. **Fields counted from the end.** `e.rest` is the last field, so there is no way yet to write a checksum after it, whose place is 4 bytes before the end, unless something else says how large what is before it is.
-15. **Names:** `namespace`, `init`, `check`, `layout`, `seq`, `par`, `rest`, `until`, `le` and `be`, and where they are exported.
+15. **Names:** `namespace`, `init`, `check`, `seq`, `par`, `rest`, `until`, `le` and `be`, and where they are exported.
 16. **Types that are not in one place.** `at` is for a type that is one run of bytes. One could be in several, such as a number split between two fields, or in none, if it is only worked out from others. Such a type would take something else in place of `at`.
-17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be an option of its field.
+17. **Structs that need a number from outside** other than their size, such as an entry of a table whose format version is in the file's header. It could be an option of its field. A field whose place is in the bytes and that is not after the others, as an index gives, is one of these too: the program views those bytes itself.
 18. **How a tool looks into a type,** to write documentation or WGSL from it: there is no public way to ask a type for its fields and what was said of them.
 19. **Numbers in a nested struct that others depend on,** such as the length in a header that many messages start with. Fields that are `static`, and so are part of what a struct shows to the one it is in, could say which of them can be used. It is not needed yet: until then, the header's fields can be written in the struct itself, or the program that uses the types can check that the two agree.
 20. **Values of fields in parallel.** `read` gives every field, so it fails if one of them cannot be what is there. A view does not. Something would have to say which are there: a tag that hides the others would do, now that it has no part in where fields are.

@@ -43,7 +43,7 @@ function ipv4Bytes({
 describe("IPv4", () => {
   test("reads a header without options", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
-    expect([ip.version, ip.header_length]).toEqual([4, 20])
+    expect([ip.version, ip.ihl]).toEqual([4, 5])
     expect(ip.total_length).toBe(28)
     expect(toObject(ip.fragment)).toEqual({
       offset: 0,
@@ -70,7 +70,7 @@ describe("IPv4", () => {
   test("reads options, whose length comes from the header's length", () => {
     const routerAlert = [0x94, 0x04, 0x00, 0x00]
     const ip = new Ipv4(ipv4Bytes({ options: routerAlert, payload: udpHeader }))
-    expect(ip.header_length).toBe(24)
+    expect(ip.ihl).toBe(6)
     expect([...ip.options]).toEqual(routerAlert)
     expect([...ip.payload]).toEqual(udpHeader)
     expect(structByteLength(ip)).toBe(32)
@@ -80,8 +80,8 @@ describe("IPv4", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: udpHeader, versionIhl: 0x44 }))).toThrow(RangeError)
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
     // One that is given is what it is, if nothing is there to work it out from
-    expect(() => Ipv4.alloc({ header_length: 20, total_length: 16 })).toThrow(
-      /^payload: The size of bytes is -4/,
+    expect(() => Ipv4.alloc({ ihl: 5, total_length: 16 })).toThrow(
+      /^payload: The size of e\.seq is -4/,
     )
   })
 
@@ -95,7 +95,7 @@ describe("IPv4", () => {
     })
     expect([...bytes.subarray(0, 4)]).toEqual([0x46, 0, 0, 32])
     const value = Ipv4.read(bytes)
-    expect(value).toMatchObject({ version: 4, header_length: 24, total_length: 32, options })
+    expect(value).toMatchObject({ version: 4, ihl: 6, total_length: 32, options })
     // What was read has those of what was there: they follow a payload that is changed
     const shorter = Ipv4.encode({ ...value, payload: new Uint8Array(1) })
     expect(Ipv4.read(shorter).total_length).toBe(25)
@@ -119,7 +119,7 @@ describe("IPv4", () => {
     // The payload is not in it, and the options are
     ip.payload[0] = 1
     expect(headerChecksum(ip)).toBe(0xb961)
-    const withOptions = Ipv4.alloc({ header_length: 24, total_length: 24 })
+    const withOptions = Ipv4.alloc({ ihl: 6, total_length: 24 })
     const before = headerChecksum(withOptions)
     withOptions.options[3] = 1
     expect(headerChecksum(withOptions)).toBe(before - 1)

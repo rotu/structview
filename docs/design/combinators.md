@@ -21,7 +21,7 @@ export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f
   const Point = struct({ fields: { x: f32, y: f32 } })
   const Text = struct((e) => {
     const length = e.field(u16)
-    return { fields: { length, data: e.field(utf8, { size: length }) } }
+    return { fields: { length, ...e.seq({ size: length }, { data: utf8 }) } }
   })
   const Shape = struct(
     (e) => {
@@ -43,10 +43,10 @@ export const { Point, Text, Shape } = namespace(le, ({ struct, array, u8, u16, f
 |  | What it says | What makes it |
 | --- | --- | --- |
 | a type | what bytes mean, and nothing of where they are | the tools: `u16`, `struct`, `array`, `sequence` |
-| a layout | where the fields of one struct are, and nothing of what they hold | the `e` of that struct: `e.seq`, `e.par` |
-| the `fields` of a struct | what a view of it has, by name | what the struct is given |
+| a field | a type in one struct, maybe with its place | `u16.at(2)`, and the `e` of a struct: `e.field` |
+| a container | where some fields of one struct are together, and nothing of what they hold | that `e`: `e.seq`, `e.par` |
 
-A layout cannot be used as a type, or a type as a layout: both are errors, in TypeScript too. `sequence` is a type, whose items are of one type and any number. `e.seq` is a layout, of fields that are each known.
+`sequence` is a type, whose items are of one type and any number. `e.seq` is a container, of fields that are each known.
 
 **A type says how bytes are read and written. A field is a type in a struct, maybe with its place.** `u16` is a type, and `u16.at(2)` is a field: a `u16` that starts 2 bytes into its struct. They are separate, since a place means nothing where there is no struct: `array(u16.at(2))` is an error, in TypeScript too.
 
@@ -54,7 +54,7 @@ A layout cannot be used as a type, or a type as a layout: both are errors, in Ty
 
 **A field with an `at` is where that says, and moves no other.** The others follow each other as if it were not there: in `{ a: u8, far: u8.at(8), b: u8 }`, `b` is right after `a`. It can overlap them, and leave holes. To have fields that follow one that has a place, put them in a struct and give that the place. The struct ends where the last of all its fields does.
 
-**A field says where it is, and how large.** That is its `at`, and a `size` if its type does not say it: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others). Nothing else is for a field to say.
+**A field says where it is, and how large.** That is its `at`, and a `size` if its type does not say it: `utf8.at(8, { size: 4 })`, or `e.field(utf8, { size: 4 })` in [a struct that is given a function](#fields-that-depend-on-others). Both are numbers. If the bytes say how large it is, or where, that is for [a container](#containers) to say.
 
 **A list says what is in it:** its items, its `length`, and for an array its `stride`, which is how far apart they are. Those make sense without a struct: `array(u16, { length: 4 })` is a type, and can be an item of another list. In place of a stride, `align` says what that is a multiple of, and the size of an item is rounded up to it.
 
@@ -107,8 +107,8 @@ Another combinator is an ordinary function that takes types and gives one.
 ```ts
 const Chunk = struct((e) => {
   const length = e.field(u32)
-  const items = e.field(utf8, { size: length })
-  return { fields: { length, type: e.field(utf8, { size: 4 }), items } }
+  const type = e.field(utf8, { size: 4 })
+  return { fields: { length, type, ...e.seq({ size: length }, { items: utf8 }) } }
 })
 
 Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
@@ -116,28 +116,18 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
 
 - **What `e` makes is one field, of that struct.** The function keeps it in a variable, and gives it a name in `fields`. Any other field can be a type alone. `e.field(u8)` is one field, and `e.field(utf8, { size: 4 })` says more of it.
 - **It is of no other struct.** Each has its own `e`, so where one is declared inside another, it is plain whose field each one is. To put a field in a struct that it was not made for is an error, and so is to depend on one there, or to give one two names. That is what `e.field` is for: a `field` that belonged to nothing could be put in two structs, and would then say nothing of which one is meant.
-- **Where a field takes a number, it takes a field that holds one,** if that has its place already. Those whose `at` is a number, and of which nothing else is said, have theirs first, then those that follow each other, and last the others with an `at`. So it does not matter which is declared first. More than one can take the same.
-
-  |  | What the number says |
-  | --- | --- |
-  | `{ size: length }` | how many bytes it takes |
-  | `{ to: length }` | where it ends, from the start of the struct, such as the total length of a packet |
-  | `{ at: offset }` | where it starts, from the start of the struct |
-
-- **It works both ways.** When a struct is read, the number says how large the other field is. When one is made, it is written from what that is made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If neither is, it is 0. So a header whose `to` says where its options end needs one of them, if only `options: []`. If two fields take the same number, they have to agree.
-- **A place that is given is used,** as it is not known from what is there. Otherwise the field is put after all that is placed before it, and its place is written.
-- **A list takes them too,** as its `length` or its `stride`, wherever it is. So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes, and that start where the file says:
+- **A container takes a number that says its size, or where it ends,** and a list its `length` or its `stride`, if that has its place already. Those with an `at` have theirs first, but for lists that take a number, which have it last. So it does not matter which is declared first. More than one can take the same.
+- **It works both ways.** When a struct is read, the number says how large the others are. When one is made, it is written from what they are made from, whatever value it is given itself, so a value can be read, changed and written. If only the number is given, it is room to fill in: `Chunk.alloc({ length: 16 })`. If two take the same number, they have to agree.
+- **A list takes them wherever it is.** So the lists in it can too, and what each one says stands beside its items. That is how an image has a width and a height, here with rows that are padded to 4 bytes:
 
   ```ts
-  const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }), {
-    at: pixel_offset,
-  })
+  const rows = array(array(Bgr, { length: width }), { length: height, align: 4 })
   ```
 
   Without a row, there is only the width itself to say what it is, so then one that is given is used. So is a stride that is given: how far apart items are is not known from them.
 
 - **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
-- **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
+- **What the number means can be worked out,** [by a function](#containers), such as the length of an IPv4 header, which is in words of 4 bytes.
 - **What is wrong with it is found when it is declared:** a number that is not in the struct, or has its place after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
 
 **A field's type is the same in every struct.** What its bytes hold can say how large it is, and where, but not what it is. If they say that too, there are three ways to write it:
@@ -159,47 +149,59 @@ const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
 - **It is for a type that does not say where it ends.** That can be `bytes`, a list without a length, or another such struct.
 - **Nothing is ignored.** What is not known of a block is in its rest, so it is still there when the block is read and written again.
 
-### Layout
+### Containers
 
-**Where fields are is apart from which of them a view has.** The `fields` of a struct are what a view has. They are placed in that order, unless `e.layout` says how:
+**`e.seq` puts some fields in a place whose size something says,** and gives them back, to have among the others:
 
 ```ts
-const Message = struct((e) => {
-  const kind = e.field(u8)
-  const code = e.field(u16)
-  const ratio = e.field(f32)
-  const sum = e.field(u8)
-  e.layout(e.seq(kind, e.par({ size: 4 }, code, ratio), sum))
-  return { fields: { kind, code, ratio, sum } }
-})
+const Packet = struct(
+  (e) => {
+    const [words, length] = [e.field(u8), e.field(u16)]
+    return {
+      fields: {
+        words,
+        length,
+        ...e.seq({ end: [words, (n) => n * 4] }, { options: bytes }),
+        ...e.seq({ size: length }, { id: u8, name: Text, data: bytes }),
+        sum: u8,
+      },
+    }
+  },
+  { init: ({ options = [] }) => ({ words: (3 + options.length) / 4 }) },
+)
 ```
 
-- **It is called, and not part of what the function gives,** since TypeScript has no use for it. It is called once.
-- **`e.seq` is for fields one after another, and `e.par` for fields in parallel,** which start at the same place. A `seq` takes its size from what is in it, and a `par` is given its own. Each takes fields, and other layouts: `e.par({ size }, plain, e.seq(heading, results))`.
-- **A field has one place,** so to put one in a layout twice is an error.
-- **It has every field that a view has,** but for those with an `at`. Those are where that says whatever the layout is, so one in a layout is an error.
-- **It can have fields that a view does not.** Such a field has no name, so it cannot be given a value. It is for a number that something else is written from. A `rest` cannot be one, or what is in it would be lost.
+- **It has a `size`, or an `end`,** which is counted from the start of the struct, such as the total length of a packet. Each is a number, a field that holds one, or some fields and then a function that works it out from what they hold.
+- **What a function works out is not worked out backwards.** So those fields have to be given when the struct is made, or be what [`init`](#what-is-written-and-what-is-checked) gives. The function is run when a view is made, and when a struct is.
+- **What is in it can take less.** The next field starts where the container ends, so there can be a hole, or fields of a later version that this one does not know. If the last field in it does not always have the same size, and says none, it is given what is left, and has to be as large as that.
+- **A field that says its size is written from what is in it.** If the last field takes what is left, and is given, that is so whatever the number is given itself. If not, a number that is given is used, so a hole is as large as it was.
+- **It gives fields, not a type,** so a view has them beside the others: `packet.name`. To have them together, as `packet.body.name`, make a struct of them, and put that in it.
+- **The struct has to have all of them,** next to each other and in the same order. It is an error if it does not.
+- **They can be in each other.** An `e.seq` with no size of its own is for [fields in parallel](#fields-in-parallel).
+- **It is how something is put at a place that the file says:** what is before that ends there. A BMP file says where its rows start, so [its type](../../tests/formats/bmp.schema.ts) has a field between its header and those, `...e.seq({ end: pixel_offset }, { extra: bytes })`.
+- **A field with an `at` cannot be in one.** That is where it says, whatever the others do.
 
 ### Fields in parallel
 
-`e.par` is what C calls a union.
+**`e.par` puts fields at the same place,** as C does in a union:
+
+```ts
+const Message = struct((e) => {
+  const size = e.field(u16)
+  const address = {
+    v4: Ipv4Address,
+    ...e.seq({ kind: u8, host: utf8 }),
+    raw: bytes,
+  }
+  return { fields: { size, ...e.par({ size }, address), port: u16 } }
+})
+```
 
 - **Nothing picks one.** Nothing in the bytes says which is there, so a view has all of them, and each reads those bytes in its own way. The wrong one reads as something too. For the program to know which is right is up to the format.
-- **It has a size of its own,** a number or a field before it. What is after it starts that many bytes later, whatever is in it. So nothing depends on which is there:
-
-  ```ts
-  const kind = e.field(u8)
-  const size = e.field(u16)
-  const v4 = e.field(Ipv4Address)
-  const host = e.field(Host) // has a length of its own, and then a name
-  const raw = e.field(bytes)
-  const port = e.field(u16)
-  e.layout(e.seq(kind, size, e.par({ size }, v4, host, raw), port))
-  ```
-
+- **It has a size, or an end, as an `e.seq` has.** What is after it starts there, whatever is in it. So nothing depends on which is there.
 - **That is never worked out from what is in it.** To write the struct above, give it the `size`, as well as the `host`: nothing says that the longest of what is given is all that there is.
-- **One can take less than all of it,** as a `u16` beside an `f32` does. If the last field in one does not always have the same size, and says none, it is given what is left. So `raw` is all of it, and `host` has to be as large as that.
-- **What is in it cannot say where others are.** A number in one cannot be the size of another field, in the same group or after it. What needs that is a struct of its own.
+- **One can take less than all of it,** as a `v4` beside a longer `host` does. Here `raw` is all of it, and `host` is all but its first byte.
+- **What is in it cannot say where others are.** A number in one cannot be the size of another field, in the same group or after it. What needs that is a struct of its own, as one that has the size of its text before it.
 - **`e.rest` cannot be in one,** since that is the rest of the struct. If only what a struct is in says how large it is, the rest of it can be `bytes`, for the program to view as one type or another.
 - **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if there is no space for that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
 - **What is written is what is given.** What is not given is left alone.
@@ -208,7 +210,7 @@ const Message = struct((e) => {
 
 ### What a view looks at
 
-**If the size of a field is known without what is in it, that is not looked at before it is asked for.** It is known if it is always the same, or if a field before it says it, or if the field is the rest. So where the next field starts does not depend on it. If a block is damaged, or is of a kind that is not known, what is around it can be read still: making the view is no error, and `view.block` is. `read` asks for everything, so that is one too, and `check` reports it.
+**If the size of a field is known without what is in it, that is not looked at before it is asked for.** It is known if it is always the same, or if it is all that is left of a container, or of its struct. So where the next field starts does not depend on it. If a block is damaged, or is of a kind that is not known, what is around it can be read still: making the view is no error, and `view.block` is. `read` asks for everything, so that is one too, and `check` reports it.
 
 - **Without a size, a field is looked at when the view is made,** as far as it takes to find where it ends.
 - **So is a list that takes a number from another field,** such as its `length`, since that could be changed after.
@@ -245,7 +247,7 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 
 ### How many bytes, and how many items
 
-Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is: `{ size: bytes }`, or `{ to: end }`, of the field says the first, and `{ length: count }` of the list the second.
+Two things can be said of how long a list is: its size in bytes, and how many items it has. Formats give either, or both, and put them right before the list or somewhere else. Each is a field, and it does not matter where that is: `e.seq({ size: bytes }, { list })` says the first, and `{ length: count }` of the list the second.
 
 - **If both are said, they should agree.** An array whose items do not take its size is an error. Of a sequence, telling takes going through it, so it is `check` that reports it.
 - **There is no type for something with its size before it.** The size is a field like any other, so it can be read, and it is in the value: a list of texts reads as `[{ size: 1, text: "a" }]`, and not as `["a"]`. A format that has many of them can have a function that makes such a struct of any type:
@@ -254,7 +256,7 @@ Two things can be said of how long a list is: its size in bytes, and how many it
   const Sized = <T extends AnyType>(Type: T) =>
     struct((e) => {
       const size = e.field(u8)
-      return { fields: { size, data: e.field(Type, { size }) } }
+      return { fields: { size, ...e.seq({ size }, { data: Type }) } }
     })
   ```
 
@@ -288,7 +290,7 @@ const Packet = struct((e) => {
     version: { from: 4, count: 4 },
     size: { from: 0, count: 4 },
   })
-  return { fields: { ...first, flags: Flags, data: e.field(bytes, { size: first.size }) } }
+  return { fields: { ...first, flags: Flags, ...e.seq({ size: first.size }, { data: bytes }) } }
 })
 
 const packet = Packet.view(bytes)
@@ -402,11 +404,12 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Topic | Decision |
 | --- | --- |
 | Declaring types | **In JavaScript, as values** (see [Types](#types)). JSON was tried, with functions that it named (last in commit `ec6301c`), and before that, combinators in a scope (last in `78d100a`), where a field was a function of the ones before it. |
-| Numbers that say a size | **An option that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
+| Numbers that say a size | **A bound that is another field,** in a function that is run when the struct is declared. It was once two fields that were made together, `const [length, items] = e.sized(u32, utf8)`: that took a function for each thing a number can say, and lists that were made of such halves. A function that placed the fields could not do it: it was given what a number holds, so it went only from numbers to places. A second one, from content to numbers, was tried, and says everything twice. So was one that is run once and links fields after they are declared, which is a second place to look. |
 | A size right before something | **A field, as anywhere else.** There were two types for it, `sized(u8, utf8)` and `counted(u8, list)`, whose value had no number in it (last in commit `71a7a2f`). They were a second way to say what an option does, and a kind of type that everything else had to look into. |
 | What places the fields | **Their order, and `at`.** There were three more ways (last in commit `c39bb9a`): a function `layout`, that placed fields for each view; `packed`, a rule that gave fields their places; and `field`, for those that a layout was to place. A layout went one way, so whoever made a struct had to give each number that it read, and none of the six formats needed one. One thing is lost: a field cannot take a number that is in a nested struct (see [later](later.md#not-decided-yet)). |
 | Fields that are there if there is space | **Not for now.** `e.optional(field)` made one `undefined` if its place was past the end of its struct (last in `1cc0ccb`). It is not settled what it should be of: the struct, or something in it that has a size. Until then, `e.rest(bytes)` has what is there, for the program to look into. |
-| What a view has, and where that is | **Two things:** `fields`, and `e.layout`. While they were one, fields could overlap only at places that are always the same. |
+| What has a size that the bytes say | **A container, and not a field.** Any field could take its `size`, its end or its `at` from another (last in `815c224`). A container has one rule for all of them, can hold more than one field, and can have a function work out its size. |
+| What a view has, and where that is | **Both are in `fields`,** where a container gives back what is in it. They were two things for a time (`e.layout`, last in `815c224`), so each field was written twice. |
 | Unions | **Of places, and not of types:** `e.par`. A type that was one of several structs was tried (last in `70a9307`). It had to pick one, by its size, and to pass on to each branch what the struct around it knew. |
 | Which of the fields in parallel is there | **Nothing depends on it.** Each could once say its own size, or have a type that a tag chose (last in `7f3a787`). So all of them were read to find where the next field is, and that failed for bytes that were not theirs. |
 | How large an `e.par` is | **It is told,** as an array's stride is. It was as long as the longest of what was in it (last in `c21edca`), so each of those had to say a size, and to make one, some had to be written before the others. |
@@ -436,7 +439,7 @@ What it leaves out, and what is not decided, is in [what may come later](later.m
 
 `src/library.ts` and the files beside it. The package does not export it; `toObject` and `assign` it does.
 
-**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own. Layouts are in `library-layout.ts`, since they are not types:
+**What a type is made of asks it, and does not look into it.** Every type answers the same questions (`Plan`, in `library-plan.ts`), and each of the three that there are, a value, a list and a struct, is in a file of its own. Containers are in `library-layout.ts`, since they are not types:
 
 |  |  |
 | --- | --- |

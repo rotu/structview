@@ -1,7 +1,7 @@
 /**
  * @file Fields, and where they are in a struct. A type says what bytes mean, and a field is a type
- *   in a struct. A layout says where fields are, and knows nothing of types. What a view has is
- *   said apart from that, by the names that a struct gives its fields.
+ *   in a struct. A layout says where fields are, and knows nothing of types. Each field knows which
+ *   containers it was put in, so the order of the fields of a struct says all of its layout.
  */
 
 import { BasicPlan } from "./library-basic.ts"
@@ -23,22 +23,19 @@ import {
 /** What can be said of a field */
 export interface FieldParams {
   readonly at?: unknown
-  /** Where it ends, which only another field says */
-  readonly to?: unknown
   readonly size?: unknown
 }
 
 /** What is given where a number is: that, or a field that holds one */
-export function countOf(value: unknown, what: Says, plan?: Called): Count | undefined {
+export function countOf(value: unknown, what: Says, of: Called): Count | undefined {
   if (typeof value !== "object" && typeof value !== "function") return value as number | undefined
-  const of = plan === undefined ? "a list" : nameOf(plan)
   const field = value as FieldsInfo[string] & { readonly [TYPE]?: unknown }
   if (field?.[FIELD] === undefined || TYPE in field) {
-    throw new TypeError(`The ${what} of ${of} is a number, or a field that holds one`)
+    throw new TypeError(`The ${what} of ${nameOf(of)} is a number, or a field that holds one`)
   }
   const number = field[FIELD]
   if (!(number.plan instanceof BasicPlan)) {
-    throw new TypeError(`The ${what} of ${of} is a field that does not hold a number`)
+    throw new TypeError(`The ${what} of ${nameOf(of)} is a field that does not hold a number`)
   }
   return number
 }
@@ -51,29 +48,23 @@ export function rejectOthers(what: string, others: object): void {
 /** @param options What a field says beside its type */
 export function fieldOf(
   { plan, owner }: FieldInfo,
-  { at, to, size, ...others }: FieldParams,
+  { at, size, ...others }: FieldParams,
 ): FieldInfo {
   rejectOthers("A field", others)
-  const info = {
-    plan,
-    owner,
-    at: countOf(at, "at", plan),
-    size: countOf(size, "size", plan),
-    to: countOf(to, "to", plan),
+  const numberOf = (value: unknown, what: string): number | undefined => {
+    if (value === undefined) return undefined
+    if (typeof value !== "object") return sizeOf(value, what, plan)
+    throw new TypeError(
+      `The ${what} of a field is a number: what another field says is the size or the end of an e.seq that it is in`,
+    )
   }
-  if (typeof info.to === "number") throw new TypeError("Where a field ends is another field")
-  if (info.to !== undefined && info.size !== undefined) {
-    throw new TypeError(`${nameOf(plan)} takes a size or where it ends, and not both`)
+  const info = { plan, owner, at: numberOf(at, "offset"), size: numberOf(size, "size") }
+  // One that takes numbers from others is found when it has its place
+  if (info.size !== undefined && plan.numbers.length === 0) {
+    const own = plan.shape(info.size).size
+    if (own !== undefined && own !== info.size) throwMisfit(plan, own, info.size)
   }
-  if (typeof info.size === "number") {
-    sizeOf(info.size, "size", plan)
-    // One that takes numbers from others is found when it has its place
-    const own = plan.numbers.length === 0 ? plan.shape(info.size).size : undefined
-    if (own !== undefined && own !== info.size) {
-      throwMisfit(plan, own, info.size)
-    }
-  }
-  return { ...info, to: info.to }
+  return info
 }
 
 /** Fields, by name: each a type, or a field */
@@ -82,215 +73,225 @@ export interface FieldsInfo {
     readonly [FIELD]: FieldInfo
     /** Whether it takes all that its struct has after the field before it */
     readonly isRest?: boolean
+    /** What it was put in, from the outside in */
+    readonly containers?: readonly Container[]
   }
 }
-// ---------------------------------------------------------------------------------------------
-// Layouts
-
-/**
- * Says where fields are, and nothing of what they hold, or of which of them a view has: one field,
- * or some in sequence, or in parallel
- *
- * @template F What stands for a field
- */
-export type Layout<F> = F | Seq<F> | Par<F> | Same<F>
-/** Each starts where the one before it ends */
-export class Seq<F> {
-  readonly items: readonly Layout<F>[]
-  constructor(items: readonly Layout<F>[]) {
-    this.items = items
-  }
-}
-/** Each starts at the same place, and has no more than `size`. What is after them is after that. */
-export class Par<F> {
-  readonly items: readonly Layout<F>[]
-  readonly size: Count
-  /** How many fields have their places before it, which `size` can be one of */
-  readonly after: number
-  constructor(items: readonly Layout<F>[], size: Count, after = 0) {
-    this.items = items
-    this.size = size
-    this.after = after
-  }
-}
-/** All of them are in the same bytes: they are bits of one integer */
-export class Same<F> {
-  readonly items: readonly F[]
-  constructor(items: readonly F[]) {
-    this.items = items
-  }
-}
-/** What errors call one */
-export const PAR: Called = { name: "e.par", kind: "layout" }
-
-export function parOf<F>(
-  options: { readonly size?: unknown },
-  items: readonly Layout<F>[],
-): Par<F> {
-  const { size, ...others } = options
-  const count = FIELD in options || "items" in options ? undefined : countOf(size, "size", PAR)
-  if (count === undefined)
-    throw new TypeError("e.par is given its size first: e.par({ size: 4 }, …)")
-  rejectOthers("e.par", others)
-  if (typeof count === "number") sizeOf(count, "size", PAR)
-  return new Par(items, count)
-}
-
-export const fieldsOf = <F>(layout: Layout<F>): readonly F[] =>
-  layout instanceof Seq || layout instanceof Par || layout instanceof Same
-    ? layout.items.flatMap((item) => fieldsOf<F>(item))
-    : [layout as F]
-
-/** Stands for a struct that is given a function: its fields are made for this */
-export interface Owner {
-  /** Where its fields are, if that is not their order */
-  layout?: Layout<FieldsInfo[string]>
-  /** Whether that can no longer be said */
-  isDeclared?: boolean
-}
-
-/** A field that has a place in a struct */
-export interface Placed {
-  /** `undefined` if a view does not have it */
-  readonly name: string | undefined
-  readonly isRest: boolean
-  /** Whether it is in parallel with others, so that its bytes may not be its own */
-  readonly isInPar: boolean
-  /** Whether nothing comes after it in its struct; or if it `isInPar`, in its branch of that */
-  readonly isLast: boolean
-  /** What it was declared as, which others mean it by */
-  readonly info: FieldInfo
-}
-/** What a field is called in errors */
-export const labelOf = ({ name, info }: Placed): string => name ?? nameOf(info.plan)
-
-/** Whether other fields say where something is, or how large */
-export const isSaid = ({ at, size, to, plan }: FieldInfo): boolean =>
-  [at, size, to].some((from) => typeof from === "object") || plan.numbers.length > 0
-
-/** Where the fields of a struct are, each of which is its index in `placed` */
-export interface Places {
-  /** In the order that they have their places */
-  readonly placed: readonly Placed[]
-  readonly layout: Layout<number>
-  /** Those with an `at` that nothing else is said of, so they can be read before the layout */
-  readonly before: readonly number[]
-  /** The others with an `at`: they can go by any field that is in the layout */
-  readonly after: readonly number[]
-}
-
 function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo {
   if (field?.[FIELD] === undefined) throw new TypeError(`The field ${name} has no type`)
   return field[FIELD]
 }
 
-/** What places the fields of a struct: its layout, or the order in which they are written */
-export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
+// ---------------------------------------------------------------------------------------------
+// Containers
+
+/** One after another, or each from the same place */
+type Kind = "seq" | "par"
+/** What `e.seq` or `e.par` was given fields for */
+interface Container {
+  readonly kind: Kind
+  readonly bound: Bound | undefined
+  readonly fields: readonly FieldInfo[]
+}
+/** What says how large a container is, or where it ends */
+export interface Bound {
+  readonly says: "size" | "end"
+  readonly count: Count | Computed
+}
+/** What is worked out from numbers that fields hold. Nothing works those out from it. */
+export class Computed {
+  readonly from: readonly FieldInfo[]
+  readonly get: (...numbers: number[]) => number
+  constructor(from: readonly FieldInfo[], get: (...numbers: number[]) => number) {
+    this.from = from
+    this.get = get
+  }
+}
+/** What errors call one */
+export const calledOf = (kind: Kind): Called => ({ name: `e.${kind}`, kind })
+
+function boundOf(kind: Kind, given: object): Bound {
+  const { size, end, ...others } = given as { readonly size?: unknown; readonly end?: unknown }
+  const called = calledOf(kind)
+  rejectOthers(called.name!, others)
+  if ((size === undefined) === (end === undefined)) {
+    throw new TypeError(`${called.name} is given its size, or where it ends, before its fields`)
+  }
+  const says = size === undefined ? "end" : "size"
+  const value = size ?? end
+  if (!Array.isArray(value)) {
+    const count = countOf(value, says, called)!
+    return { says, count: typeof count === "object" ? count : sizeOf(count, says, called) }
+  }
+  const get: unknown = value.at(-1)
+  if (typeof get !== "function") {
+    throw new TypeError(`The ${says} of ${called.name} is fields, and then what works it out`)
+  }
+  const from = value.slice(0, -1).map((number) => {
+    if (typeof number === "object") return countOf(number, says, called) as FieldInfo
+    throw new TypeError(`The ${says} of ${called.name} is worked out from fields`)
+  })
+  return { says, count: new Computed(from, get as Computed["get"]) }
+}
+
+/** Fields as they are in a container: they are fields of `owner`, and know that they are in it */
+export function contain(
+  kind: Kind,
+  bound: object | undefined,
+  fields: FieldsInfo,
+  owner: object,
+): FieldsInfo {
+  const what = `e.${kind}`
+  const own = Object.entries(fields).map(([name, field]) => {
+    const info = infoOf(name, field)
+    if (field.isRest === true) {
+      throw new TypeError(
+        `${name} is the rest of its struct, and not of ${what}: a field without a size takes what is left of that`,
+      )
+    }
+    if (info.at !== undefined) {
+      throw new TypeError(`${name} has a place of its own, so it cannot be in ${what}`)
+    }
+    return { name, field, info: info.owner === undefined ? { ...info, owner } : info }
+  })
+  if (own.length === 0) throw new TypeError(`${what} is given fields, by name`)
+  const container: Container = {
+    kind,
+    bound: kind === "seq" && bound === undefined ? undefined : boundOf(kind, bound ?? {}),
+    fields: own.map(({ info }) => info),
+  }
+  return Object.fromEntries(
+    own.map(({ name, field, info }) => [
+      name,
+      { [FIELD]: info, containers: [container, ...(field.containers ?? [])] },
+    ]),
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layouts
+
+/** Where fields are, each of which is its index in `placed`: one, or some together */
+export type Layout = number | Group
+export interface Group {
+  /** If that is `same`, they are bits of one integer */
+  readonly kind: Kind | "same"
+  readonly items: readonly Layout[]
+  /** An `e.par` has one, and then what is after that starts there, whatever is in it */
+  readonly bound?: Bound | undefined
+}
+export const fieldsOf = (layout: Layout): readonly number[] =>
+  typeof layout === "number" ? [layout] : layout.items.flatMap(fieldsOf)
+
+/** A field that has a place in a struct */
+export interface Placed {
+  readonly name: string
+  readonly isRest: boolean
+  /** Whether it is in parallel with others, so that its bytes may not be its own */
+  readonly isInPar: boolean
+  /** Whether it is the last in a container that has a size, and can take what is left of that */
+  readonly isEnd: boolean
+  /** What it was declared as, which others mean it by */
+  readonly info: FieldInfo
+}
+
+/** Where the fields of a struct are */
+export interface Places {
+  /** In the order that they have their places */
+  readonly placed: readonly Placed[]
+  readonly layout: Group
+  /** Those with an `at`, which are not in the layout: these are read before that */
+  readonly before: readonly number[]
+  /** These go by numbers that can be in it */
+  readonly after: readonly number[]
+}
+
+/** @param owner What the fields of this struct were made for */
+export function placesOf(fields: FieldsInfo, owner: object | undefined): Places {
   const views = Object.entries(fields).map(([name, field]) => ({
     name,
     info: infoOf(name, field),
     isRest: field.isRest === true,
     isInPar: false,
-    isLast: false,
+    isEnd: false,
+    containers: field.containers ?? [],
   }))
-  const checkOwner = (info: FieldInfo, name: string) => {
-    if (info.owner === owner) return
-    throw new TypeError(`${name} is a field that was made for another struct`)
-  }
+  type View = (typeof views)[number]
   for (const { name, info } of views) {
     if (info.owner === undefined) continue
-    checkOwner(info, name)
+    if (info.owner !== owner) {
+      throw new TypeError(`${name} is a field that was made for another struct`)
+    }
     const first = views.find((other) => other.info === info)!
     if (first.name !== name) throw new TypeError(`${name} is the same field as ${first.name}`)
   }
-  const isEarly = ({ info }: Placed) => typeof info.at === "number" && !isSaid(info)
-  const placed: Placed[] = views.filter(isEarly)
-  const before = placed.map((_, i) => i)
-  const put = (field: Placed): number => {
-    if (field.isRest && field.isInPar) {
-      throw new TypeError(
-        `${labelOf(field)} is the rest of its struct, which e.par does not give: a field without a size takes what is left of that`,
-      )
-    }
-    if (field.isRest && !field.isLast) {
-      throw new TypeError(`${labelOf(field)} is the rest of its struct, so it must be last`)
-    }
-    return placed.push(field) - 1
-  }
-  /** One after another, but for those that are bits of the same integer */
-  const inOrder = (items: readonly Layout<number>[]): Seq<number> => {
-    const each: Layout<number>[] = []
-    let last: { integer: object; items: number[] } | undefined
-    for (const item of items) {
-      const integer = typeof item === "number" ? placed[item]!.info.integer : undefined
-      if (integer !== undefined && integer === last?.integer) {
-        last.items.push(item as number)
+  const [early, late] = [true, false].map((isEarly) =>
+    views.filter(({ info: { at, plan } }) => {
+      return at !== undefined && (plan.numbers.length === 0) === isEarly
+    }),
+  ) as [View[], View[]]
+  const placed: Placed[] = []
+  const put = (view: View): number => placed.push(view) - 1
+  const before = early.map(put)
+
+  const integers = new Map<object, string>()
+  /**
+   * @param depth How many containers all of them are in, the last of which is `container`
+   * @param isEnd Whether that ends where one with a size does
+   */
+  const take = (
+    some: readonly View[],
+    depth: number,
+    { kind, bound }: Pick<Container, "kind" | "bound">,
+    isInPar: boolean,
+    isEnd: boolean,
+  ): Group => {
+    const items: Layout[] = []
+    /** What a field is in with those next to it: a container, or an integer */
+    const partOf = (view: View | undefined) => view?.containers[depth] ?? view?.info.integer
+    for (let from = 0, to; from < some.length; from = to) {
+      const field = some[from]!
+      const part = partOf(field)
+      to = from + 1
+      while (part !== undefined && partOf(some[to]) === part) to++
+      const inIt = some.slice(from, to)
+      const own = {
+        isInPar: isInPar || kind === "par",
+        isEnd: (isEnd || bound !== undefined) && (kind === "par" || to === some.length),
+      }
+      const container = field.containers[depth]
+      if (container !== undefined) {
+        const { fields: all } = container
+        if (all.length !== inIt.length || all.some((info, i) => info !== inIt[i]!.info)) {
+          throw new TypeError(
+            `${field.name} is in e.${container.kind}, whose fields the struct must have together, and in the same order`,
+          )
+        }
+        items.push(take(inIt, depth + 1, container, own.isInPar, own.isEnd))
         continue
       }
-      last = integer && { integer, items: [item as number] }
-      each.push(last === undefined ? item : new Same(last.items))
+      if (field.isRest && to !== some.length) {
+        throw new TypeError(`${field.name} is the rest of its struct, so it must be last`)
+      }
+      const indices = inIt.map((view) => put({ ...view, ...own }))
+      const { integer } = field.info
+      if (integer !== undefined) {
+        const other = integers.get(integer)
+        if (other !== undefined) {
+          throw new TypeError(
+            `${field.name} has bits of the same integer as ${other}, so it must be next to that`,
+          )
+        }
+        integers.set(integer, field.name)
+      }
+      items.push(indices.length === 1 ? indices[0]! : { kind: "same", items: indices })
     }
-    return new Seq(each)
-  }
-  const take = (
-    item: Layout<FieldsInfo[string]>,
-    isInPar: boolean,
-    isLast: boolean,
-  ): Layout<number> => {
-    if (item instanceof Seq) {
-      const last = item.items.length - 1
-      return inOrder(item.items.map((each, i) => take(each, isInPar, isLast && i === last)))
-    }
-    if (item instanceof Par) {
-      const after = placed.length
-      return new Par(
-        item.items.map((each) => take(each, true, true)),
-        item.size,
-        after,
-      )
-    }
-    if (item instanceof Same) throw new TypeError("e.bitfields gives fields, and not a layout")
-    const info = item?.[FIELD]
-    if (info?.owner === undefined) {
-      throw new TypeError(`A layout is of fields that were made by the "e" of its struct`)
-    }
-    const view = views.find((other) => other.info === info)
-    const name = view?.name ?? nameOf(info.plan)
-    checkOwner(info, name)
-    if (info.at !== undefined) {
-      throw new TypeError(`${name} has a place of its own, so it cannot be in the layout`)
-    }
-    if (placed.some((other) => other.info === info)) {
-      throw new TypeError(`${name} is one field, but it has two places in the layout`)
-    }
-    const isRest = item.isRest === true
-    if (isRest && view === undefined) {
-      throw new TypeError(`The rest of a struct must be one of its fields, or it would be lost`)
-    }
-    return put({ name: view?.name, info, isRest, isInPar, isLast })
+    return { kind, bound, items }
   }
   const flow = views.filter(({ info }) => info.at === undefined)
-  let layout: Layout<number>
-  if (owner?.layout === undefined) {
-    // JavaScript puts these first, wherever they are written
-    const lost = flow.find(({ name }) => /^(0|[1-9]\d*)$/.test(name))
-    if (lost !== undefined) throw new TypeError(`${lost.name} is a number, so its order is lost`)
-    const last = flow.at(-1)
-    layout = inOrder(flow.map((field) => put({ ...field, isLast: field === last })))
-  } else {
-    layout = take(owner.layout, false, true)
-    const missing = flow.find(({ info }) => !placed.some((other) => other.info === info))
-    if (missing !== undefined) throw new TypeError(`${missing.name} is not in the layout`)
-  }
-  for (const [i, { info }] of placed.entries()) {
-    const { integer } = info
-    if (integer === undefined || placed[i - 1]?.info.integer === integer) continue
-    const other = placed.slice(0, i).find((each) => each.info.integer === integer)
-    if (other === undefined) continue
-    throw new TypeError(
-      `${labelOf(placed[i]!)} has bits of the same integer as ${labelOf(other)}, so it must be next to that`,
-    )
-  }
-  const late = views.filter((field) => field.info.at !== undefined && !isEarly(field))
-  return { placed, layout, before, after: late.map((field) => placed.push(field) - 1) }
+  // JavaScript puts these first, wherever they are written
+  const lost = flow.find(({ name }) => /^(0|[1-9]\d*)$/.test(name))
+  if (lost !== undefined) throw new TypeError(`${lost.name} is a number, so its order is lost`)
+  const layout = take(flow, 0, { kind: "seq", bound: undefined }, false, false)
+  return { placed, layout, before, after: late.map(put) }
 }

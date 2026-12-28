@@ -24,7 +24,7 @@ const { Header, Message, Messages, Pair, Rest } = namespace(
   ({ struct, array, sequence, u8, u16, utf8, bytes }) => {
     const Message = struct((e) => {
       const length = e.field(u16)
-      return { fields: { length, text: e.field(utf8, { size: length }) } }
+      return { fields: { length, ...e.seq({ size: length }, { text: utf8 }) } }
     })
     return {
       Header: struct({
@@ -76,7 +76,7 @@ const allocated = (() => {
     data_id: "data",
   }
   return [
-    ["IPv4", Ipv4, Ipv4.alloc({ version: 4, header_length: 24, total_length: 28 })],
+    ["IPv4", Ipv4, Ipv4.alloc({ version: 4, ihl: 6, total_length: 28 })],
     ["TLS", ClientHello, hello],
     [
       "BMP",
@@ -353,7 +353,7 @@ test("a count in the bytes can be anything: only the items that are there are go
       const Fixed = struct({ size: 2, fields: { x: u16.at(0) } })
       const Varied = struct((e) => {
         const n = e.field(u8)
-        return { fields: { n, data: e.field(bytes, { size: n }) } }
+        return { fields: { n, ...e.seq({ size: n }, { data: bytes }) } }
       })
       const Counted = <T extends AnyType>(Item: T) =>
         struct((e) => {
@@ -365,7 +365,7 @@ test("a count in the bytes can be anything: only the items that are there are go
         VariedList: Counted(Varied),
         Filled: struct((e) => {
           const size = e.field(u32)
-          return { fields: { size, items: e.field(sequence(Fixed), { size }) } }
+          return { fields: { size, ...e.seq({ size }, { items: sequence(Fixed) }) } }
         }),
       }
     },

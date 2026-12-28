@@ -23,15 +23,12 @@ import {
   type Region,
 } from "./library-plan.ts"
 import {
+  contain,
   countOf,
   fieldOf,
-  parOf,
   rejectOthers,
-  Seq,
   type FieldParams,
   type FieldsInfo,
-  type Layout as LayoutOf,
-  type Owner,
 } from "./library-layout.ts"
 import { StructPlan, type Hooks, type StructOptions } from "./library-struct.ts"
 import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
@@ -363,8 +360,8 @@ export function array(item: AnyType, options: ArrayOptions = {}): unknown {
   const { length, stride, align, ...others } = options
   rejectOthers("An array", others)
   const numbers = {
-    length: countOf(length, "length"),
-    stride: countOf(stride, "stride"),
+    length: countOf(length, "length", { kind: "list" }),
+    stride: countOf(stride, "stride", { kind: "list" }),
     align,
   }
   return listOf(new ArrayPlan(planOf(item), numbers), length !== undefined)
@@ -394,7 +391,10 @@ export function sequence<T extends AnyType>(
   const plan = planOf(item)
   const isLast = until && ((list: Region, part: Part) => until(plan.get(list, part) as never))
   const saysEnd = (length ?? until) !== undefined
-  return listOf(new SequencePlan(plan, { length: countOf(length, "length") }, isLast), saysEnd)
+  return listOf(
+    new SequencePlan(plan, { length: countOf(length, "length", { kind: "list" }) }, isLast),
+    saysEnd,
+  )
 }
 
 type FieldGroup = { readonly [name: string]: AnyField }
@@ -414,9 +414,9 @@ export interface StructHooks<F> {
 /** What declares a struct */
 interface StructDeclaration<F> {
   /**
-   * What a view of it has, by name. Each starts where the one written before it ends, or `layout`
-   * says where. One with an `at` is there, and moves no other. They can overlap, and bytes that are
-   * in none are left alone.
+   * What a view of it has, by name. Each starts where the one written before it ends, unless it is
+   * in an `e.par`. One with an `at` is there, and moves no other. They can overlap, and bytes that
+   * are in none are left alone.
    */
   readonly fields: F
   /** Its size in bytes, if that is not where the last field ends */
@@ -426,22 +426,29 @@ interface StructDeclaration<F> {
 type NumberField = Field<BasicOf<number, any>>
 type Count = number | NumberField
 
-/** What can be said of a field: each a number, or a field that holds it */
-interface FieldOptions {
-  /** Where it starts, from the start of the struct. One that is made starts there if it is given. */
-  readonly at?: Count
-  /** Where it ends, from the start of the struct, in place of its size */
-  readonly to?: NumberField
-  /** Its size in bytes */
-  readonly size?: Count
+/** What can be said of a field */
+interface FieldOptions extends SizeOptions {
+  /** Where it starts, from the start of the struct */
+  readonly at?: number
 }
+
+/** A number, a field that holds it, or fields and then what works it out from what those hold */
+type BoundBy<N extends readonly NumberField[]> =
+  | Count
+  | readonly [...N, (...numbers: { -readonly [K in keyof N]: number }) => number]
+/** How many bytes something has, or where it ends, from the start of the struct */
+type Bound<N extends readonly NumberField[]> =
+  | { readonly size: BoundBy<N>; readonly end?: never }
+  | { readonly end: BoundBy<N>; readonly size?: never }
+/** The same fields, which know what they are in */
+type FieldsIn<G> = { readonly [K in keyof G]: G[K] extends Field<infer D> ? Field<D> : never }
 
 /**
  * Makes the fields of one struct, which others after them can depend on. Each is a field of that
  * struct and of no other: to use one in another struct is an error, as it is to give it two names.
  *
- * Where a field takes a number, it takes another field that holds one: its size, say. That is read
- * to find it, and written from it.
+ * Some can be put in a container, which gives them back, to have among the others. That can take a
+ * number from a field: its size, say.
  */
 export interface FieldMaker {
   /**
@@ -449,7 +456,7 @@ export interface FieldMaker {
    *
    * @example
    *   const length = e.field(u16)
-   *   const name = e.field(utf8, { size: length })
+   *   return { fields: { length, ...e.seq({ size: length }, { name: utf8 }) } }
    */
   field<D>(type: TypeOf<D>, options?: FieldOptions): Field<D>
   /**
@@ -473,44 +480,42 @@ export interface FieldMaker {
    *     isLast: 7,
    *     size: { from: 0, count: 7 },
    *   })
-   *   return { fields: { ...first, data: e.field(bytes, { size: first.size }) } }
+   *   return { fields: { ...first, ...e.seq({ size: first.size }, { data: bytes }) } }
    *
    * @param size How many bytes the integer has, up to 4
    */
   bitfields<const B extends BitGroup>(size: number, group: B): BitFields<B>
   /**
-   * Says where the fields are, if that is not one after another in the order of `fields`. It can
-   * have fields that those do not, so that a view does not have them either. It has all of those,
-   * but none with an `at`. It is called once.
+   * Fields one after another, that end where something says. They can take less, and the last can
+   * be of a type that says no size, and take what is left. In an `e.par` they need no `bound`.
+   *
+   * If that is a field, it is read to find them, and written from them unless it is given. If it is
+   * worked out from fields, those must be given, or be what `init` gives.
    *
    * @example
-   *   e.layout(e.seq(kind, e.par({ size: 4 }, code, ratio), sum))
-   *   return { fields: { kind, code, ratio, sum } }
+   *   ...e.seq({ size: length }, { name: utf8 })
+   *   ...e.seq({ end: [words, (n) => n * 4] }, { options: bytes })
    */
-  layout(layout: Layout): void
-  /** A layout: each starts where the one before it ends */
-  seq(...items: readonly Layout[]): Layout
+  seq<const G extends FieldGroup>(fields: G): FieldsIn<G>
+  seq<const G extends FieldGroup, const N extends readonly NumberField[] = []>(
+    bound: Bound<N>,
+    fields: G,
+  ): FieldsIn<G>
   /**
-   * A layout: each starts at the same place, and what is after them starts `size` bytes after that,
-   * whatever is in it. A view has the fields of all of them, since nothing says which is there:
-   * what is in one is looked at when it is asked for. One can take less, and the last field in it
-   * can be of a type that says no size, and take what is left.
+   * Fields that each start at the same place, or an `e.seq` of some. What is after them starts
+   * where the `bound` says, whatever is in them. A view has all of them, since nothing says which
+   * is there: what is in one is looked at when it is asked for. One can take less, and one of a
+   * type that says no size takes all.
    *
    * @example
-   *   e.layout(e.seq(size, e.par({ size }, code, ratio, e.seq(heading, text))))
+   *   ...e.par({ size }, { code: u32, ratio: f32, ...e.seq({ heading: u8, text: utf8 }) })
    *
-   * @param options.size A number, or a field that holds it, which must be given if what is in it is
+   * @param bound As that of an `e.seq`, but a field must be given if what is in it is
    */
-  par(options: { readonly size: Count }, ...items: readonly Layout[]): Layout
-}
-/**
- * Where fields are in their struct: one that an `e` made, or what `seq` and `par` make of those. It
- * is not a type, since it says nothing of what is there, and a type is not one, since it has no
- * place.
- */
-export type Layout = (AnyField & { readonly [TYPE]?: never }) | LayoutGroup
-interface LayoutGroup {
-  readonly items: readonly Layout[]
+  par<const G extends FieldGroup, const N extends readonly NumberField[] = []>(
+    bound: Bound<N>,
+    fields: G,
+  ): FieldsIn<G>
 }
 
 /**
@@ -527,8 +532,7 @@ interface LayoutGroup {
  *   const Point = struct({ fields: { x: f32, y: f32 } })
  *   const Chunk = struct((e) => {
  *     const length = e.field(u32)
- *     const data = e.field(bytes, { size: length })
- *     return { fields: { length, type: u32, data } }
+ *     return { fields: { length, type: u32, ...e.seq({ size: length }, { data: bytes }) } }
  *   })
  *
  * @param hooks What its fields should hold, which is apart from where they are
@@ -592,15 +596,12 @@ function declaredBy(
   hooks: Hooks | undefined,
   bitsOf: BitTypes["each"],
 ): StructPlan {
-  const owner: Owner = {}
-  const declaration = declare(makerOf(owner, bitsOf))
-  owner.isDeclared = true
-  return new StructPlan(declaration, hooks, owner)
+  const owner = {}
+  return new StructPlan(declare(makerOf(owner, bitsOf)), hooks, owner)
 }
 
 /** What makes the fields of one struct, which `owner` stands for */
-const makerOf = (owner: Owner, bitsOf: BitTypes["each"]): FieldMaker => {
-  type Item = LayoutOf<FieldsInfo[string]>
+const makerOf = (owner: object, bitsOf: BitTypes["each"]): FieldMaker => {
   const infoOf = (type: AnyType): FieldInfo => ({ plan: planOf(type), owner })
   return {
     field: (type: AnyType, options: FieldParams = {}) => ({
@@ -616,13 +617,9 @@ const makerOf = (owner: Owner, bitsOf: BitTypes["each"]): FieldMaker => {
         ]),
       )
     },
-    seq: (...items: readonly Item[]) => new Seq(items),
-    par: (options: { readonly size?: unknown }, ...items: readonly Item[]) => parOf(options, items),
-    layout: (layout: Item) => {
-      if (owner.isDeclared === true) throw new TypeError("The struct is declared already")
-      if (owner.layout !== undefined) throw new TypeError("A struct has one layout")
-      owner.layout = layout
-    },
+    seq: (...given: [FieldsInfo] | [object, FieldsInfo]) =>
+      contain("seq", given.length === 1 ? undefined : given[0], given.at(-1) as FieldsInfo, owner),
+    par: (bound: object, fields: FieldsInfo = {}) => contain("par", bound, fields, owner),
   } as unknown as FieldMaker
 }
 

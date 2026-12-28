@@ -16,12 +16,10 @@ export const TYPE: unique symbol = Symbol("structview.type")
 
 export interface FieldInfo {
   readonly plan: Plan
-  /** Where it starts in its struct. Without one, where the field before it ends. */
-  readonly at?: Count | undefined
+  /** Where it starts in its struct. Without one, that is what the layout says. */
+  readonly at?: number | undefined
   /** How many bytes it takes, if its type does not say */
-  readonly size?: Count | undefined
-  /** What says where it ends, in place of that */
-  readonly to?: FieldInfo | undefined
+  readonly size?: number | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
   readonly owner?: object | undefined
   /** What stands for the integer that it is some bits of, and the others next to it are too */
@@ -30,8 +28,8 @@ export interface FieldInfo {
 
 /** A number, or a field that holds it, which is before what takes it in the same struct */
 export type Count = number | FieldInfo
-/** What a number says of the field that takes it, or of a list in that */
-export type Says = "at" | "to" | "size" | "length" | "stride"
+/** What a number says of a container, or of a list */
+export type Says = "size" | "end" | "length" | "stride"
 
 // ---------------------------------------------------------------------------------------------
 // In some bytes
@@ -140,9 +138,9 @@ export abstract class Plan {
   abstract failing(region: Region, part: Part, path: string): Iterable<string>
 }
 
-/** What something is called in errors. It is not worth working out before there is one. */
 /** What errors call something: a type, or what is as large as something says without being one */
 export type Called = Pick<Plan, "name" | "kind">
+/** What something is called in errors. It is not worth working out before there is one. */
 export const nameOf = ({ name, kind }: Called): string =>
   name ?? `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`
 

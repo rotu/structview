@@ -19,7 +19,7 @@ export const { ClientHello, Hello, Extension } = namespace(
     })
     const Extension = struct((e) => {
       const length = e.field(u16)
-      return { fields: { type: u16, length, data: e.field(bytes, { size: length }) } }
+      return { fields: { type: u16, length, ...e.seq({ size: length }, { data: bytes }) } }
     })
     /** What the message holds */
     const Hello = struct(
@@ -33,13 +33,13 @@ export const { ClientHello, Hello, Extension } = namespace(
             legacy_version: u16,
             random: e.field(bytes, { size: 32 }),
             session_id_length,
-            legacy_session_id: e.field(bytes, { size: session_id_length }),
+            ...e.seq({ size: session_id_length }, { legacy_session_id: bytes }),
             cipher_suites_length,
-            cipher_suites: e.field(array(u16), { size: cipher_suites_length }),
+            ...e.seq({ size: cipher_suites_length }, { cipher_suites: array(u16) }),
             compression_methods_length,
-            legacy_compression_methods: e.field(bytes, { size: compression_methods_length }),
+            ...e.seq({ size: compression_methods_length }, { legacy_compression_methods: bytes }),
             extensions_length,
-            extensions: e.field(sequence(Extension), { size: extensions_length }),
+            ...e.seq({ size: extensions_length }, { extensions: sequence(Extension) }),
           },
         }
       },
@@ -51,9 +51,8 @@ export const { ClientHello, Hello, Extension } = namespace(
     const ClientHello = struct(
       (e) => {
         const length = e.field(u24)
-        const body = e.field(Hello, { size: length })
         return {
-          fields: { type: u8, length, body },
+          fields: { type: u8, length, ...e.seq({ size: length }, { body: Hello }) },
         }
       },
       { init: () => ({ type: 1 }), check: ({ type }) => ({ type: type === 1 }) },

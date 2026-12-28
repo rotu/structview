@@ -6,7 +6,6 @@ import {
   FITTING,
   NeedsBytes,
   Plan,
-  throwMisfit,
   throwNoEnd,
   throwTooShort,
   whatIs,
@@ -57,24 +56,15 @@ export class BasicPlan extends Plan {
   }
 
   get({ dataView, byteOffset }: Region, { at, size }: Part): unknown {
-    checkSize(this, size)
     return this.type.get(dataView, byteOffset + at, size)
   }
   set({ dataView, byteOffset }: Region, { at, size }: Part, value: unknown, name: string): void {
     if (!this.isSettable) throw new TypeError(`${name} cannot be set`)
-    checkSize(this, size)
     this.type.set!(dataView, byteOffset + at, value, size)
   }
 
-  *failing(region: Region, part: Part, path: string): Generator<string> {
-    if (this.fixedSize !== undefined && part.size !== this.fixedSize) yield path
-  }
-}
-
-/** One that is in parallel with others can be given a size that is for those */
-function checkSize(plan: BasicPlan, size: number): void {
-  if (plan.fixedSize !== undefined && size !== plan.fixedSize) {
-    throwMisfit(plan, plan.fixedSize, size)
+  failing(): readonly string[] {
+    return []
   }
 }
 

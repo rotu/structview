@@ -64,7 +64,7 @@ describe("TCP", () => {
     const bytes = Tcp.encode({ source_port: 443, options: new Uint8Array([...scale, 0]) })
     expect([...bytes.subarray(0, 2), ...bytes.subarray(20)]).toEqual([1, 187, 3, 3, 7, 0])
     const tcp = new Tcp(bytes)
-    expect([tcp.data_offset, structByteLength(tcp)]).toEqual([24, 24])
+    expect([tcp.data_offset, structByteLength(tcp)]).toEqual([6, 24])
     expect(check(tcp)).toEqual([])
     expect(Tcp.encode(Tcp.read(bytes))).toEqual(bytes)
     expect(structBytes(Tcp.alloc({ options: new Uint8Array(4) }))).toEqual(header([0, 0, 0, 0]))

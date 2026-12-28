@@ -2,7 +2,7 @@
 import { le } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32 }) => {
+export const { Bitmap, Bgr } = namespace(le, ({ struct, bytes, array, u8, u16, u32, i32 }) => {
   const Bgr = struct({ fields: { b: u8, g: u8, r: u8 } })
   const Bitmap = struct(
     (e) => {
@@ -10,9 +10,7 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32
       const width = e.field(i32)
       const height = e.field(i32)
       /** Each row is 3 bytes a pixel, padded to a multiple of 4 */
-      const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }), {
-        at: pixel_offset,
-      })
+      const rows = e.field(array(array(Bgr, { length: width }), { length: height, align: 4 }))
       return {
         fields: {
           magic: u16,
@@ -31,6 +29,8 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, array, u8, u16, u32, i32
           y_pixels_per_meter: i32,
           colors_used: u32,
           colors_important: u32,
+          /** More of the header, or a color table */
+          ...e.seq({ end: pixel_offset }, { extra: bytes }),
           rows,
         },
       }

@@ -6,25 +6,17 @@
 import { be } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Tcp, Option } = namespace(
-  be,
-  ({ struct, basic, bits, bitfields, u8, u16, u32, bytes }) => {
-    /** An option of any kind but 0, which ends them, and 1, which is padding */
-    const Option = struct((e) => {
-      const length = e.field(u8)
-      return { fields: { kind: u8, length, data: e.field(bytes, { to: length }) } }
-    })
-    const words = bits(1, { from: 4, count: 4 })
-    /** In bytes, though it is stored as a number of 32-bit words */
-    const dataOffset = basic<number>({
-      size: 1,
-      get: (dataView, at, size) => words.get(dataView, at, size) * 4,
-      set: (dataView, at, value, size) => words.set(dataView, at, value / 4, size),
-    })
-    const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
-    const Tcp = struct((e) => {
-      const data_offset = e.field(dataOffset)
-      const options = e.field(bytes, { to: data_offset })
+export const { Tcp, Option } = namespace(be, ({ struct, bits, bitfields, u8, u16, u32, bytes }) => {
+  /** An option of any kind but 0, which ends them, and 1, which is padding */
+  const Option = struct((e) => {
+    const length = e.field(u8)
+    return { fields: { kind: u8, length, ...e.seq({ end: length }, { data: bytes }) } }
+  })
+  const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
+  const Tcp = struct(
+    (e) => {
+      /** In words of 4 bytes */
+      const data_offset = e.field(bits(1, { from: 4, count: 4 }))
       return {
         fields: {
           source_port: u16,
@@ -36,13 +28,14 @@ export const { Tcp, Option } = namespace(
           window: u16,
           checksum: u16,
           urgent: u16,
-          options,
+          ...e.seq({ end: [data_offset, (words) => words * 4] }, { options: bytes }),
         },
       }
-    })
-    return { Tcp, Option }
-  },
-)
+    },
+    { init: ({ options = new Uint8Array() }) => ({ data_offset: 5 + options.length / 4 }) },
+  )
+  return { Tcp, Option }
+})
 
 /** Those of a header that hold something, up to the end or the option that says so */
 export function* optionsOf({

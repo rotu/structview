@@ -25,7 +25,6 @@ export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) =
       const channels = e.field(u16)
       const data_size = e.field(u32)
       /** Each has a sample for each channel */
-      const frames = e.field(array(array(i16, { length: channels })), { size: data_size })
       return {
         fields: {
           riff: e.field(utf8, { size: 4 }),
@@ -45,7 +44,7 @@ export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) =
 
           data_id: e.field(utf8, { size: 4 }),
           data_size,
-          frames,
+          ...e.seq({ size: data_size }, { frames: array(array(i16, { length: channels })) }),
         },
       }
     },

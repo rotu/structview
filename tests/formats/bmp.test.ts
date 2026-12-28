@@ -85,9 +85,9 @@ describe("BMP", () => {
     const further = Bitmap.read(Bitmap.encode({ width: 9, pixel_offset: 60, rows }))
     expect([further.width, further.height, further.pixel_offset]).toEqual([3, 2, 60])
     expect(further.rows).toEqual(rows)
-    // It can be over a header that is not given, and not over one that is
-    expect(() => Bitmap.encode({ pixel_offset: 50, colors_important: 3, rows })).toThrow(
-      /^colors_important: It does not hold what it is given/,
+    // Not over the header
+    expect(() => Bitmap.encode({ pixel_offset: 50, rows })).toThrow(
+      /^extra: The size of e\.seq is -4/,
     )
     expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/^rows.1: It has 0 items/)
     // Without a row, there is only the number to say how large one is
