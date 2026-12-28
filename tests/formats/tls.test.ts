@@ -70,15 +70,19 @@ describe("TLS ClientHello", () => {
     }
   })
 
-  test("encode writes every size, from what there is", () => {
+  test("encode writes the size of what there is, unless that is given", () => {
     const { type, body } = ClientHello.read(example)
     expect(ClientHello.encode({ type, body })).toEqual(example)
-    const longer = { ...body, legacy_session_id: new Uint8Array(32).fill(0xff) }
+    const longer = {
+      ...body,
+      session_id_length: 32,
+      legacy_session_id: new Uint8Array(32).fill(0xff),
+    }
     expect(ClientHello.encode({ type, body: longer })).toEqual(withSessionId())
     // 1 + 3 + 2 + 32, and four sizes of 1, 2, 1 and 2 bytes
     expect(ClientHello.encode({ body: {} }).length).toBe(44)
     const large = { body: { legacy_session_id: new Uint8Array(256) } }
-    expect(() => ClientHello.encode(large)).toThrow(/^body.legacy_session_id: u8 cannot hold 256/)
+    expect(() => ClientHello.encode(large)).toThrow(/session_id_length: u8 cannot hold 256/)
   })
 
   test("the extensions can be read as they arrive", async () => {

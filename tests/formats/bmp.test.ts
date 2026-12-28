@@ -87,7 +87,7 @@ describe("BMP", () => {
     expect(further.rows).toEqual(rows)
     // Not over the header
     expect(() => Bitmap.encode({ pixel_offset: 50, rows })).toThrow(
-      /^extra: The size of e\.seq is -4/,
+      /^extra: The size of e\.par is -4/,
     )
     expect(() => Bitmap.encode({ rows: [rows[0]!, []] })).toThrow(/^rows.1: It has 0 items/)
     // Without a row, there is only the number to say how large one is

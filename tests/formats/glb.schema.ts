@@ -32,23 +32,29 @@ export const { Glb, JsonChunk, Chunk } = namespace(
           fields: {
             length,
             type: e.field(utf8, { size: 4 }),
-            ...e.seq({ size: length }, { data: json }),
+            ...e.par({ size: length }, { data: json }),
           },
         }
       },
-      { init: () => ({ type: "JSON" }), check: ({ type }) => ({ type: type === "JSON" }) },
+      {
+        init: ({ data = "" }) => ({ type: "JSON", length: json.sizeOf(data) }),
+        check: ({ type }) => ({ type: type === "JSON" }),
+      },
     )
     /** The buffer's has the type `"BIN"`. A reader skips those whose type it does not know. */
-    const Chunk = struct((e) => {
-      const length = e.field(u32)
-      return {
-        fields: {
-          length,
-          type: e.field(utf8, { size: 4 }),
-          ...e.seq({ size: length }, { data: bytes }),
-        },
-      }
-    })
+    const Chunk = struct(
+      (e) => {
+        const length = e.field(u32)
+        return {
+          fields: {
+            length,
+            type: e.field(utf8, { size: 4 }),
+            ...e.par({ size: length }, { data: bytes }),
+          },
+        }
+      },
+      { init: ({ data = new Uint8Array() }) => ({ length: data.length }) },
+    )
     const Glb = struct(
       (e) => {
         /** That of the file. The chunks after the JSON are as many as fill it. */
@@ -59,12 +65,19 @@ export const { Glb, JsonChunk, Chunk } = namespace(
             version: u32,
             length,
             json: JsonChunk,
-            ...e.seq({ end: length }, { chunks: sequence(Chunk) }),
+            ...e.par({ end: length }, { chunks: sequence(Chunk) }),
           },
         }
       },
       {
-        init: () => ({ magic: "glTF", version: 2 }),
+        init: ({ json = {}, chunks = [] }) => ({
+          magic: "glTF",
+          version: 2,
+          length:
+            12 +
+            JsonChunk.encode(json).length +
+            [...chunks].reduce((sum, chunk) => sum + Chunk.encode(chunk).length, 0),
+        }),
         check: ({ magic, version }) => ({ magic: magic === "glTF", version: version === 2 }),
       },
     )

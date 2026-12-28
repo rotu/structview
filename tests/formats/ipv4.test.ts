@@ -81,11 +81,11 @@ describe("IPv4", () => {
     expect(() => new Ipv4(ipv4Bytes({ payload: [], totalLength: 16 }))).toThrow(RangeError)
     // One that is given is what it is, if nothing is there to work it out from
     expect(() => Ipv4.alloc({ ihl: 5, total_length: 16 })).toThrow(
-      /^payload: The size of e\.seq is -4/,
+      /^payload: The size of e\.par is -4/,
     )
   })
 
-  test("its lengths are written from its options and its payload", () => {
+  test("its lengths are those of its options and its payload, unless they are given", () => {
     const options = new Uint8Array([0x94, 0x04, 0x00, 0x00])
     const bytes = Ipv4.encode({
       version: 4,
@@ -96,9 +96,10 @@ describe("IPv4", () => {
     expect([...bytes.subarray(0, 4)]).toEqual([0x46, 0, 0, 32])
     const value = Ipv4.read(bytes)
     expect(value).toMatchObject({ version: 4, ihl: 6, total_length: 32, options })
-    // What was read has those of what was there: they follow a payload that is changed
-    const shorter = Ipv4.encode({ ...value, payload: new Uint8Array(1) })
-    expect(Ipv4.read(shorter).total_length).toBe(25)
+    // What was read has those of what was there, so a payload of another size needs another
+    const shorter = { ...value, payload: new Uint8Array(1) }
+    expect(() => Ipv4.encode(shorter)).toThrow(/^payload: It is 8 bytes, but its value is 1/)
+    expect(Ipv4.encode({ ...shorter, total_length: undefined }).length).toBe(25)
     expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/4 bits cannot hold 5.75/)
     const other = ipv4Bytes({ payload: [], versionIhl: 0x65 })
     expect(check(new Ipv4(other))).toEqual(["version", "header_checksum"])

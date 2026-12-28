@@ -28,8 +28,8 @@ export interface FieldInfo {
 
 /** A number, or a field that holds it, which is before what takes it in the same struct */
 export type Count = number | FieldInfo
-/** What a number says of a container, or of a list */
-export type Says = "size" | "end" | "length" | "stride"
+/** What a number says of a list */
+export type Says = "length" | "stride"
 
 // ---------------------------------------------------------------------------------------------
 // In some bytes
@@ -70,7 +70,7 @@ export interface Shape {
   /** Whether it ends where its place does, so that something must say how large that is */
   readonly takesRest: boolean
 }
-/** In place of a size: as large as what it is made from, for what that says the size of */
+/** In place of a size: as large as what it is made from, if that says it */
 export const FITTING: number = Infinity
 
 /** What something is being made from */

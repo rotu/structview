@@ -33,9 +33,9 @@ import {
   type Shape,
 } from "./library-plan.ts"
 import {
-  calledOf,
   Computed,
   fieldsOf,
+  PAR,
   placesOf,
   type Bound,
   type FieldsInfo,
@@ -78,7 +78,7 @@ interface Entry extends Placed {
   readonly index: number
   readonly at: number | undefined
   readonly size: number | undefined
-  /** Whether it takes what is left of the container that it ends */
+  /** Whether it takes what is left of the `e.par` that it is in */
   readonly takesLeft: boolean
   /** Where it is, if that is the same in every struct that has it */
   readonly extent: Part | undefined
@@ -128,7 +128,7 @@ export class StructPlan extends ViewedPlan {
     super()
     this.hooks = hooks
     const { placed, layout, before, after } = placesOf(fields, owner)
-    /** The sizes of those that take what is left of a container, where that is always the same */
+    /** The sizes of those that take what is left of an `e.par`, where that is always the same */
     const left: number[] = []
     /** The size of a field, if that is always the same */
     const sizeAt = (index: number): number | undefined => {
@@ -136,47 +136,41 @@ export class StructPlan extends ViewedPlan {
       return own ?? plan.fixedSize ?? left[index]
     }
     const starts: Start[] = []
-    /** @param within What it is in that says where that ends, if that is always the same */
-    const place = (item: Layout, start: Start, within?: Within): Start => {
-      if (typeof item === "object") return placeGroup(item, start, within)
+    /** @param most Where the `e.par` ends that it is in, if that is always the same */
+    const place = (item: Layout, start: Start, most?: number): Start => {
+      if (typeof item === "object") return placeGroup(item, start, most)
       const field = placed[item]!
       const { at } = field.info
       const from = at === undefined ? start : { at, least: at }
       starts[item] = from
-      if (takesLeft(field) && from.at !== undefined && within !== undefined) {
-        left[item] = Math.max(within.end - from.at, 0)
+      if (takesLeft(field) && from.at !== undefined && most !== undefined) {
+        left[item] = Math.max(most - from.at, 0)
       }
       const size = sizeAt(item)
       const least = from.least + (size ?? 0)
-      checkWithin(field.name, least, within)
+      checkWithin(field.name, least, most)
       const isKnown =
         from.at !== undefined && size !== undefined && field.info.plan.numbers.length === 0
       return { at: isKnown ? least : undefined, least }
     }
-    const placeGroup = ({ kind, bound, items }: Group, start: Start, within?: Within): Start => {
-      const placeItems = (from: Start, end?: Within): Start => {
-        const ends: Start[] = []
-        for (const item of items)
-          ends.push(place(item, (kind === "seq" && ends.at(-1)) || from, end))
-        return (kind === "seq" ? ends.at(-1) : ends[0]) ?? from
-      }
-      if (bound === undefined || kind === "same") return placeItems(start, within)
+    const placeGroup = ({ kind, bound, items }: Group, start: Start, most?: number): Start => {
+      if (kind === "seq") return items.reduce((end, item) => place(item, end, most), start)
+      if (bound === undefined) return items.map((item) => place(item, start, most))[0]!
       const { says, count } = bound
-      const called = calledOf(kind)
       if (typeof count === "object") {
         const first = fieldsOf({ kind, items })[0]!
         about(placed[first]!.name, () => {
           for (const info of numbersOf(count)) numberFor(info, placed, owner, first)
         })
-        // Not where any of them is, since what is in it may not be there
-        const { least } = placeItems({ least: start.least })
-        return { least: kind === "seq" ? least : start.least }
+        const ends = items.map((item) => place(item, { least: start.least }).least)
+        // What is in parallel may not be there, so it can be smaller than that
+        return { least: ends.length === 1 ? ends[0]! : start.least }
       }
       const from = says === "end" ? { at: 0, least: 0 } : start
       const end = from.least + count
-      if (end < start.least) throwPast("What is before it", start.least, { called, end })
-      checkWithin(called.name!, end, within)
-      placeItems(start, { called, end })
+      if (end < start.least) throwPast("What is before it", start.least, end)
+      checkWithin(PAR.name!, end, most)
+      for (const item of items) place(item, start, end)
       return { at: from.at === undefined ? undefined : end, least: end }
     }
     const ends = [layout, ...before, ...after].map((item) => place(item, { at: 0, least: 0 }))
@@ -242,23 +236,11 @@ export class StructPlan extends ViewedPlan {
     const own = Object.fromEntries(Object.entries(given).filter(isGiven))
     return { values: { ...init(given), ...own }, path: filling!.path }
   }
-  shape(given?: number, own?: Filling): Shape {
-    const filling = this.filled(own)
+  shape(given?: number): Shape {
     const isGiven = this.isOpen && given !== FITTING
     const size = this.fixedSize ?? (isGiven ? given : undefined)
-    const isFitting = given === FITTING && filling !== undefined && this.saysSize(filling)
-    return { size, takesRest: this.isOpen && size === undefined && !isFitting }
+    return { size, takesRest: this.isOpen && size === undefined }
   }
-  /** Whether what it is made from says how large it is: if it has a rest, that must be there */
-  private saysSize(filling: Filling): boolean {
-    return this.entries.every(({ isRest, name, plan }) => {
-      if (!isRest) return true
-      const own = fillingFor(filling, name)
-      if (own === undefined) return false
-      return saysSize(plan, own)
-    })
-  }
-
   /** What a field is called in errors */
   labelOf({ name }: Placed): string {
     return this.name === undefined ? name : `${this.name}.${name}`
@@ -398,14 +380,11 @@ function checkField(e: Entry, end: number, struct: StructPlan): void {
     )
   }
 }
-/** Whether a value says how large it is. If other fields do, that is found when it has its place. */
-const saysSize = (plan: Plan, own: Filling): boolean =>
-  plan.numbers.length > 0 || !plan.shape(FITTING, own).takesRest
 /** Whether something says how large it is that what is in it might not take */
 const canMisfit = ({ plan, size, isRest, takesLeft: isLeft }: Entry): boolean =>
   (isRest || isLeft || size !== undefined) &&
   !(plan instanceof BasicPlan && plan.fixedSize === undefined)
-/** Whether it takes what is left of the container that it ends, since nothing else says its size */
+/** Whether it takes what is left of the `e.par` that it is in, since nothing else says its size */
 const takesLeft = ({ isEnd, info: { plan, size } }: Placed): boolean =>
   isEnd && size === undefined && !isSized(plan)
 /** Whether its size is known without what it holds, whatever the numbers are that it goes by */
@@ -421,19 +400,12 @@ const numbersOf = (count: Bound["count"]): readonly FieldInfo[] => {
   if (count instanceof Computed) return count.from
   return typeof count === "object" ? [count] : []
 }
-/** A container, and where it ends */
-interface Within {
-  readonly called: Called
-  readonly end: number
+function checkWithin(what: string, end: number, most: number | undefined): void {
+  if (most !== undefined && most < end) throwPast(what, end, most)
 }
-function checkWithin(what: string, end: number, within: Within | undefined): void {
-  if (within !== undefined && within.end < end) throwPast(what, end, within)
-}
-function throwPast(what: string, end: number, within: Within): never {
+function throwPast(what: string, end: number, most: number): never {
   throw tell(
-    new RangeError(
-      `It ends at ${end}, but the ${nameOf(within.called)} that it is in at ${within.end}`,
-    ),
+    new RangeError(`It ends at ${end}, but the e.par that it is in at ${most}`),
     () => what,
   )
 }
@@ -454,15 +426,12 @@ class Placing implements StructFrame {
   readonly #filling: Filling | undefined
   /** Which numbers something went by, in one that is being made, so that they cannot change */
   readonly #settled: Set<number> | undefined
-  readonly #most: number
   /** Where the last of what is there ends */
   #reach = 0
   /** Which field is given its place */
   #now: Entry | undefined
-  /** Where the container ends that this is in */
+  /** Where the `e.par` ends that this is in */
   #end: number | undefined
-  /** Or the number that is to say that, which is written from what is in it */
-  #fits: Entry | undefined
   /** Whether it is in a branch of one that may not be what is there */
   #isDoubtful = false
   /** What each field holds that is given a value, if another could change that */
@@ -480,7 +449,6 @@ class Placing implements StructFrame {
     this.dataView = dataView
     this.byteOffset = byteOffset
     this.byteLength = size ?? most
-    this.#most = most
     this.#size = size
     this.#filling = filling
     this.#settled = filling && new Set()
@@ -491,18 +459,12 @@ class Placing implements StructFrame {
     const { entries, extents } = struct
     if (this.#filling !== undefined) checkMembers(struct, this.#filling)
     this.#placeFields()
-    if (this.#size === undefined && struct.isOpen) {
-      // Now that it is known how large it is, so is what the rest of it is
-      const { dataView, byteOffset } = this
-      return new Placing(struct, dataView, byteOffset, this.#reach, this.#most, this.#filling).run()
-    }
     this.byteLength = this.#size ?? this.#reach
     for (const e of this.byteLength < this.#reach && extents === undefined ? entries : []) {
       const part = parts[e.index]!
       if (part.end <= this.byteLength || part.problem !== undefined) continue
       this.#throwOf(e, `It ends at ${part.end}, but ${nameOf(struct)} at ${this.byteLength}`)
     }
-    if (this.#filling !== undefined && struct.canMove) this.#checkPlaces()
     for (const [e, value] of this.#held) {
       const part = this.parts[e.index]!
       if (isSame(this.#holds(e.plan, part), value)) continue
@@ -511,6 +473,7 @@ class Placing implements StructFrame {
         "It does not hold what it is given, since another field has some of the same bytes",
       )
     }
+    if (this.#filling !== undefined && struct.canMove) this.#checkPlaces()
     return this
   }
 
@@ -567,9 +530,12 @@ class Placing implements StructFrame {
    */
   #placeAll(layout: Layout, start: number): number {
     if (typeof layout === "object") {
-      return layout.bound === undefined
-        ? this.#placeItems(layout, start)
-        : this.#placeBound(layout, layout.bound, start)
+      const { kind, items, bound } = layout
+      if (bound !== undefined) return this.#placePar(layout, bound, start)
+      if (kind === "seq") {
+        return items.reduce<number>((end, item) => this.#placeAll(item, end), start)
+      }
+      return items.map((item) => this.#placeAll(item, start))[0]!
     }
     const e = this.plan.entries[layout]!
     this.#now = e
@@ -587,75 +553,43 @@ class Placing implements StructFrame {
     if (part.problem === undefined) this.#reach = Math.max(this.#reach, part.end)
     return part.end
   }
-  #placeItems({ kind, items }: Group, start: number): number {
-    if (kind === "seq") return items.reduce<number>((end, item) => this.#placeAll(item, end), start)
-    return items.map((item) => this.#placeAll(item, start))[0]!
-  }
-  /** Something else says where it ends, unless that is a number that is written from what is in it */
-  #placeBound(group: Group, bound: Bound, start: number): number {
-    const { kind, items } = group
+  /** What is in it does not say how large it is, or where what is after it starts */
+  #placePar(par: Group, bound: Bound, start: number): number {
+    const { items } = par
     // What errors are of
-    this.#now = this.plan.entries[fieldsOf(group)[0]!]!
+    this.#now = this.plan.entries[fieldsOf(par)[0]!]!
     if (this.#isPast(start)) throwPrevious()
-    const called = calledOf(kind as "seq")
-    const [outer, wasDoubtful, wasFitting] = [this.#end, this.#isDoubtful, this.#fits]
+    const given = items.filter((item) => this.#hasGiven(item))
+    /** One by itself is always there */
+    const there = items.length === 1 ? items : given
+    const size = this.#sizeOf(bound, start, given.length > 0)
+    const left = this.#left(start)
+    if (left < size) throwTooShort(PAR, size, left)
+    const end = start + size
+    const [outer, wasDoubtful] = [this.#end, this.#isDoubtful]
+    this.#end = end
+    this.#reach = Math.max(this.#reach, end)
     try {
-      const number = this.#numberToWrite(group, bound)
-      if (number !== undefined) {
-        this.#fits = number
-        const end = this.#placeItems(group, start)
-        this.#number(bound.says, number, called, bound.says === "end" ? end : end - start)
-        return end
-      }
-      const given = items.filter((item) => this.#hasGiven(item))
-      const size = this.#sizeOf(bound, called, start, given.length > 0)
-      const left = this.#left(start)
-      if (left < size) throwTooShort(called, size, left)
-      const end = start + size
-      this.#end = end
-      this.#fits = undefined
-      this.#reach = Math.max(this.#reach, end)
-      if (kind === "seq") this.#placeItems(group, start)
-      else {
-        // Those that are given are written first, so that the others go by the same numbers
-        for (const item of given) this.#placeAll(item, start)
-        this.#isDoubtful = true
-        for (const item of items) if (!given.includes(item)) this.#tryAll(item, start)
-      }
-      return end
+      // Those that are given are written first, so that the others go by the same numbers
+      for (const item of there) this.#placeAll(item, start)
+      this.#isDoubtful = true
+      for (const item of items) if (!there.includes(item)) this.#tryAll(item, start)
     } finally {
       this.#end = outer
       this.#isDoubtful = wasDoubtful
-      this.#fits = wasFitting
     }
-  }
-  /**
-   * The number that says where a container ends, if what is in that says it: that is so if the last
-   * of it is given and ends there, and if not, unless the number is known
-   */
-  #numberToWrite(group: Group, { count }: Bound): Entry | undefined {
-    if (group.kind !== "seq" || this.#settled === undefined || this.#isDoubtful) return undefined
-    if (typeof count !== "object" || count instanceof Computed) return undefined
-    const number = this.plan.entryOf(count)!
-    let last = group.items.at(-1)!
-    while (typeof last === "object" && last.bound === undefined) {
-      last = last.items.at(-1)!
-    }
-    const e = typeof last === "number" ? this.plan.entries[last] : undefined
-    const own = e?.takesLeft === true ? fillingFor(this.#filling!, e.name) : undefined
-    const isSaid = own !== undefined && saysSize(e!.plan, own)
-    return isSaid || !this.#isKnown(number) ? number : undefined
+    return end
   }
   /** @param isGiven Whether anything in it is, so that what says how large it is must be too */
-  #sizeOf({ says, count }: Bound, called: Called, start: number, isGiven: boolean): number {
+  #sizeOf({ says, count }: Bound, start: number, isGiven: boolean): number {
     const values = numbersOf(count).map((info) => {
       const number = this.plan.entryOf(info)!
-      if (isGiven) this.#checkKnown(number, called, says)
+      if (isGiven) this.#checkKnown(number, PAR, says)
       this.#settled?.add(number.index)
       return this.#valueOf(number)
     })
     const value = count instanceof Computed ? count.get(...values) : (values[0] ?? count)
-    return sizeOf(says === "end" ? (value as number) - start : value, "size", called)
+    return sizeOf(says === "end" ? (value as number) - start : value, "size", PAR)
   }
   /** Whether there is no space for what is before `at`, so that nothing is there */
   #isPast(at: number): boolean {
@@ -709,13 +643,14 @@ class Placing implements StructFrame {
     return this.#settled?.has(number.index) === true || this.#isGiven(number)
   }
 
-  #checkKnown(number: Entry, of: Called, says: Says): void {
+  #checkKnown(number: Entry, of: Called, says: Says | Bound["says"]): void {
     if (this.#isKnown(number)) return
-    const what = says === "end" ? "size" : says
-    throw new RangeError(`${nameOf(of)} does not say its ${what}, so ${number.name} must be given`)
+    throw new RangeError(
+      `${number.name} must be given, since the ${says} of ${nameOf(of)} depends on it`,
+    )
   }
   /**
-   * What a number says of a container, or of a list
+   * What a number says of a list
    *
    * @param made What it is by what that is made from. A stride is not known from what is there, so
    *   one that is given is used.
@@ -761,14 +696,6 @@ class Placing implements StructFrame {
           number: (says, from, of, made) => this.#number(says, this.plan.entryOf(from)!, of, made),
         }
     const left = this.#left(at)
-    const isRest = e.isRest && this.#size === undefined
-    const fits = e.takesLeft ? this.#fits : undefined
-    if (isRest || fits !== undefined) {
-      const shape = plan.shape(FITTING, own, scope)
-      if (isRest || !shape.takesRest) return plan.place(this, at, left, shape, own)
-      if (own !== undefined) this.#checkKnown(fits!, plan, "size")
-      return placeSized(plan, this, at, left, 0, own, scope)
-    }
     const size = said ?? (e.isRest || e.takesLeft ? left : undefined)
     const known = size ?? plan.fixedSize
     // If its size is known without what is in it, that is not looked at before it is asked for. In

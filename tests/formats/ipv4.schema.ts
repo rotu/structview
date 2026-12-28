@@ -30,13 +30,17 @@ export const { Ipv4 } = namespace(be, ({ struct, bitfields, u8, u16, u32, bytes 
           header_checksum: u16,
           source: u32,
           destination: u32,
-          ...e.seq({ end: [first.ihl, (words) => words * 4] }, { options: bytes }),
-          ...e.seq({ end: total_length }, { payload: bytes }),
+          ...e.par({ end: [first.ihl, (words) => words * 4] }, { options: bytes }),
+          ...e.par({ end: total_length }, { payload: bytes }),
         },
       }
     },
     {
-      init: ({ options = new Uint8Array() }) => ({ version: 4, ihl: 5 + options.length / 4 }),
+      init: ({ options = new Uint8Array(), payload = new Uint8Array() }) => ({
+        version: 4,
+        ihl: 5 + options.length / 4,
+        total_length: 20 + options.length + payload.length,
+      }),
       check: (ip) => ({
         version: ip.version === 4,
         header_checksum: ip.header_checksum === headerChecksum(ip),

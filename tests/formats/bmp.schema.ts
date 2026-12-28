@@ -30,13 +30,18 @@ export const { Bitmap, Bgr } = namespace(le, ({ struct, bytes, array, u8, u16, u
           colors_used: u32,
           colors_important: u32,
           /** More of the header, or a color table */
-          ...e.seq({ end: pixel_offset }, { extra: bytes }),
+          ...e.par({ end: pixel_offset }, { extra: bytes }),
           rows,
         },
       }
     },
     {
-      init: () => ({ magic: 0x4d42, planes: 1, bits_per_pixel: 24 }),
+      init: ({ extra = new Uint8Array() }) => ({
+        pixel_offset: 54 + extra.length,
+        magic: 0x4d42,
+        planes: 1,
+        bits_per_pixel: 24,
+      }),
       check: (bmp) => ({
         magic: bmp.magic === 0x4d42, // "BM"
         planes: bmp.planes === 1,

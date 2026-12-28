@@ -42,8 +42,8 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | Kaitai | Here |
 | --- | --- |
 | `seq` | `fields`, each with its offset worked out if it is fixed, and else after the one before it |
-| `size`, `repeat: expr`, `repeat: eos` | an `e.seq` with a `size`, a list with a `length`, or the rest |
-| `size` with `type` (a substream) | a struct in an `e.seq` with a `size`; `_io` is that |
+| `size`, `repeat: expr`, `repeat: eos` | an `e.par` with a `size`, a list with a `length`, or the rest |
+| `size` with `type` (a substream) | a struct in an `e.par` with a `size`; `_io` is that |
 | `pos` instances | fields with an `at`; one that is in the bytes is for the program to go to |
 | the size of a type given by its parent | the region holding it |
 | `contents` | `init` and `check` |
@@ -120,3 +120,4 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 21. **Resizing.** Writing never moves other data. Something like a struct could one day allow it, by recording splices of the buffer under it, to be made when it is done. Nothing needs that yet.
 22. **Fields that are there if there is space for them,** in formats where the size of a block is all that says which it has, and newer versions add some at the end. When one is read, the size says which are there. When one is made, those that are given say the size.
 23. **Fields whose type a tag says,** where the tag also says how large they are, so that they cannot be in parallel. TCP's options are the one case so far, and a function goes through those.
+24. **Whether a list's `length` and `stride` are to be given too,** as the size of an `e.par` is. They are written from its items for now. A count of what is there cannot be wrong, where a size can be more than its content takes.

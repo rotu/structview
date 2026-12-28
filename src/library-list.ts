@@ -9,6 +9,7 @@ import type { SequenceView } from "./library.ts"
 import {
   fillingFor,
   FITTING,
+  type Says,
   nameOf,
   NeedsBytes,
   Plan,
@@ -129,7 +130,7 @@ export class SequencePlan extends ViewedPlan {
   }
   /** @param made What it is, going by what the list is made from */
   protected number(
-    says: "length" | "stride",
+    says: Says,
     scope: Scope | undefined,
     made: number | null | undefined,
   ): number | undefined {

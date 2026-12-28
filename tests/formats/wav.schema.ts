@@ -44,11 +44,17 @@ export const { Wave } = namespace(le, ({ struct, array, u16, i16, u32, utf8 }) =
 
           data_id: e.field(utf8, { size: 4 }),
           data_size,
-          ...e.seq({ size: data_size }, { frames: array(array(i16, { length: channels })) }),
+          ...e.par({ size: data_size }, { frames: array(array(i16, { length: channels })) }),
         },
       }
     },
-    { init: () => fixed, check: (wave) => holds(wave, fixed) },
+    {
+      init: ({ frames = [] }) => {
+        const [first = []] = frames
+        return { ...fixed, data_size: 2 * first.length * frames.length }
+      },
+      check: (wave) => holds(wave, fixed),
+    },
   )
   return { Wave }
 })

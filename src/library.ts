@@ -308,6 +308,8 @@ export interface BasicType<Value> {
 }
 type SettableType<Value> = BasicType<Value> & Required<Pick<BasicType<Value>, "set">>
 export type Basic<Value> = Type<BasicOf<Value, true>> & SettableType<Value>
+/** One that says how large each value is, for an `init` to ask */
+export type Measured<Value> = Basic<Value> & Required<Pick<BasicType<Value>, "sizeOf">>
 
 /**
  * A type that is not made of others: how its values are read, and written
@@ -315,6 +317,9 @@ export type Basic<Value> = Type<BasicOf<Value, true>> & SettableType<Value>
  * @example
  *   const flag = basic({ size: 1, get: (dv, at) => dv.getUint8(at) !== 0 })
  */
+export function basic<Value>(
+  type: SettableType<Value> & Required<Pick<BasicType<Value>, "sizeOf">>,
+): Measured<Value>
 export function basic<Value>(type: SettableType<Value>): Basic<Value>
 export function basic<Value>(type: BasicType<Value>): Type<BasicOf<Value, false>> & BasicType<Value>
 export function basic(type: BasicType<unknown>): unknown {
@@ -447,8 +452,8 @@ type FieldsIn<G> = { readonly [K in keyof G]: G[K] extends Field<infer D> ? Fiel
  * Makes the fields of one struct, which others after them can depend on. Each is a field of that
  * struct and of no other: to use one in another struct is an error, as it is to give it two names.
  *
- * Some can be put in a container, which gives them back, to have among the others. That can take a
- * number from a field: its size, say.
+ * Some can be put in a container, which gives them back, to have among the others. An `e.par` can
+ * take its size from a field.
  */
 export interface FieldMaker {
   /**
@@ -456,7 +461,7 @@ export interface FieldMaker {
    *
    * @example
    *   const length = e.field(u16)
-   *   return { fields: { length, ...e.seq({ size: length }, { name: utf8 }) } }
+   *   return { fields: { length, ...e.par({ size: length }, { name: utf8 }) } }
    */
   field<D>(type: TypeOf<D>, options?: FieldOptions): Field<D>
   /**
@@ -480,37 +485,32 @@ export interface FieldMaker {
    *     isLast: 7,
    *     size: { from: 0, count: 7 },
    *   })
-   *   return { fields: { ...first, ...e.seq({ size: first.size }, { data: bytes }) } }
+   *   return { fields: { ...first, ...e.par({ size: first.size }, { data: bytes }) } }
    *
    * @param size How many bytes the integer has, up to 4
    */
   bitfields<const B extends BitGroup>(size: number, group: B): BitFields<B>
   /**
-   * Fields one after another, that end where something says. They can take less, and the last can
-   * be of a type that says no size, and take what is left. In an `e.par` they need no `bound`.
-   *
-   * If that is a field, it is read to find them, and written from them unless it is given. If it is
-   * worked out from fields, those must be given, or be what `init` gives.
-   *
-   * @example
-   *   ...e.seq({ size: length }, { name: utf8 })
-   *   ...e.seq({ end: [words, (n) => n * 4] }, { options: bytes })
+   * Fields one after another, which end where the last of them does. That is so for the fields of a
+   * struct too, so it is for some that are together in an `e.par`.
    */
   seq<const G extends FieldGroup>(fields: G): FieldsIn<G>
-  seq<const G extends FieldGroup, const N extends readonly NumberField[] = []>(
-    bound: Bound<N>,
-    fields: G,
-  ): FieldsIn<G>
   /**
-   * Fields that each start at the same place, or an `e.seq` of some. What is after them starts
-   * where the `bound` says, whatever is in them. A view has all of them, since nothing says which
-   * is there: what is in one is looked at when it is asked for. One can take less, and one of a
-   * type that says no size takes all.
+   * Fields that have a space of a size that is said, whatever is in them. Each starts where it
+   * does, as a `union` in C, or an `e.seq` of some does, and what is after them starts where it
+   * ends.
+   *
+   * They can take less, and the last of an `e.seq` in it can be of a type that says no size, and
+   * take what is left. A view has all of them, since nothing says which is there: if there is more
+   * than one, what is in it is looked at when it is asked for.
+   *
+   * Nothing works out its size from them. If fields say that, those must be given if any of them
+   * is, or be what `init` gives.
    *
    * @example
-   *   ...e.par({ size }, { code: u32, ratio: f32, ...e.seq({ heading: u8, text: utf8 }) })
-   *
-   * @param bound As that of an `e.seq`, but a field must be given if what is in it is
+   *   ...e.par({ size: length }, { name: utf8 })
+   *   ...e.par({ end: [words, (n) => n * 4] }, { options: bytes })
+   *   ...e.par({ size }, { code: u32, ...e.seq({ heading: u8, text: utf8 }) })
    */
   par<const G extends FieldGroup, const N extends readonly NumberField[] = []>(
     bound: Bound<N>,
@@ -532,7 +532,7 @@ export interface FieldMaker {
  *   const Point = struct({ fields: { x: f32, y: f32 } })
  *   const Chunk = struct((e) => {
  *     const length = e.field(u32)
- *     return { fields: { length, type: u32, ...e.seq({ size: length }, { data: bytes }) } }
+ *     return { fields: { length, type: u32, ...e.par({ size: length }, { data: bytes }) } }
  *   })
  *
  * @param hooks What its fields should hold, which is apart from where they are
@@ -617,9 +617,8 @@ const makerOf = (owner: object, bitsOf: BitTypes["each"]): FieldMaker => {
         ]),
       )
     },
-    seq: (...given: [FieldsInfo] | [object, FieldsInfo]) =>
-      contain("seq", given.length === 1 ? undefined : given[0], given.at(-1) as FieldsInfo, owner),
-    par: (bound: object, fields: FieldsInfo = {}) => contain("par", bound, fields, owner),
+    seq: (fields: FieldsInfo) => contain("seq", undefined, fields, owner),
+    par: (bound: object = {}, fields: FieldsInfo = {}) => contain("par", bound, fields, owner),
   } as unknown as FieldMaker
 }
 

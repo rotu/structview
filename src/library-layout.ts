@@ -14,7 +14,6 @@ import {
   type Called,
   type Count,
   type FieldInfo,
-  type Says,
 } from "./library-plan.ts"
 
 // ---------------------------------------------------------------------------------------------
@@ -27,7 +26,7 @@ export interface FieldParams {
 }
 
 /** What is given where a number is: that, or a field that holds one */
-export function countOf(value: unknown, what: Says, of: Called): Count | undefined {
+export function countOf(value: unknown, what: string, of: Called): Count | undefined {
   if (typeof value !== "object" && typeof value !== "function") return value as number | undefined
   const field = value as FieldsInfo[string] & { readonly [TYPE]?: unknown }
   if (field?.[FIELD] === undefined || TYPE in field) {
@@ -55,7 +54,7 @@ export function fieldOf(
     if (value === undefined) return undefined
     if (typeof value !== "object") return sizeOf(value, what, plan)
     throw new TypeError(
-      `The ${what} of a field is a number: what another field says is the size or the end of an e.seq that it is in`,
+      `The ${what} of a field is a number: what another field says is the size or the end of an e.par that it is in`,
     )
   }
   const info = { plan, owner, at: numberOf(at, "offset"), size: numberOf(size, "size") }
@@ -85,15 +84,15 @@ function infoOf(name: string, field: FieldsInfo[string] | undefined): FieldInfo 
 // ---------------------------------------------------------------------------------------------
 // Containers
 
-/** One after another, or each from the same place */
-type Kind = "seq" | "par"
 /** What `e.seq` or `e.par` was given fields for */
 interface Container {
-  readonly kind: Kind
+  /** Whether they are one after another, or each from the same place */
+  readonly kind: "seq" | "par"
+  /** An `e.par` has one, and an `e.seq` ends where what is in it does */
   readonly bound: Bound | undefined
   readonly fields: readonly FieldInfo[]
 }
-/** What says how large a container is, or where it ends */
+/** What says how large an `e.par` is, or where it ends */
 export interface Bound {
   readonly says: "size" | "end"
   readonly count: Count | Computed
@@ -107,36 +106,39 @@ export class Computed {
     this.get = get
   }
 }
-/** What errors call one */
-export const calledOf = (kind: Kind): Called => ({ name: `e.${kind}`, kind })
+/** What errors call it */
+export const PAR: Called = { name: "e.par", kind: "container" }
 
-function boundOf(kind: Kind, given: object): Bound {
+function boundOf(given: object): Bound {
   const { size, end, ...others } = given as { readonly size?: unknown; readonly end?: unknown }
-  const called = calledOf(kind)
-  rejectOthers(called.name!, others)
+  rejectOthers("e.par", others)
   if ((size === undefined) === (end === undefined)) {
-    throw new TypeError(`${called.name} is given its size, or where it ends, before its fields`)
+    throw new TypeError("e.par is given its size, or where it ends, before its fields")
   }
   const says = size === undefined ? "end" : "size"
   const value = size ?? end
   if (!Array.isArray(value)) {
-    const count = countOf(value, says, called)!
-    return { says, count: typeof count === "object" ? count : sizeOf(count, says, called) }
+    const count = countOf(value, says, PAR)!
+    return { says, count: typeof count === "object" ? count : sizeOf(count, says, PAR) }
   }
   const get: unknown = value.at(-1)
   if (typeof get !== "function") {
-    throw new TypeError(`The ${says} of ${called.name} is fields, and then what works it out`)
+    throw new TypeError(`The ${says} of e.par is fields, and then what works it out`)
   }
   const from = value.slice(0, -1).map((number) => {
-    if (typeof number === "object") return countOf(number, says, called) as FieldInfo
-    throw new TypeError(`The ${says} of ${called.name} is worked out from fields`)
+    if (typeof number === "object") return countOf(number, says, PAR) as FieldInfo
+    throw new TypeError(`The ${says} of e.par is worked out from fields`)
   })
   return { says, count: new Computed(from, get as Computed["get"]) }
 }
 
-/** Fields as they are in a container: they are fields of `owner`, and know that they are in it */
+/**
+ * Fields as they are in a container: they are fields of `owner`, and know that they are in it
+ *
+ * @param bound For an `e.par`
+ */
 export function contain(
-  kind: Kind,
+  kind: Container["kind"],
   bound: object | undefined,
   fields: FieldsInfo,
   owner: object,
@@ -146,7 +148,7 @@ export function contain(
     const info = infoOf(name, field)
     if (field.isRest === true) {
       throw new TypeError(
-        `${name} is the rest of its struct, and not of ${what}: a field without a size takes what is left of that`,
+        `${name} is the rest of its struct, and not of ${what}: in an e.par, a field without a size takes what is left of that`,
       )
     }
     if (info.at !== undefined) {
@@ -157,7 +159,7 @@ export function contain(
   if (own.length === 0) throw new TypeError(`${what} is given fields, by name`)
   const container: Container = {
     kind,
-    bound: kind === "seq" && bound === undefined ? undefined : boundOf(kind, bound ?? {}),
+    bound: bound && boundOf(bound),
     fields: own.map(({ info }) => info),
   }
   return Object.fromEntries(
@@ -175,9 +177,9 @@ export function contain(
 export type Layout = number | Group
 export interface Group {
   /** If that is `same`, they are bits of one integer */
-  readonly kind: Kind | "same"
+  readonly kind: Container["kind"] | "same"
   readonly items: readonly Layout[]
-  /** An `e.par` has one, and then what is after that starts there, whatever is in it */
+  /** What is after an `e.par` starts there, whatever is in it */
   readonly bound?: Bound | undefined
 }
 export const fieldsOf = (layout: Layout): readonly number[] =>
@@ -187,9 +189,9 @@ export const fieldsOf = (layout: Layout): readonly number[] =>
 export interface Placed {
   readonly name: string
   readonly isRest: boolean
-  /** Whether it is in parallel with others, so that its bytes may not be its own */
+  /** Whether something is in parallel with it, so that its bytes may not be its own */
   readonly isInPar: boolean
-  /** Whether it is the last in a container that has a size, and can take what is left of that */
+  /** Whether it is the last of something in an `e.par`, and can take what is left of that */
   readonly isEnd: boolean
   /** What it was declared as, which others mean it by */
   readonly info: FieldInfo
@@ -237,7 +239,7 @@ export function placesOf(fields: FieldsInfo, owner: object | undefined): Places 
   const integers = new Map<object, string>()
   /**
    * @param depth How many containers all of them are in, the last of which is `container`
-   * @param isEnd Whether that ends where one with a size does
+   * @param isEnd Whether that ends where an `e.par` does
    */
   const take = (
     some: readonly View[],
@@ -246,34 +248,34 @@ export function placesOf(fields: FieldsInfo, owner: object | undefined): Places 
     isInPar: boolean,
     isEnd: boolean,
   ): Group => {
-    const items: Layout[] = []
     /** What a field is in with those next to it: a container, or an integer */
     const partOf = (view: View | undefined) => view?.containers[depth] ?? view?.info.integer
-    for (let from = 0, to; from < some.length; from = to) {
-      const field = some[from]!
-      const part = partOf(field)
-      to = from + 1
-      while (part !== undefined && partOf(some[to]) === part) to++
-      const inIt = some.slice(from, to)
+    const parts: View[][] = []
+    for (const [i, view] of some.entries()) {
+      const part = partOf(view)
+      if (i > 0 && part !== undefined && part === partOf(some[i - 1])) parts.at(-1)!.push(view)
+      else parts.push([view])
+    }
+    const items = parts.map((part): Layout => {
+      const field = part[0]!
+      const isLast = part === parts.at(-1)
       const own = {
-        isInPar: isInPar || kind === "par",
-        isEnd: (isEnd || bound !== undefined) && (kind === "par" || to === some.length),
+        isInPar: isInPar || (kind === "par" && parts.length > 1),
+        isEnd: kind === "par" || (isEnd && isLast),
       }
       const container = field.containers[depth]
       if (container !== undefined) {
         const { fields: all } = container
-        if (all.length !== inIt.length || all.some((info, i) => info !== inIt[i]!.info)) {
+        if (all.length !== part.length || all.some((info, i) => info !== part[i]!.info)) {
           throw new TypeError(
             `${field.name} is in e.${container.kind}, whose fields the struct must have together, and in the same order`,
           )
         }
-        items.push(take(inIt, depth + 1, container, own.isInPar, own.isEnd))
-        continue
+        return take(part, depth + 1, container, own.isInPar, own.isEnd)
       }
-      if (field.isRest && to !== some.length) {
+      if (field.isRest && !isLast) {
         throw new TypeError(`${field.name} is the rest of its struct, so it must be last`)
       }
-      const indices = inIt.map((view) => put({ ...view, ...own }))
       const { integer } = field.info
       if (integer !== undefined) {
         const other = integers.get(integer)
@@ -284,8 +286,9 @@ export function placesOf(fields: FieldsInfo, owner: object | undefined): Places 
         }
         integers.set(integer, field.name)
       }
-      items.push(indices.length === 1 ? indices[0]! : { kind: "same", items: indices })
-    }
+      const indices = part.map((view) => put({ ...view, ...own }))
+      return indices.length === 1 ? indices[0]! : { kind: "same", items: indices }
+    })
     return { kind, bound, items }
   }
   const flow = views.filter(({ info }) => info.at === undefined)

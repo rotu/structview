@@ -30,6 +30,7 @@ import { bitTypes, type BitFields, type BitGroup, type BitTypes } from "./librar
 import {
   array,
   basic,
+  type Measured,
   sequence,
   structOf,
   type Basic,
@@ -87,7 +88,7 @@ function encoded(value: unknown): Uint8Array {
 }
 
 /** @param endOf Where the text ends in its bytes */
-function text(name: string, endOf: (bytes: Uint8Array) => number): Basic<string> {
+function text(name: string, endOf: (bytes: Uint8Array) => number): Measured<string> {
   return basic({
     sizeOf: (value: string) => encoded(value).length,
     get: (dataView: DataView, byteOffset: number, byteLength: number) => {
@@ -171,11 +172,11 @@ export interface Tools {
   readonly f16: Basic<number>
   readonly f32: Basic<number>
   readonly f64: Basic<number>
-  readonly bytes: Basic<Uint8Array>
+  readonly bytes: Measured<Uint8Array>
   /** Text without the zeros that pad it */
-  readonly utf8: Basic<string>
+  readonly utf8: Measured<string>
   /** Text up to its first zero */
-  readonly cstring: Basic<string>
+  readonly cstring: Measured<string>
 }
 
 /** The types whose bytes have an order, as fields */

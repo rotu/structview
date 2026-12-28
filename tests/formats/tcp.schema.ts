@@ -8,10 +8,13 @@ import { namespace } from "#src/library.ts"
 
 export const { Tcp, Option } = namespace(be, ({ struct, bits, bitfields, u8, u16, u32, bytes }) => {
   /** An option of any kind but 0, which ends them, and 1, which is padding */
-  const Option = struct((e) => {
-    const length = e.field(u8)
-    return { fields: { kind: u8, length, ...e.seq({ end: length }, { data: bytes }) } }
-  })
+  const Option = struct(
+    (e) => {
+      const length = e.field(u8)
+      return { fields: { kind: u8, length, ...e.par({ end: length }, { data: bytes }) } }
+    },
+    { init: ({ data = new Uint8Array() }) => ({ length: 2 + data.length }) },
+  )
   const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
   const Tcp = struct(
     (e) => {
@@ -28,7 +31,7 @@ export const { Tcp, Option } = namespace(be, ({ struct, bits, bitfields, u8, u16
           window: u16,
           checksum: u16,
           urgent: u16,
-          ...e.seq({ end: [data_offset, (words) => words * 4] }, { options: bytes }),
+          ...e.par({ end: [data_offset, (words) => words * 4] }, { options: bytes }),
         },
       }
     },

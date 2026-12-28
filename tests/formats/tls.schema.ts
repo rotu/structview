@@ -17,10 +17,13 @@ export const { ClientHello, Hello, Extension } = namespace(
         dataView.setUint16(at + 1, value)
       },
     })
-    const Extension = struct((e) => {
-      const length = e.field(u16)
-      return { fields: { type: u16, length, ...e.seq({ size: length }, { data: bytes }) } }
-    })
+    const Extension = struct(
+      (e) => {
+        const length = e.field(u16)
+        return { fields: { type: u16, length, ...e.par({ size: length }, { data: bytes }) } }
+      },
+      { init: ({ data = new Uint8Array() }) => ({ length: data.length }) },
+    )
     /** What the message holds */
     const Hello = struct(
       (e) => {
@@ -33,18 +36,32 @@ export const { ClientHello, Hello, Extension } = namespace(
             legacy_version: u16,
             random: e.field(bytes, { size: 32 }),
             session_id_length,
-            ...e.seq({ size: session_id_length }, { legacy_session_id: bytes }),
+            ...e.par({ size: session_id_length }, { legacy_session_id: bytes }),
             cipher_suites_length,
-            ...e.seq({ size: cipher_suites_length }, { cipher_suites: array(u16) }),
+            ...e.par({ size: cipher_suites_length }, { cipher_suites: array(u16) }),
             compression_methods_length,
-            ...e.seq({ size: compression_methods_length }, { legacy_compression_methods: bytes }),
+            ...e.par({ size: compression_methods_length }, { legacy_compression_methods: bytes }),
             extensions_length,
-            ...e.seq({ size: extensions_length }, { extensions: sequence(Extension) }),
+            ...e.par({ size: extensions_length }, { extensions: sequence(Extension) }),
           },
         }
       },
       {
-        init: () => ({ legacy_version: 0x0303 }),
+        init: ({
+          legacy_session_id = new Uint8Array(),
+          cipher_suites = [],
+          legacy_compression_methods = new Uint8Array(),
+          extensions = [],
+        }) => ({
+          legacy_version: 0x0303,
+          session_id_length: legacy_session_id.length,
+          cipher_suites_length: 2 * cipher_suites.length,
+          compression_methods_length: legacy_compression_methods.length,
+          extensions_length: [...extensions].reduce(
+            (sum, each) => sum + Extension.encode(each).length,
+            0,
+          ),
+        }),
         check: (hello) => ({ legacy_version: hello.legacy_version === 0x0303 }),
       },
     )
@@ -52,10 +69,13 @@ export const { ClientHello, Hello, Extension } = namespace(
       (e) => {
         const length = e.field(u24)
         return {
-          fields: { type: u8, length, ...e.seq({ size: length }, { body: Hello }) },
+          fields: { type: u8, length, ...e.par({ size: length }, { body: Hello }) },
         }
       },
-      { init: () => ({ type: 1 }), check: ({ type }) => ({ type: type === 1 }) },
+      {
+        init: ({ body = {} }) => ({ type: 1, length: Hello.encode(body).length }),
+        check: ({ type }) => ({ type: type === 1 }),
+      },
     )
     return { ClientHello, Hello, Extension }
   },
