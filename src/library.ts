@@ -4,6 +4,7 @@
  *   files are a draft of that design, and are not exported from the package.
  */
 
+import type { BitFields, BitGroup, BitTypes } from "./library-bits.ts"
 import { toObject, type Assignable, type Plain } from "./copy.ts"
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
@@ -470,6 +471,22 @@ export interface FieldMaker {
    */
   rest<D>(type: TypeOf<D>): RestField<D>
   /**
+   * Fields that are bits of one integer, by name. Bits are counted from its least significant one:
+   * a number is a flag, which is a boolean, and the others are numbers. They are in the same bytes,
+   * so they must be next to each other, and it takes those if any of them is a field of the
+   * struct.
+   *
+   * @example
+   *   const first = e.bitfields(1, {
+   *     isLast: 7,
+   *     size: { from: 0, count: 7 },
+   *   })
+   *   return { fields: { ...first, data: e.field(bytes, { size: first.size }) } }
+   *
+   * @param size How many bytes the integer has, up to 4
+   */
+  bitfields<const B extends BitGroup>(size: number, group: B): BitFields<B>
+  /**
    * Says where the fields are, if that is not one after another in the order of `fields`. It can
    * have fields that those do not, so that a view does not have them either. It has all of those,
    * but none with an `at`. It is called once.
@@ -525,13 +542,20 @@ interface LayoutGroup {
  * @throws {TypeError} If nothing says the size of a field
  * @throws {RangeError} If a field goes past the end of the struct
  */
-export function struct<const F extends FieldGroup>(
-  declare: (e: FieldMaker) => StructDeclaration<F>,
-): StructType<F>
-export function struct<const F extends FieldGroup>(declaration: StructDeclaration<F>): StructType<F>
-export function struct(declaration: StructOptions | ((e: FieldMaker) => StructOptions)): unknown {
-  const plan =
-    typeof declaration === "function" ? declaredBy(declaration) : new StructPlan(declaration)
+export interface DeclareStruct {
+  <const F extends FieldGroup>(declare: (e: FieldMaker) => StructDeclaration<F>): StructType<F>
+  <const F extends FieldGroup>(declaration: StructDeclaration<F>): StructType<F>
+}
+/** @param bitsOf What gives the types that `e.bitfields` are of */
+export const structOf = (bitsOf: BitTypes["each"]): DeclareStruct =>
+  ((declaration: StructOptions | ((e: FieldMaker) => StructOptions)) =>
+    classOf(
+      typeof declaration === "function"
+        ? declaredBy(declaration, bitsOf)
+        : new StructPlan(declaration),
+    )) as DeclareStruct
+
+function classOf(plan: StructPlan): unknown {
   const View = function (this: object, source: StructSource): void {
     if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
     initialize(this, locate(plan, source, true))
@@ -563,15 +587,18 @@ export function struct(declaration: StructOptions | ((e: FieldMaker) => StructOp
   return View
 }
 
-function declaredBy(declare: (e: FieldMaker) => StructOptions): StructPlan {
+function declaredBy(
+  declare: (e: FieldMaker) => StructOptions,
+  bitsOf: BitTypes["each"],
+): StructPlan {
   const owner: Owner = {}
-  const declaration = declare(makerOf(owner))
+  const declaration = declare(makerOf(owner, bitsOf))
   owner.isDeclared = true
   return new StructPlan(declaration, owner)
 }
 
 /** What makes the fields of one struct, which `owner` stands for */
-const makerOf = (owner: Owner): FieldMaker => {
+const makerOf = (owner: Owner, bitsOf: BitTypes["each"]): FieldMaker => {
   type Item = LayoutOf<FieldsInfo[string]>
   const infoOf = (type: AnyType): FieldInfo => ({ plan: planOf(type), owner })
   return {
@@ -579,6 +606,15 @@ const makerOf = (owner: Owner): FieldMaker => {
       [FIELD]: fieldOf(infoOf(type), options),
     }),
     rest: (type: AnyType) => ({ [FIELD]: infoOf(type), isRest: true }),
+    bitfields: (size: number, group: BitGroup) => {
+      const integer = {}
+      return Object.fromEntries(
+        Object.entries(bitsOf(size, group)).map(([name, type]) => [
+          name,
+          { [FIELD]: { ...infoOf(type), integer } },
+        ]),
+      )
+    },
     seq: (...items: readonly Item[]) => new Seq(items),
     par: (options: { readonly size?: unknown }, ...items: readonly Item[]) => parOf(options, items),
     layout: (layout: Item) => {
@@ -603,7 +639,7 @@ function typeOf(plan: Plan): object {
 }
 
 /** Checked, since a field would be taken for its type, and what it says ignored */
-export function planOf(type: AnyType): Plan {
+function planOf(type: AnyType): Plan {
   if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field or a layout")
   return type[FIELD].plan
 }

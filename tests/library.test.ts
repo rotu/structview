@@ -367,7 +367,7 @@ describe("a type", () => {
   })
 
   test("a type of your own can share a byte with others, and need not be writable", () => {
-    const nibble = (from: number) => le.bits(u8, { from, count: 4 })
+    const nibble = (from: number) => le.bits(1, { from, count: 4 })
     const S = struct({
       size: 1,
       fields: { version: constant(nibble(4), 4).at(0), size: nibble(0).at(0) },
@@ -1238,41 +1238,47 @@ describe("a layout", () => {
 })
 
 describe("bits", () => {
-  const { struct, array, basic, bits, flag, bitfields } = le
-  const { u8, i8, u16, u32, i32, u64, f32, bool, bytes } = le
+  const { struct, array, bits, flag, u8, bytes } = le
 
-  test("are part of an integer, and leave the others as they are", () => {
-    for (const type of [u8, i8, be.u16, be.i16, u32, i32]) {
-      const size = type.size!
-      const most = 8 * size
-      const dataView = new DataView(new ArrayBuffer(size))
-      const all = new Uint8Array(dataView.buffer)
-      const whole = () => {
-        const n = type.get(dataView, 0, size)
-        return n < 0 ? n + 2 ** most : n
-      }
-      for (let from = 0; from < most; from++) {
-        for (let count = 1; from + count <= most; count++) {
-          const part = bits(type, { from, count })
-          const ones = 2 ** count - 1
-          all.fill(0)
-          part.set(dataView, 0, ones, size)
-          expect([from, count, whole(), part.get(dataView, 0, size)]).toEqual([
-            from,
-            count,
-            ones * 2 ** from,
-            ones,
-          ])
-          all.fill(0xff)
-          part.set(dataView, 0, 0, size)
-          expect([whole(), part.get(dataView, 0, size)]).toEqual([
-            2 ** most - 1 - ones * 2 ** from,
-            0,
-          ])
-        }
+  test.each([
+    [1, "le"],
+    [2, "le"],
+    [3, "le"],
+    [4, "le"],
+    [2, "be"],
+    [3, "be"],
+    [4, "be"],
+  ] as const)("are part of an integer of %i bytes (%s), and leave the others", (size, order) => {
+    const { bits } = { le, be }[order]
+    const most = 8 * size
+    const all = new Uint8Array(size)
+    const dataView = new DataView(all.buffer)
+    const whole = () =>
+      (order === "be" ? [...all] : [...all].reverse()).reduce((sum, byte) => sum * 256 + byte, 0)
+    for (let from = 0; from < most; from++) {
+      for (let count = 1; from + count <= most; count++) {
+        const part = bits(size, { from, count })
+        const ones = 2 ** count - 1
+        all.fill(0)
+        part.set(dataView, 0, ones, size)
+        expect([from, count, whole(), part.get(dataView, 0, size)]).toEqual([
+          from,
+          count,
+          ones * 2 ** from,
+          ones,
+        ])
+        all.fill(0xff)
+        part.set(dataView, 0, 0, size)
+        expect([whole(), part.get(dataView, 0, size)]).toEqual([
+          2 ** most - 1 - ones * 2 ** from,
+          0,
+        ])
       }
     }
-    const Nibbles = array(bits(u8, { from: 4, count: 4 }), { length: 1 })
+  })
+
+  test("do not take what they cannot hold", () => {
+    const Nibbles = array(bits(1, { from: 4, count: 4 }), { length: 1 })
     for (const wrong of [16, -1, 1.5, NaN, "1" as never]) {
       expect(() => Nibbles.encode([wrong])).toThrow(/^0: 4 bits cannot hold/)
     }
@@ -1280,9 +1286,9 @@ describe("bits", () => {
 
   test("can say the size of another field", () => {
     const S = struct((e) => {
-      const size = e.field(bits(u8, { from: 0, count: 4 }))
+      const size = e.field(bits(1, { from: 0, count: 4 }))
       const data = e.field(bytes, { size })
-      return { fields: { size, last: flag(u8, 7).at(0), data } }
+      return { fields: { size, last: flag(1, 7).at(0), data } }
     })
     const all = bytesOf(0x82, 5, 6)
     expect(S.encode({ last: true, data: bytesOf(5, 6) })).toEqual(all)
@@ -1290,33 +1296,26 @@ describe("bits", () => {
     expect(() => S.encode({ data: new Uint8Array(16) })).toThrow(/4 bits cannot hold 16/)
   })
 
-  test("are an error that are not in it, or not of an integer", () => {
+  test("are an error that are not in it", () => {
     for (const [wrong, message] of [
-      [() => bits(u8, { from: 4, count: 5 }), /5 bits from bit 4 are not in the 8/],
-      [() => bits(u8, { from: -1, count: 1 }), /not in the 8/],
-      [() => bits(u8, { from: 0, count: 0 }), /not in the 8/],
-      [() => bits(u8, { from: 0, count: 1.5 }), /not in the 8/],
-      [() => flag(u16, 16), /from bit 16 are not in the 16/],
-      [() => bits(u8, { from: 0, count: 1, to: 2 } as never), /bits does not take to/],
-      [() => bits(f32, { from: 0, count: 1 }), /an integer of up to 32 bits, and not f32/],
-      // @ts-expect-error they are bigints
-      [() => bits(u64, { from: 0, count: 1 }), /not u64/],
-      // @ts-expect-error not a number
-      [() => flag(bool, 0), /not bool/],
-      // @ts-expect-error not a type of a value
-      [() => flag(struct({ fields: { u8 } }), 0), /not a struct/],
-      [() => flag(basic({ size: 6, get: () => 2 ** 48 - 1, set: () => {} }), 0), /not a value/],
-      // @ts-expect-error it cannot be written
-      [() => flag(basic({ size: 1, get: () => 255 }), 0), /not a value/],
-      // One that reads as something else does not have the bits of that
-      [() => flag(basic<number>({ size: 1, get: () => 4, set: () => {} }), 0), /not a value/],
+      [() => bits(1, { from: 4, count: 5 }), /5 bits from bit 4 are not in the 8/],
+      [() => bits(1, { from: -1, count: 1 }), /not in the 8/],
+      [() => bits(1, { from: 0, count: 0 }), /not in the 8/],
+      [() => bits(1, { from: 0, count: 1.5 }), /not in the 8/],
+      [() => flag(2, 16), /from bit 16 are not in the 16/],
+      [() => bits(1, { from: 0, count: 1, to: 2 } as never), /bits does not take to/],
+      [() => flag(0, 0), /an integer of 1 to 4 bytes, not 0/],
+      [() => flag(1.5, 0), /not 1.5/],
+      [() => flag(5, 0), /not 5/],
+      // @ts-expect-error it is how many bytes
+      [() => flag(u8, 0), /1 to 4 bytes, not/],
     ] as const) {
       expect(wrong).toThrow(message)
     }
   })
 
   test("have names together, and a number is a flag", () => {
-    const Mode = bitfields(be.u16, { on: 0, level: { from: 4, count: 8 }, last: 15 })
+    const Mode = be.bitfields(2, { on: 0, level: { from: 4, count: 8 }, last: 15 })
     const value = { on: true, level: 0xab, last: true }
     expect(Mode.encode(value)).toEqual(bytesOf(0x8a, 0xb1))
     expect(Mode.read(bytesOf(0x8a, 0xb1))).toEqual(value)
@@ -1331,6 +1330,58 @@ describe("bits", () => {
     // @ts-expect-error it is true or false
     expect(() => Mode.encode({ on: 1 })).toThrow(/on: A flag is true or false, not 1/)
     expect(() => Mode.encode({ level: 256 })).toThrow(/level: 8 bits cannot hold 256/)
+  })
+
+  test("can be fields of a struct, beside each other", () => {
+    const S = struct((e) => {
+      const first = e.bitfields(2, {
+        size: { from: 0, count: 4 },
+        kind: { from: 4, count: 3, value: 5 },
+        last: 15,
+      })
+      const data = e.field(bytes, { size: first.size })
+      return { fields: { id: u8, ...first, after: u8, data } }
+    })
+    const value = { id: 1, kind: 5, last: true, after: 9, data: bytesOf(7, 8) }
+    const all = bytesOf(1, 0x52, 0x80, 9, 7, 8)
+    expect(S.encode(value)).toEqual(all)
+    expect(S.read(all)).toEqual({ ...value, size: 2 })
+    expectTypeOf(S.read(all).last).toEqualTypeOf<boolean>()
+    expect(check(S.view(all))).toEqual([])
+    expect(check(S.view(bytesOf(1, 0, 0, 9)))).toEqual(["kind"])
+    expect(() => S.view(all.subarray(0, 2))).toThrow(/needs 2 bytes, but only 1 /)
+    expect(() => S.encode({ data: new Uint8Array(16) })).toThrow(/^data: 4 bits cannot hold 16/)
+  })
+
+  test("of one integer are next to each other", () => {
+    const by = (fields: (a: { lo: Field<any>; hi: Field<any> }, e: FieldMaker) => object) =>
+      struct((e) => {
+        const nibble = { count: 4 }
+        const lo = { from: 0, ...nibble }
+        return { fields: fields(e.bitfields(1, { lo, hi: { from: 4, ...nibble } }), e) as {} }
+      })
+    // One is enough for it to take its bytes, in a layout too
+    expect(by(({ hi }) => ({ hi, n: u8 })).measure(bytesOf(0, 0, 0))).toBe(2)
+    const Placed = by(({ lo, hi }, e) => {
+      const n = e.field(u8)
+      e.layout(e.seq(n, lo, hi))
+      return { hi, n }
+    })
+    expect(Placed.read(bytesOf(1, 0x20))).toEqual({ hi: 2, n: 1 })
+    // Each integer has its own bytes
+    const Two = by(({ lo, hi }, e) => ({ lo, hi, ...e.bitfields(1, { on: 0 }) }))
+    expect(Two.read(bytesOf(0x21, 1))).toEqual({ lo: 1, hi: 2, on: true })
+    expect(() => by(({ lo, hi }) => ({ lo, n: u8, hi }))).toThrow(
+      /hi has bits of the same integer as lo, so it must be next to that/,
+    )
+  })
+
+  test("that are some of the same must agree", () => {
+    const S = struct((e) => ({
+      fields: e.bitfields(1, { all: { from: 0, count: 8 }, low: { from: 0, count: 4 } }),
+    }))
+    expect(S.encode({ all: 0x21, low: 1 })).toEqual(bytesOf(0x21))
+    expect(() => S.encode({ all: 0x21, low: 2 })).toThrow(/^all: It does not hold/)
   })
 })
 
@@ -1375,7 +1426,7 @@ describe("fields in parallel", () => {
     const Low = struct({ size: 2, fields: { all: u16.at(0), low: u8.at(0) } })
     expect(Low.encode({ all: 0x201, low: 1 })).toEqual(bytesOf(1, 2))
     expect(() => Low.encode({ all: 0x201, low: 2 })).toThrow(/^all: It does not hold/)
-    const nibble = (from: number) => le.bits(u8, { from, count: 4 }).at(0)
+    const nibble = (from: number) => le.bits(1, { from, count: 4 }).at(0)
     const Halves = struct({ fields: { low: nibble(0), high: nibble(4) } })
     expect(Halves.encode({ low: 1, high: 2 })).toEqual(bytesOf(0x21))
   })

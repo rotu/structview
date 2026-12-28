@@ -39,6 +39,7 @@ import {
   PAR,
   Par,
   placesOf,
+  Same,
   Seq,
   type FieldsInfo,
   type Layout,
@@ -147,6 +148,7 @@ export class StructPlan extends ViewedPlan {
         for (const each of item.items) place(each, start, end)
         return { at: start.at === undefined ? undefined : end, least: end }
       }
+      if (item instanceof Same) return item.items.map((each) => place(each, start, most))[0]!
       const field = placed[item]!
       const { info } = field
       const { at } = info
@@ -206,7 +208,7 @@ export class StructPlan extends ViewedPlan {
     this.extents = extents.length === entries.length ? extents : undefined
     this.isOpen = entries.some((e) => e.isRest)
     this.canMove = entries.some(({ at }) => at !== undefined)
-    this.canOverlap = this.canMove || entries.some((e) => e.isInPar)
+    this.canOverlap = this.canMove || entries.some((e) => e.isInPar || e.info.integer)
     this.byField = made
     this.expects = entries.some((e) => e.plan.expects || canMisfit(e))
     if (size !== undefined) {
@@ -330,19 +332,23 @@ function leadOf(
   const items = layout instanceof Seq ? layout.items : [layout]
   const parts: Part[] = []
   // They have their places in this order
-  for (const item of [...before, ...items]) {
-    const extent = typeof item === "number" ? entries[item]!.extent : undefined
-    if (extent === undefined) break
-    parts.push(extent)
+  const all = [...before, ...items]
+  let known = 0
+  for (const item of all) {
+    if (item instanceof Seq || item instanceof Par) break
+    const extents = fieldsOf(item).flatMap((index) => entries[index]!.extent ?? [])
+    if (extents.length === 0) break
+    parts.push(...extents)
+    known++
   }
-  const count = Math.max(0, parts.length - before.length)
+  const count = Math.max(0, known - before.length)
   const end = count === 0 ? 0 : parts.at(-1)!.end
   const reach = Math.max(0, ...parts.map((part) => part.end))
   return {
     parts,
     after: end,
     reach,
-    before: before.slice(parts.length),
+    before: before.slice(known),
     rest: new Seq(items.slice(count)),
   }
 }
@@ -524,6 +530,7 @@ class Placing implements StructFrame {
       return layout.items.reduce<number>((end, item) => this.#placeAll(item, end), start)
     }
     if (layout instanceof Par) return this.#placePar(layout, start)
+    if (layout instanceof Same) return layout.items.map((item) => this.#placeAll(item, start))[0]!
     const e = this.plan.entries[layout]!
     this.#now = e
     const { extent } = e

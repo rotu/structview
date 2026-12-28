@@ -70,9 +70,9 @@ Types are made of others by functions, the **combinators**. These are the core:
 | `sequence(item, { until }?)`   | items that each start where the one before ends      |
 | `basic({ size, get, set, … })` | a type from functions that read and write its values |
 | `constant(type, value)`        | one that always holds that value                     |
-| `bits(type, { from, count })`  | an unsigned number that is some bits of an integer   |
-| `flag(type, bit)`              | a boolean that is one of them                        |
-| `bitfields(type, { … })`       | a struct of those of one integer, by name            |
+| `bits(size, { from, count })`  | an unsigned number that is some bits of an integer   |
+| `flag(size, bit)`              | a boolean that is one of them                        |
+| `bitfields(size, { … })`       | a struct of those of one integer, by name            |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -279,20 +279,28 @@ const u24 = basic({
 
 ### Bits
 
-**`bits` and `flag` are types that are part of an integer.** They are counted from its least significant bit, so a mask of `0x80` in a `u8` is `flag(u8, 7)`. The integer's type says the order of its bytes, and bits need none of their own.
+**`bitfields` names the bits of one integer,** which is given as how many bytes it has, up to 4. They are counted from its least significant bit, so a mask of `0x80` in one byte is bit 7. The order of its bytes is that of `le` or `be`, and bits need none of their own.
 
 ```ts
-const Flags = bitfields(u8, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4 })
-const Fragment = bitfields(u16, { offset: { from: 0, count: 13 }, more: 13, dont: 14 })
-const Packet = struct({ fields: { fragment: Fragment, flags: Flags } })
+const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4 })
+const Packet = struct((e) => {
+  const first = e.bitfields(1, {
+    version: { from: 4, count: 4, value: 1 },
+    size: { from: 0, count: 4 },
+  })
+  return { fields: { ...first, flags: Flags, data: e.field(bytes, { size: first.size }) } }
+})
 
-Packet.view(bytes).flags.syn = true
+const packet = Packet.view(bytes)
+packet.version // the high bits of the first byte
+packet.flags.syn = true
 ```
 
-- **`bitfields` names those of one integer,** and is a struct as large as that. A number is a flag, which reads as a boolean. `{ from, count }` is a number.
-- **Setting one leaves the others,** and those that have no name.
-- **One by itself is a field like any other,** so it can say the size of something: `e.field(bits(u8, { from: 0, count: 4 }))`. The others in its integer have an `at`, or are in an `e.par` with each other. One in an `e.par`, or in a `bitfields`, cannot say that.
-- **The integer has up to 32 bits.** What does not fit is a `RangeError`, as for any integer.
+- **A number is a flag,** which reads as a boolean. `{ from, count }` is a number, which always holds its `value` if it has one, as a `constant` does.
+- **`bitfields` is a struct** as large as its integer, so a view has them together, as `flags` here.
+- **`e.bitfields` gives fields,** so a view of the struct has each of them, and others can depend on them. They have the same bytes, so they are next to each other: to put another field between them is an error.
+- **Setting one leaves the others,** and those that have no name. What does not fit is a `RangeError`, as for any integer.
+- **`bits(1, { from: 4, count: 4 })` and `flag(1, 7)` are the types of one by itself,** for a field, or for a combinator.
 
 ## What is written, and what is checked
 

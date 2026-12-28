@@ -93,7 +93,7 @@ export interface FieldsInfo {
  *
  * @template F What stands for a field
  */
-export type Layout<F> = F | Seq<F> | Par<F>
+export type Layout<F> = F | Seq<F> | Par<F> | Same<F>
 /** Each starts where the one before it ends */
 export class Seq<F> {
   readonly items: readonly Layout<F>[]
@@ -113,6 +113,13 @@ export class Par<F> {
     this.after = after
   }
 }
+/** All of them are in the same bytes: they are bits of one integer */
+export class Same<F> {
+  readonly items: readonly F[]
+  constructor(items: readonly F[]) {
+    this.items = items
+  }
+}
 /** What errors call one */
 export const PAR: Called = { name: "e.par", kind: "layout" }
 
@@ -130,7 +137,9 @@ export function parOf<F>(
 }
 
 export const fieldsOf = <F>(layout: Layout<F>): readonly F[] =>
-  layout instanceof Seq || layout instanceof Par ? layout.items.flatMap(fieldsOf) : [layout as F]
+  layout instanceof Seq || layout instanceof Par || layout instanceof Same
+    ? layout.items.flatMap((item) => fieldsOf<F>(item))
+    : [layout as F]
 
 /** Stands for a struct that is given a function: its fields are made for this */
 export interface Owner {
@@ -208,6 +217,21 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     }
     return placed.push(field) - 1
   }
+  /** One after another, but for those that are bits of the same integer */
+  const inOrder = (items: readonly Layout<number>[]): Seq<number> => {
+    const each: Layout<number>[] = []
+    let last: { integer: object; items: number[] } | undefined
+    for (const item of items) {
+      const integer = typeof item === "number" ? placed[item]!.info.integer : undefined
+      if (integer !== undefined && integer === last?.integer) {
+        last.items.push(item as number)
+        continue
+      }
+      last = integer && { integer, items: [item as number] }
+      each.push(last === undefined ? item : new Same(last.items))
+    }
+    return new Seq(each)
+  }
   const take = (
     item: Layout<FieldsInfo[string]>,
     isInPar: boolean,
@@ -215,7 +239,7 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
   ): Layout<number> => {
     if (item instanceof Seq) {
       const last = item.items.length - 1
-      return new Seq(item.items.map((each, i) => take(each, isInPar, isLast && i === last)))
+      return inOrder(item.items.map((each, i) => take(each, isInPar, isLast && i === last)))
     }
     if (item instanceof Par) {
       const after = placed.length
@@ -225,6 +249,7 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
         after,
       )
     }
+    if (item instanceof Same) throw new TypeError("e.bitfields gives fields, and not a layout")
     const info = item?.[FIELD]
     if (info?.owner === undefined) {
       throw new TypeError(`A layout is of fields that were made by the "e" of its struct`)
@@ -251,11 +276,20 @@ export function placesOf(fields: FieldsInfo, owner: Owner | undefined): Places {
     const lost = flow.find(({ name }) => /^(0|[1-9]\d*)$/.test(name))
     if (lost !== undefined) throw new TypeError(`${lost.name} is a number, so its order is lost`)
     const last = flow.at(-1)
-    layout = new Seq(flow.map((field) => put({ ...field, isLast: field === last })))
+    layout = inOrder(flow.map((field) => put({ ...field, isLast: field === last })))
   } else {
     layout = take(owner.layout, false, true)
     const missing = flow.find(({ info }) => !placed.some((other) => other.info === info))
     if (missing !== undefined) throw new TypeError(`${missing.name} is not in the layout`)
+  }
+  for (const [i, { info }] of placed.entries()) {
+    const { integer } = info
+    if (integer === undefined || placed[i - 1]?.info.integer === integer) continue
+    const other = placed.slice(0, i).find((each) => each.info.integer === integer)
+    if (other === undefined) continue
+    throw new TypeError(
+      `${labelOf(placed[i]!)} has bits of the same integer as ${labelOf(other)}, so it must be next to that`,
+    )
   }
   const late = views.filter((field) => field.info.at !== undefined && !isEarly(field))
   return { placed, layout, before, after: late.map((field) => placed.push(field) - 1) }

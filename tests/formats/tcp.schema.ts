@@ -14,14 +14,14 @@ export const { Tcp, Option } = namespace(
       const length = e.field(u8)
       return { fields: { kind: u8, length, data: e.field(bytes, { to: length }) } }
     })
-    const words = bits(u8, { from: 4, count: 4 })
+    const words = bits(1, { from: 4, count: 4 })
     /** In bytes, though it is stored as a number of 32-bit words */
     const dataOffset = basic<number>({
       size: 1,
       get: (dataView, at, size) => words.get(dataView, at, size) * 4,
       set: (dataView, at, value, size) => words.set(dataView, at, value / 4, size),
     })
-    const Flags = bitfields(u8, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
+    const Flags = bitfields(1, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
     const Tcp = struct((e) => {
       const data_offset = e.field(dataOffset)
       const options = e.field(bytes, { to: data_offset })

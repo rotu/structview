@@ -6,14 +6,14 @@ import { namespace } from "#src/library.ts"
 export const { Ipv4 } = namespace(
   be,
   ({ struct, constant, basic, bits, bitfields, u8, u16, u32, bytes }) => {
-    const words = bits(u8, { from: 0, count: 4 })
+    const words = bits(1, { from: 0, count: 4 })
     /** In bytes, though it is stored as a number of 32-bit words */
     const headerLength = basic<number>({
       size: 1,
       get: (dataView, at, size) => words.get(dataView, at, size) * 4,
       set: (dataView, at, value, size) => words.set(dataView, at, value / 4, size),
     })
-    const Fragment = bitfields(u16, {
+    const Fragment = bitfields(2, {
       /** In units of 8 bytes */
       offset: { from: 0, count: 13 },
       more_fragments: 13,
@@ -28,7 +28,7 @@ export const { Ipv4 } = namespace(
         fields: {
           header_length,
           /** The other half of the same byte */
-          version: constant(bits(u8, { from: 4, count: 4 }), 4).at(0),
+          version: constant(bits(1, { from: 4, count: 4 }), 4).at(0),
           dscp_ecn: u8,
           total_length,
           identification: u16,

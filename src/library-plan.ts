@@ -24,6 +24,8 @@ export interface FieldInfo {
   readonly to?: FieldInfo | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
   readonly owner?: object | undefined
+  /** What stands for the integer that it is some bits of, and the others next to it are too */
+  readonly integer?: object | undefined
 }
 
 /** A number, or a field that holds it, which is before what takes it in the same struct */

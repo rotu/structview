@@ -26,8 +26,17 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
-import { bitfields, bits, flag } from "./library-bits.ts"
-import { array, basic, constant, sequence, struct, type Basic } from "./library.ts"
+import { bitTypes, type BitFields, type BitGroup, type BitTypes } from "./library-bits.ts"
+import {
+  array,
+  basic,
+  constant,
+  sequence,
+  structOf,
+  type Basic,
+  type DeclareStruct,
+  type StructType,
+} from "./library.ts"
 import { FIELD, nameType } from "./library-plan.ts"
 import type { ScalarType } from "./types.ts"
 
@@ -133,14 +142,25 @@ function lengthOf(value: unknown): number {
  * type cannot hold is a `RangeError`; a number is rounded to what its float can hold.
  */
 export interface Tools {
-  readonly struct: typeof struct
+  readonly struct: DeclareStruct
   readonly array: typeof array
   readonly sequence: typeof sequence
   readonly basic: typeof basic
   readonly constant: typeof constant
-  readonly bits: typeof bits
-  readonly flag: typeof flag
-  readonly bitfields: typeof bitfields
+  readonly bits: BitTypes["bits"]
+  readonly flag: BitTypes["flag"]
+  /**
+   * A struct whose fields are bits of one integer. They are as in `e.bitfields`, which is for those
+   * that are fields of the struct itself. The bits that have no name are left as they are.
+   *
+   * @example
+   *   const Fragment = bitfields(2, {
+   *     offset: { from: 0, count: 13 },
+   *     more_fragments: 13,
+   *     dont_fragment: 14,
+   *   })
+   */
+  bitfields<const B extends BitGroup>(this: void, size: number, group: B): StructType<BitFields<B>>
   readonly u8: Basic<number>
   readonly i8: Basic<number>
   readonly bool: Basic<boolean>
@@ -165,7 +185,7 @@ type Numbers = {
   readonly [K in "u16" | "i16" | "u32" | "i32" | "f16" | "f32" | "f64"]: ScalarType<number>
 } & { readonly [K in "u64" | "i64"]: ScalarType<bigint> }
 
-const toolsOf = (numbers: Numbers): Tools => {
+const toolsOf = (numbers: Numbers, isLittle: boolean): Tools => {
   const types = {
     u8: int("u8", u8),
     i8: int("i8", i8),
@@ -185,21 +205,28 @@ const toolsOf = (numbers: Numbers): Tools => {
   }
   // Now, or a namespace that has one of them under another name would name it for everyone
   for (const [name, type] of Object.entries(types)) nameType(type[FIELD].plan, name)
+  const { bits, flag, each } = bitTypes(isLittle)
+  const struct = structOf(each)
+  const bitfields: Tools["bitfields"] = (size, group) =>
+    struct((e) => ({ fields: e.bitfields(size, group) }))
   const combinators = { struct, array, sequence, basic, constant, bits, flag, bitfields }
   return Object.freeze({ ...combinators, ...types })
 }
 
 /** The tools for a little-endian format */
-export const le: Tools = toolsOf({ u16, i16, u32, i32, u64, i64, f16, f32, f64 })
+export const le: Tools = toolsOf({ u16, i16, u32, i32, u64, i64, f16, f32, f64 }, true)
 /** The tools for a big-endian format */
-export const be: Tools = toolsOf({
-  u16: u16be,
-  i16: i16be,
-  u32: u32be,
-  i32: i32be,
-  u64: u64be,
-  i64: i64be,
-  f16: f16be,
-  f32: f32be,
-  f64: f64be,
-})
+export const be: Tools = toolsOf(
+  {
+    u16: u16be,
+    i16: i16be,
+    u32: u32be,
+    i32: i32be,
+    u64: u64be,
+    i64: i64be,
+    f16: f16be,
+    f32: f32be,
+    f64: f64be,
+  },
+  false,
+)

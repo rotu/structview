@@ -1,20 +1,10 @@
 /**
- * @file Types that are some of the bits of an integer. They are counted from its least significant
- *   bit, so that its type says all there is about the order of its bytes, and bits have none of
+ * @file Types that are some of the bits of an integer of some bytes. They are counted from its
+ *   least significant bit, so that the order of its bytes says all there is, and bits have none of
  *   their own.
  */
-import { BasicPlan } from "./library-basic.ts"
 import { rejectOthers } from "./library-layout.ts"
-import { nameOf } from "./library-plan.ts"
-import {
-  basic,
-  planOf,
-  struct,
-  type Basic,
-  type BasicOf,
-  type Field,
-  type StructType,
-} from "./library.ts"
+import { basic, constant, type AnyType, type Basic, type BasicOf, type Field } from "./library.ts"
 
 /** Some bits in a row: `{ from: 0, count: 4 }` are the 4 least significant */
 export interface BitRange {
@@ -22,97 +12,91 @@ export interface BitRange {
   readonly count: number
 }
 
-/**
- * An unsigned integer that is some of the bits of another, which leaves the rest as they are.
- * Others can be in the same bytes, with an `at` or in an `e.par`.
- *
- * @example
- *   const version = bits(u8, { from: 4, count: 4 })
- *   const headerLength = bits(u8, { from: 0, count: 4 })
- *
- * @param type An integer of up to 32 bits
- */
-export function bits(type: Basic<number>, range: BitRange): Basic<number> {
-  const { from, count, ...others } = range
-  rejectOthers("bits", others)
-  const { size, isSigned } = integerOf(type)
-  const isRange = Number.isInteger(from) && Number.isInteger(count) && 0 <= from && 0 < count
-  if (!isRange || 8 * size < from + count) {
-    throw new RangeError(`${count} bits from bit ${from} are not in the ${8 * size} of its type`)
-  }
-  const most = 2 ** count - 1
-  const rest = ~(most << from)
-  const unused = 32 - 8 * size
-  return basic<number>({
-    size,
-    get: (dataView, at) => ((type.get(dataView, at, size) >>> from) & most) >>> 0,
-    set: (dataView, at, value) => {
-      if (!Number.isInteger(value) || value < 0 || most < value) {
-        throw new RangeError(`${count === 1 ? "1 bit" : `${count} bits`} cannot hold ${value}`)
-      }
-      const all = (type.get(dataView, at, size) & rest) | (value << from)
-      type.set(dataView, at, isSigned ? (all << unused) >> unused : all >>> 0, size)
-    },
-  })
+/** Some of the bits of an integer, by name: a number is which bit a flag is */
+export type BitGroup = {
+  /** @param value What they always hold, as a `constant` does */
+  readonly [name: string]: number | (BitRange & { readonly value?: number })
 }
-
-/**
- * One bit of an integer, as a boolean
- *
- * @example
- *   const compressed = flag(u8, 7) // 0x80
- */
-export function flag(type: Basic<number>, bit: number): Basic<boolean> {
-  const one = bits(type, { from: bit, count: 1 })
-  const { size } = one
-  return basic<boolean>({
-    ...(size !== undefined && { size }),
-    get: (dataView, at, byteLength) => one.get(dataView, at, byteLength) === 1,
-    set: (dataView, at, value, byteLength) => {
-      if (typeof value !== "boolean") {
-        throw new TypeError(`A flag is true or false, not ${String(value)}`)
-      }
-      one.set(dataView, at, value ? 1 : 0, byteLength)
-    },
-  })
-}
-
-/** The bits of an integer, by name: a number is which bit a flag is */
-type BitGroup = { readonly [name: string]: number | BitRange }
-type BitFields<B> = {
+/** A field for each: a flag is a boolean, and the others are numbers */
+export type BitFields<B> = {
   readonly [K in keyof B]: Field<BasicOf<B[K] extends number ? boolean : number, true>>
 }
-/**
- * A struct whose fields are the bits of one integer. A number is one bit, which is a boolean, and
- * the others are as in `bits`. Those without a name are left as they are.
- *
- * @example
- *   const Fragment = bitfields(u16, {
- *     offset: { from: 0, count: 13 },
- *     more_fragments: 13,
- *     dont_fragment: 14,
- *   })
- */
-export function bitfields<const B extends BitGroup>(
-  type: Basic<number>,
-  group: B,
-): StructType<BitFields<B>> {
-  const { size } = integerOf(type)
-  const fields = Object.entries(group).map(([name, part]) => [
-    name,
-    (typeof part === "number" ? flag(type, part) : bits(type, part)).at(0),
-  ])
-  return struct({ size, fields: Object.fromEntries(fields) }) as never
+
+/** The types that are bits of integers with an order of bytes */
+export interface BitTypes {
+  /**
+   * An unsigned integer that is some of the bits of a larger one, which leaves the rest as they
+   * are. For several of the same integer, see `bitfields`.
+   *
+   * @example
+   *   const high = bits(1, { from: 4, count: 4 })
+   *
+   * @param size How many bytes the integer has, up to 4
+   */
+  bits(this: void, size: number, range: BitRange): Basic<number>
+  /**
+   * One bit of an integer, as a boolean
+   *
+   * @example
+   *   const compressed = flag(1, 7) // 0x80
+   */
+  flag(this: void, size: number, bit: number): Basic<boolean>
+  /** The types of some that are of one integer, by name */
+  each(this: void, size: number, group: BitGroup): { readonly [name: string]: AnyType }
 }
 
-/** Its bits are those of its bytes, as they are if it is all of them when all of those are set */
-function integerOf(type: Basic<number>): { size: number; isSigned: boolean } {
-  const plan = planOf(type)
-  if (plan instanceof BasicPlan && plan.isSettable && plan.fixedSize !== undefined) {
-    const size = plan.fixedSize
-    const ones = new DataView(new Uint8Array(size).fill(0xff).buffer)
-    const all: unknown = 0 < size && size <= 4 ? plan.type.get(ones, 0, size) : undefined
-    if (all === -1 || all === 2 ** (8 * size) - 1) return { size, isSigned: all === -1 }
+export function bitTypes(isLittle: boolean): BitTypes {
+  const bits = (size: number, range: BitRange): Basic<number> => {
+    const { from, count, ...others } = range
+    rejectOthers("bits", others)
+    if (!(Number.isInteger(size) && 0 < size && size <= 4)) {
+      throw new RangeError(`Bits are of an integer of 1 to 4 bytes, not ${size}`)
+    }
+    const isRange = Number.isInteger(from) && Number.isInteger(count) && 0 <= from && 0 < count
+    if (!isRange || 8 * size < from + count) {
+      throw new RangeError(`${count} bits from bit ${from} are not in the ${8 * size} there are`)
+    }
+    /** Where a byte is, counted from the least significant */
+    const byteAt = (at: number, i: number) => at + (isLittle ? i : size - 1 - i)
+    const read = (dataView: DataView, at: number) => {
+      let all = 0
+      for (let i = 0; i < size; i++) all |= dataView.getUint8(byteAt(at, i)) << (8 * i)
+      return all
+    }
+    const most = 2 ** count - 1
+    const rest = ~(most << from)
+    return basic<number>({
+      size,
+      get: (dataView, at) => ((read(dataView, at) >>> from) & most) >>> 0,
+      set: (dataView, at, value) => {
+        if (!Number.isInteger(value) || value < 0 || most < value) {
+          throw new RangeError(`${count === 1 ? "1 bit" : `${count} bits`} cannot hold ${value}`)
+        }
+        const all = (read(dataView, at) & rest) | (value << from)
+        for (let i = 0; i < size; i++) dataView.setUint8(byteAt(at, i), all >>> (8 * i))
+      },
+    })
   }
-  throw new TypeError(`Bits are of an integer of up to 32 bits, and not ${nameOf(plan)}`)
+  const flag = (size: number, bit: number): Basic<boolean> => {
+    const one = bits(size, { from: bit, count: 1 })
+    return basic<boolean>({
+      size,
+      get: (dataView, at) => one.get(dataView, at, size) === 1,
+      set: (dataView, at, value) => {
+        if (typeof value !== "boolean") {
+          throw new TypeError(`A flag is true or false, not ${String(value)}`)
+        }
+        one.set(dataView, at, value ? 1 : 0, size)
+      },
+    })
+  }
+  const typeOf = (size: number, part: BitGroup[string]): AnyType => {
+    if (typeof part === "number") return flag(size, part)
+    const { value, ...range } = part
+    const type = bits(size, range)
+    return value === undefined ? type : constant(type, value)
+  }
+  const each = (size: number, group: BitGroup) =>
+    Object.fromEntries(Object.entries(group).map(([name, part]) => [name, typeOf(size, part)]))
+  return { bits, flag, each }
 }
