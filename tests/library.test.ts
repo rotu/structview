@@ -1243,14 +1243,51 @@ describe("the rest of a struct", () => {
       bytesOf(5, 1, 2, 0, 3, 0),
     )
     expect(List.read(bytesOf(0))).toEqual({ kind: 0, items: undefined })
-    expect(() => List.view(bytesOf(0, 1))).toThrow(/items: .* is 0 bytes, but should be 1/)
-    expect(() => List.view(bytesOf(1, 1))).toThrow(RangeError)
+    expect(() => List.read(bytesOf(0, 1))).toThrow(/items: .* is 0 bytes, but should be 1/)
+    expect(() => List.read(bytesOf(1, 1))).toThrow(RangeError)
+  })
+
+  test("is not looked into before it is asked for, nor is any field whose size another says", () => {
+    const S = struct((e) => {
+      const size = e.field(u8)
+      return { fields: { size, text: e.field(Text, { size }), n: e.field(u16, { size }), sum: u8 } }
+    })
+    const good = bytesOf(2, 1, 65, 5, 0, 9)
+    expect(S.read(good)).toEqual({ size: 2, text: { n: 1, text: "A" }, n: 5, sum: 9 })
+    expect(check(S.view(good))).toEqual([])
+    // Its text does not fit in it, or does not fill it, and the others are there still
+    for (const n of [7, 0]) {
+      const view = S.view(bytesOf(2, n, 65, 5, 0, 9))
+      expect([view.size, view.n, view.sum]).toEqual([2, 5, 9])
+      expect(() => view.text).toThrow(RangeError)
+      expect(check(view)).toEqual(["text"])
+    }
+    const larger = S.view(bytesOf(3, 2, 65, 66, 5, 0, 0, 9))
+    expect([larger.text.text, larger.sum]).toEqual(["AB", 9])
+    expect(() => larger.n).toThrow(/^n: u16 is 2 bytes, but should be 3/)
+    expect(check(larger)).toEqual(["n"])
+    // Nothing is made that cannot be read
+    expect(() => S.encode({ size: 3 })).toThrow(/^text: Text is 1 bytes, but should be 3/)
+    // Where it ends is looked at, since that is where the next one starts
+    expect(() => S.view(bytesOf(9, 1, 65))).toThrow(/^text: .* needs 9 bytes, but only 2 are left/)
+  })
+
+  test("is reported by check if it cannot be read, as are the items of a list", () => {
+    const wrong = bytesOf(1, 65, 7, 65)
+    expect(check(array(Text, { length: 2, stride: 2 }).view(wrong))).toEqual(["1"])
+    expect(check(sequence(Text).view(wrong))).toEqual(["1"])
+    expect(check(Sized(Sized(Text)).view(bytesOf(3, 2, 7, 65)))).toEqual(["data.data"])
+    const Rest = struct((e) => ({ fields: { items: e.rest(array(u16)) } }))
+    expect(check(Rest.view(bytesOf(1, 0, 2)))).toEqual(["items"])
+    // A mistake in a type is not one in the bytes
+    const Wrong = struct((e) => ({ fields: { a: e.field(() => u8.at(0) as never) } }))
+    expect(() => check(Sized(Wrong).view(bytesOf(1, 1)))).toThrow(TypeError)
   })
 
   test("is not told where it ends twice, or by a struct that says it already", () => {
     const Fixed = struct({ fields: { mark: constant(u8, 7) } })
     expect(Sized(Fixed).encode({ data: { mark: 7 } })).toEqual(bytesOf(1, 7))
-    expect(() => Sized(Fixed).view(bytesOf(2, 7, 0))).toThrow(/is 1 bytes, but should be 2/)
+    expect(() => Sized(Fixed).read(bytesOf(2, 7, 0))).toThrow(/is 1 bytes, but should be 2/)
   })
 })
 
@@ -1552,6 +1589,22 @@ describe("fields in parallel", () => {
     })
     expect(Moved.encode({ x: 1, y: 9 })).toEqual(bytesOf(2, 4, 1, 0, 9))
     expect(() => Moved.encode({ x: 1, b: 0, y: 1 })).toThrow(/x: It is not where it is read/)
+    // Nor over what is in one that is not given, unless that need not be there
+    const by = (isInPar: boolean) =>
+      struct((e) => {
+        const [size, at] = [e.field(u8), e.field(u8)]
+        const [text, raw] = [e.field(Text, { size }), e.field(bytes, { size })]
+        e.layout(e.seq(size, at, isInPar ? e.par(text, raw) : e.seq(text, raw)))
+        return { fields: { size, at, text, raw, over: e.field(u8, { at }) } }
+      })
+    const over = { size: 1, at: 2, over: 5 }
+    expect(() => by(false).encode(over)).toThrow(/text: utf8 needs 5 bytes/)
+    expect(by(true).encode(over)).toEqual(bytesOf(1, 2, 5))
+    const Large = struct((e) => {
+      const size = e.field(u16)
+      return { fields: { size, data: e.field(bytes, { size }), first: u8.at(0) } }
+    })
+    expect(Large.encode({ size: 5000 }).length).toBe(5002)
   })
 
   test("can be groups of others, and lists by a number outside", () => {

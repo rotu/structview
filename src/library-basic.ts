@@ -99,6 +99,10 @@ export class BasicPlan extends Plan {
   }
 
   *failing(region: Region, part: Part, path: string): Generator<string> {
+    if (this.fixedSize !== undefined && part.size !== this.fixedSize) {
+      yield path
+      return
+    }
     if (!this.expects) return
     const { buffer, byteOffset, byteLength } = placeIn(region, part)
     const bytes = new Uint8Array(buffer, byteOffset, byteLength)

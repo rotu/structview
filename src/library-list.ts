@@ -192,17 +192,32 @@ export class SequencePlan extends ViewedPlan {
     }
   }
 
+  /** Whether something can be wrong in an item that a view of the list does not find */
+  protected get itemExpects(): boolean {
+    return this.item.expects || this.item.fixedSize === undefined
+  }
   protected *failingIn(list: ListFrame, prefix: string): Generator<string> {
     // The size of an array follows from its length. One that `until` ends says itself what is not
     // part of it.
     const { length, stride } = list.shape
-    if (length !== undefined && stride === undefined && this.until === undefined) {
-      if (this.endOf(list) !== list.byteLength) yield prefix.slice(0, -1)
-    }
-    if (!this.item.expects) return
-    let i = 0
-    for (const part of itemsOf(list)) {
-      yield* this.item.failing(list, part, `${prefix}${i++}`)
+    const isWhole = length !== undefined && stride === undefined && this.until === undefined
+    if (!isWhole && !this.itemExpects) return
+    const items = itemsOf(list)
+    for (let i = 0; ; i++) {
+      let item
+      try {
+        item = items.next()
+      } catch (error) {
+        // Where those after it are is not known
+        if (!(error instanceof RangeError)) throw error
+        yield `${prefix}${i}`
+        return
+      }
+      if (item.done === true) {
+        if (isWhole && item.value !== list.byteLength) yield prefix.slice(0, -1)
+        return
+      }
+      yield* this.item.failing(list, item.value, `${prefix}${i}`)
     }
   }
 
@@ -235,7 +250,7 @@ export class ArrayPlan extends SequencePlan {
     return (this.stride === undefined && this.item.takesRest) || super.takesRest
   }
   override get expects(): boolean {
-    return this.item.expects
+    return this.itemExpects
   }
 
   protected override shapeOf(

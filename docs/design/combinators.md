@@ -206,11 +206,20 @@ const Message = struct((e) => {
   e.layout(e.seq(kind, size, e.par(v4, host), port))
   ```
 
-- **What is in one is looked at when it is asked for.** So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if they cannot be that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
+- **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if they cannot be that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
 - **A type that a tag says cannot be in parallel,** and need not be. One that is `none` takes no bytes, so such fields can be one after another: `e.field((get) => (get(kind) === 1 ? u16 : none))`.
 - **What is written is what is given.** What is not given is left alone.
 - **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
 - **`check` leaves them alone too:** a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
+
+### What a view looks at
+
+**If the size of a field is known without what is in it, that is not looked at before it is asked for.** It is known if it is always the same, or if a field before it says it, or if the field is the rest. So where the next field starts does not depend on it. If a block is damaged, or is of a kind that is not known, what is around it can be read still: making the view is no error, and `view.block` is. `read` asks for everything, so that is one too, and `check` reports it.
+
+- **Without a size, a field is looked at when the view is made,** as far as it takes to find where it ends.
+- **So is a list that takes a number from another field,** such as its `length`, since that could be changed after.
+- **Nothing is kept,** so each `view.block` looks again. To read much of one, keep it in a variable.
+- **Writing goes the other way.** What is given says how large a field is, and that is written in the number that says so. What cannot be read is not made, so all of it is looked at, but for fields in parallel.
 
 ### Optional fields
 
@@ -323,7 +332,7 @@ ip.header_checksum = headerChecksum(ip) // a function, in the schema file
 
 - **The library cannot know which fields are there,** so it cannot fill them in. In a `par`, a constant or a checksum of one may be over what another holds. A number that says a size is not like that: it is written only for something that is given.
 - **A constant is a type that holds one value,** such as `constant(u16, 0x4d42)`. To write another is an error. It can be an item of a list, or what a function chooses, and can have a name. It is made of a basic type, and has the size of its value if that has none: `constant(utf8, "RIFF")` is 4 bytes.
-- **Reading bytes that do not hold what they should is not an error:** the field reads what is there. `check(view)` gives the paths of constants that are something else, and of structs and lists whose content does not end where they do. The caller decides what that means, so a damaged packet can still be looked at.
+- **Reading bytes that do not hold what they should is not an error:** the field reads what is there. `check(view)` gives the paths of constants that are something else, of structs and lists whose content does not end where they do, and of what cannot be read. The caller decides what that means, so a damaged packet can still be looked at.
 - **A size that is around a struct is a size.** The length of a TLS message counts what follows it, so [its type](../../tests/formats/tls.schema.ts) has a struct for that, whose `size` it is. It needs nothing that computes it.
 
 ## Views and values
@@ -420,7 +429,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its fields depend on each other, and not on what is in the structs among them. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring` with a `size` of 16 is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
 | Conditional members | **The member is always there, and its type depends on a value read earlier** (Kaitai's `switch-on`, and its `if`): [`e.field`](#fields-that-depend-on-others) is given a function, and `none` is the type of one that is absent. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried, and took too much to declare. |
-| Checks when a view is made | **Bounds only.** What to do about a wrong checksum or magic number is the caller's decision. |
+| Checks when a view is made | **Bounds only,** and of a field whose size is known, not those of what is in it. What to do about a wrong checksum or magic number is the caller's decision. |
 | `defineStruct` | **Kept as it is, beside this.** Whether it should one day be built on this is open ([question 9](later.md#not-decided-yet)). |
 | Recursion | A type that contains itself is not supported yet: reading one needs a limit on its depth for data that is not trusted. |
 | Order of work | Fields one after another first. Then C and WGSL layout rules. Kaitai import last: it needs bitfields and parameters. |
@@ -445,5 +454,5 @@ A list that takes its `length` from a field asks the struct that it is in, its `
 **A type is made once, and does not change.** What a field says of itself is not in its type, so one type can be shared by any number of fields. It does not know what those are called. So an error says what is wrong, and what is around it adds where: `Hello.cipher_suites: The length of an array is 3.5`.
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
-- **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when the view is made, as a short buffer is.
+- **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when they are needed, as a short buffer is.
 - **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, bitfields, constants of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.

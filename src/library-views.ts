@@ -107,7 +107,7 @@ export abstract class ViewedPlan extends Plan {
     const { byteLength: size } = frame
     return { at, size, end: at + size, frame }
   }
-  /** @throws {RangeError} If it is in parallel with others, and what is there cannot be it */
+  /** @throws {RangeError} If it was not looked at before, and what is there cannot be it */
   private frameOf(region: Region, { at, size, frame, shape }: Part): Frame {
     if (frame !== undefined) return frame
     if (shape !== undefined && shape.size === size) {
@@ -123,7 +123,15 @@ export abstract class ViewedPlan extends Plan {
     assign(this.get(region, part), value as object)
   }
   *failing(region: Region, part: Part, path: string): Generator<string> {
-    if (this.expects) yield* this.failingIn(this.frameOf(region, part), path && `${path}.`)
+    let frame
+    try {
+      frame = this.frameOf(region, part)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      yield path
+      return
+    }
+    if (this.expects) yield* this.failingIn(frame, path && `${path}.`)
   }
 }
 
@@ -169,8 +177,9 @@ export function allocate(
 
 /**
  * What does not hold what it should, by path: `["points.0.kind"]`. That is a constant, or a struct
- * or a list whose fields or items do not end where it does. Of fields in parallel, only those whose
- * type goes by a tag are looked at, since nothing else says which of them are there.
+ * or a list whose fields or items do not end where it does, or anything that cannot be read. Of
+ * fields in parallel, only those whose type goes by a tag are looked at, since nothing else says
+ * which of them are there.
  *
  * @throws {TypeError} If `view` is not one of a declared type
  */

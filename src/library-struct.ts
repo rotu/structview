@@ -198,7 +198,7 @@ export class StructPlan extends ViewedPlan {
     this.canMove = entries.some(({ at }) => at !== undefined)
     this.canOverlap = this.canMove || entries.some((e) => e.isInPar)
     this.byField = made
-    this.expects = this.hasOptional || entries.some((e) => e.plan.expects)
+    this.expects = this.hasOptional || entries.some((e) => e.plan.expects || canMisfit(e))
     if (size !== undefined) {
       sizeOf(size, "size", this)
       if (this.isOpen) throw new TypeError("A struct with a size has no optional fields, or a rest")
@@ -367,6 +367,10 @@ function checkField(e: Entry, end: number, struct: StructPlan): void {
     )
   }
 }
+/** Whether something says how large it is that what is in it might not take */
+const canMisfit = ({ plan, size, to, isRest }: Entry): boolean =>
+  (isRest || (size ?? to) !== undefined) &&
+  !(plan instanceof BasicPlan && plan.fixedSize === undefined)
 /** Nothing says whether a number that is in parallel with others is there */
 function checkAlone(number: Placed): void {
   if (!number.isInPar) return
@@ -469,11 +473,20 @@ class Placing implements StructFrame {
   /** Whether everything is where a reader finds it: what was written last can say otherwise */
   #checkPlaces(): void {
     const { plan: struct, dataView, byteOffset, byteLength: size } = this
-    const { parts } = new Placing(struct, dataView, byteOffset, size, size, undefined).run()
+    const frame = new Placing(struct, dataView, byteOffset, size, size, undefined).run()
+    const { parts } = frame
     for (const e of struct.entries) {
       const [made, read] = [this.parts[e.index], parts[e.index]]
-      if (made?.at === read?.at && made?.end === read?.end) continue
-      this.#throwOf(e, "It is not where it is read, since another field has some of the same bytes")
+      if (made?.at !== read?.at || made?.end !== read?.end) {
+        this.#throwOf(
+          e,
+          "It is not where it is read, since another field has some of the same bytes",
+        )
+      }
+      // What is in it can be written over too
+      const plan = read?.plan ?? e.plan
+      if (read === undefined || e.isInPar || plan instanceof BasicPlan) continue
+      about(this.#pathOf(e), () => plan.get(frame, read))
     }
   }
 
@@ -688,8 +701,10 @@ class Placing implements StructFrame {
       this.#filling && e.name !== undefined ? fillingFor(this.#filling, e.name) : undefined
     const { at: start, size: said, to } = e
     let at = typeof start === "number" ? start : end
-    // Others may be there in its place. So what is in it is not looked at before it is asked for.
-    const isUnread = e.isInPar && own === undefined && plan.numbers.length === 0
+    // If its size is known without what is in it, that is not looked at before it is asked for. In
+    // one that is being made it is, or no one could read that, unless others may be there instead.
+    const isAlone = this.#filling !== undefined && !e.isInPar
+    const isUnread = own === undefined && !isAlone && plan.numbers.length === 0
     const scope: Scope | undefined =
       plan.numbers.length === 0
         ? undefined
