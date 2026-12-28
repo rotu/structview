@@ -4,7 +4,7 @@
  *   said apart from that, by the names that a struct gives its fields.
  */
 
-import { BasicPlan, NONE } from "./library-basic.ts"
+import { BasicPlan } from "./library-basic.ts"
 import {
   checkAlign,
   FIELD,
@@ -14,7 +14,6 @@ import {
   TYPE,
   type Count,
   type FieldInfo,
-  type Hook,
   type Plan,
   type Says,
 } from "./library-plan.ts"
@@ -39,7 +38,7 @@ export function countOf(value: unknown, what: Says, plan?: Plan): Count | undefi
     throw new TypeError(`The ${what} of ${of} is a number, or a field that holds one`)
   }
   const number = field[FIELD]
-  if (number.choose === undefined && !(number.plan instanceof BasicPlan)) {
+  if (!(number.plan instanceof BasicPlan)) {
     throw new TypeError(`The ${what} of ${of} is a field that does not hold a number`)
   }
   return number
@@ -52,13 +51,12 @@ export function rejectOthers(what: string, others: object): void {
 
 /** @param options What a field says beside its type */
 export function fieldOf(
-  { plan, choose, owner }: FieldInfo,
+  { plan, owner }: FieldInfo,
   { at, to, size, align, ...others }: FieldParams,
 ): FieldInfo {
   rejectOthers("A field", others)
   const info = {
     plan,
-    choose,
     owner,
     at: countOf(at, "at", plan),
     size: countOf(size, "size", plan),
@@ -73,7 +71,7 @@ export function fieldOf(
     sizeOf(info.size, "size", plan)
     // One that takes numbers from others is found when it has its place
     const own = plan.numbers.length === 0 ? plan.shape(info.size).size : undefined
-    if (choose === undefined && own !== undefined && own !== info.size) {
+    if (own !== undefined && own !== info.size) {
       throwMisfit(plan, own, info.size)
     }
   }
@@ -85,22 +83,6 @@ export function fieldOf(
   }
   return { ...info, to: info.to }
 }
-
-/** In place of a type that is chosen: nothing is known of it */
-class UnknownPlan extends BasicPlan {
-  override get takesRest(): boolean {
-    return false
-  }
-  override get expects(): boolean {
-    return true
-  }
-}
-/** A field whose type the fields before it say */
-export const chosenInfo = (choose: Hook, owner: object): FieldInfo => ({
-  plan: new UnknownPlan(NONE),
-  choose,
-  owner,
-})
 
 /** Fields, by name: each a type, or a field */
 export interface FieldsInfo {
@@ -156,11 +138,9 @@ export interface Placed {
 /** What a field is called in errors */
 export const labelOf = ({ name, info }: Placed): string => name ?? nameOf(info.plan)
 
-/** Whether other fields say where something is, or how large, or what */
-export const isSaid = ({ choose, at, size, to, plan }: FieldInfo): boolean =>
-  choose !== undefined ||
-  [at, size, to].some((from) => typeof from === "object") ||
-  plan.numbers.length > 0
+/** Whether other fields say where something is, or how large */
+export const isSaid = ({ at, size, to, plan }: FieldInfo): boolean =>
+  [at, size, to].some((from) => typeof from === "object") || plan.numbers.length > 0
 
 /** Where the fields of a struct are, each of which is its index in `placed` */
 export interface Places {

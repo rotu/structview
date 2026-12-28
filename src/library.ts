@@ -7,7 +7,7 @@
 import { toObject, type Assignable, type Plain } from "./copy.ts"
 import { Struct, structByteLength, structBytes } from "./core.ts"
 import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
-import { BasicPlan, NONE } from "./library-basic.ts"
+import { BasicPlan } from "./library-basic.ts"
 import { ArrayPlan, SequencePlan } from "./library-list.ts"
 import {
   FIELD,
@@ -22,7 +22,6 @@ import {
   type Region,
 } from "./library-plan.ts"
 import {
-  chosenInfo,
   countOf,
   fieldOf,
   Par,
@@ -346,9 +345,6 @@ export const constant = <Value>(
   return typeOf(plan.constant(value)) as never
 }
 
-/** The type of a field that is not there: it takes no bytes, and is always `undefined` */
-export const none: Basic<undefined> = basic(NONE as SettableType<undefined>)
-
 // ---------------------------------------------------------------------------------------------
 // Types that are made of others
 
@@ -433,33 +429,23 @@ interface StructDeclaration<F> {
   /** Its size in bytes, if that is not where the last field ends */
   readonly size?: number
 }
-/** Gives what a field holds that is before the one that asks */
-export type Get = <V>(field: Field<BasicOf<V, any>>) => V
-/** A field, of the type `T` */
-type FieldOfType<T> = T extends Field<infer D> ? Field<D> : never
-type RestOfType<T> = T extends Field<infer D> ? RestField<D> : never
 /** A field that holds a number, before the one that it says something of */
-type NumberField = Field<BasicOf<number | undefined, any>>
+type NumberField = Field<BasicOf<number, any>>
 type Count = number | NumberField
 
-/** What another field can say of any field, even one whose type depends on others */
-interface LinkOptions {
+/** What can be said of a field: each a number, or a field that holds it */
+interface FieldOptions {
   /** Where it starts, from the start of the struct. One that is made starts there if it is given. */
-  readonly at?: NumberField
+  readonly at?: Count
   /** Where it ends, from the start of the struct, in place of its size */
   readonly to?: NumberField
   /** Its size in bytes */
-  readonly size?: NumberField
+  readonly size?: Count
   /**
    * What the size, or where it ends, is a multiple of. That is rounded up when it is written, for a
    * list that can have bytes after its last item.
    */
   readonly align?: number
-}
-/** What can be said of a field: each a number, or a field that holds it */
-interface FieldOptions extends Pick<LinkOptions, "to" | "align"> {
-  readonly at?: Count
-  readonly size?: Count
 }
 
 /**
@@ -470,17 +456,6 @@ interface FieldOptions extends Pick<LinkOptions, "to" | "align"> {
  * to find it, and written from it.
  */
 export interface FieldMaker {
-  /**
-   * A field whose type depends on fields before it. For one that is not always there, the other
-   * type is `none`.
-   *
-   * @example
-   *   const kind = e.field(u8)
-   *   const data = e.field((get) => (get(kind) === 1 ? Text : none))
-   *
-   * @param choose It runs each time a struct is read or made, and can run more than once
-   */
-  field<T extends AnyType>(choose: (get: Get) => T, options?: LinkOptions): FieldOfType<T>
   /**
    * A field of a type, for others to depend on, or that does. The type alone will do otherwise.
    *
@@ -496,9 +471,8 @@ export interface FieldMaker {
    * @example
    *   const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
    *
-   * @param type A type that does not say where it ends, or a function, as `field` takes
+   * @param type A type that does not say where it ends
    */
-  rest<T extends AnyType>(choose: (get: Get) => T): RestOfType<T>
   rest<D>(type: TypeOf<D>): RestField<D>
   /**
    * Says where the fields are, if that is not one after another in the order of `fields`. It can
@@ -598,17 +572,13 @@ function declaredBy(declare: (e: FieldMaker) => StructOptions): StructPlan {
 
 /** What makes the fields of one struct, which `owner` stands for */
 const makerOf = (owner: Owner): FieldMaker => {
-  type Source = AnyType | ((get: Get) => AnyType)
   type Item = LayoutOf<FieldsInfo[string]>
-  const infoOf = (type: Source): FieldInfo =>
-    typeof type === "function" && !(TYPE in type)
-      ? chosenInfo(type, owner)
-      : { plan: planOf(type as AnyType), owner }
+  const infoOf = (type: AnyType): FieldInfo => ({ plan: planOf(type), owner })
   return {
-    field: (type: Source, options: FieldParams = {}) => ({
+    field: (type: AnyType, options: FieldParams = {}) => ({
       [FIELD]: fieldOf(infoOf(type), options),
     }),
-    rest: (type: Source) => ({ [FIELD]: infoOf(type), isRest: true }),
+    rest: (type: AnyType) => ({ [FIELD]: infoOf(type), isRest: true }),
     seq: (...items: readonly Item[]) => new Seq(items),
     par: (...items: readonly Item[]) => new Par(items),
     layout: (layout: Item) => {

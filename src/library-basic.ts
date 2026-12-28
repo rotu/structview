@@ -1,4 +1,4 @@
-/** @file Types that are not made of others: how `BasicType`s, constants, and `none` are used */
+/** @file Types that are not made of others: how `BasicType`s and constants are used */
 
 import type { BasicType } from "./library.ts"
 import {
@@ -117,15 +117,6 @@ function checkSize(plan: BasicPlan, size: number): void {
   if (plan.fixedSize !== undefined && size !== plan.fixedSize) {
     throwMisfit(plan, plan.fixedSize, size)
   }
-}
-
-/** What a field has that is not there: no bytes, and no value */
-export const NONE: BasicType<undefined> = {
-  size: 0,
-  get: () => undefined,
-  set: (_dataView, _offset, value) => {
-    if (value !== undefined) throw new RangeError("It is not in this struct")
-  },
 }
 
 /** The place of a value alone */

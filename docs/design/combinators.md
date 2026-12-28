@@ -134,26 +134,15 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
   Without a row, there is only the width itself to say what it is, so then one that is given is used. So is a stride that is given: how far apart items are is not known from them.
 
 - **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
-- **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item, such as TCP's options.
+- **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
 - **What is wrong with it is found when it is declared:** a number that is not in the struct, or has its place after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
 
-**A field's type can depend on the fields before it.** Then `e.field` is given a function, in place of a type:
+**A field's type is the same in every struct.** What its bytes hold can say how large it is, and where, but not what it is. If they say that too, there are three ways to write it:
 
-```ts
-const Option = struct((e) => {
-  const kind = e.field(u8)
-  const data = e.field((get) => (get(kind) === 1 ? none : Data))
-  return { fields: { kind, data } }
-})
-```
-
-- **`get` gives what a field holds.** The function runs for each struct, and `kind` is the same in all of them, so it is not a value.
-- **It cannot be looked into, so little is known before it runs:** where its field starts, but not where what is after that does, even if all it can give are of one size. What it does wrong is found then too, and not when the struct is declared. It runs once for each view that is made, so types that it makes, such as an `array`, are better made outside it.
-- **`none` is the type of a field that is not there.** It takes no bytes, and is always `undefined`. So every view has the same members, whatever it holds, and there is one way to say what a field is and whether it is.
-- **It is what the struct is written with too.** The kind is for whoever makes the struct to give, and not worked out from the data. If it is a number that something else is said by, it has to be right, since the type went by it. A value for a field that is `none` is an error.
-- **To TypeScript, it can be any of the types.** Checking `kind` does not narrow it.
-- **It takes `size`, `to` and `at` too,** which can only be other fields. If one of those is `none`, it says nothing.
+- **Fields [in parallel](#fields-in-parallel),** if something says how large the space is that they share.
+- **A type for each kind,** if the kind says how large it is. The program reads the kind and then views the bytes as that type, as it does for the records of a file.
+- **Bytes, and a function that goes through them.** [TCP's options](../../tests/formats/tcp.schema.ts) are written so: two kinds are a byte alone, and the others say their length.
 
 ### The rest of a struct
 
@@ -165,7 +154,7 @@ const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
 
 - **Such a struct is not a whole type by itself,** as `bytes` is not: something else has to say its size. That is its place, an array's stride, a field, or the bytes it is read from or written to. So it has `read`, `write` and `view`, and `alloc` with a size, but no `encode`, `viewPrefix` or `measure`, and TypeScript knows that. It cannot be an item of a sequence, either.
 - **A field that says its size is written from its value,** as for any other. If the rest has no value, that has to be given.
-- **It is for a type that does not say where it ends.** That can be `bytes`, a list without a length, or another such struct, or a type that a function gives.
+- **It is for a type that does not say where it ends.** That can be `bytes`, a list without a length, or another such struct.
 - **Nothing is ignored.** What is not known of a block is in its rest, so it is still there when the block is read and written again.
 
 ### Layout
@@ -206,7 +195,6 @@ const Message = struct((e) => {
   ```
 
 - **What is in one is looked at when it is asked for,** as with [any field whose size is known](#what-a-view-looks-at). So `view.host` can be read whatever `v4` would make of its bytes, and it is `view.v4` that is an error if they cannot be that. But `read` gives all the fields of a struct, so that is an error too: use a view for these.
-- **A type that a tag says cannot be in parallel,** and need not be. One that is `none` takes no bytes, so such fields can be one after another: `e.field((get) => (get(kind) === 1 ? u16 : none))`.
 - **What is written is what is given.** What is not given is left alone.
 - **If two are given values that do not agree about the same bytes, that is an error,** and not for the last of them to win. So to change a value that is read, and write it, leave out the others. That is so for all fields that overlap. `assign` and the setters of a view do not look for that: they write one field after another.
 - **`check` leaves them alone too:** a constant in one is not wrong if another is there. It can be given a struct in one itself: `check(view.host)`.
@@ -246,7 +234,7 @@ A sequence is defined by its steps, and an array is one whose steps are all its 
 - **A step keeps nothing.** A cursor is a position, a count, and whether the item before was the last. So a step can be taken again from the same cursor once there are more bytes, and a stream need not keep the items it has given. What `more` means is for its caller to say: a loop throws, and a stream waits.
 - **What is wrong with an item is an error when it is reached,** and not when the view is made, if the sequence has a size. Without one, making the view goes through the items to find where they end. `check` goes through them all.
 - **`until` says whether an item is the last:** `({ kind }) => kind === 0`. It is given what going through the sequence gives, a view or a value, and nothing of the items before.
-- **Bytes after the last item are not an error, and not part of the sequence.** There are some if it ends before its place does, and `remainder(view.options)` gives them. If `until` ends it, the format allows that, as TCP's options do, which are padded. If a `length` does, the format has said two things that do not agree, so `check` reports it.
+- **Bytes after the last item are not an error, and not part of the sequence.** There are some if it ends before its place does, and `remainder(view.options)` gives them. If `until` ends it, the format allows that, and they are padding. If a `length` does, the format has said two things that do not agree, so `check` reports it.
 
 ### How many bytes, and how many items
 
@@ -292,7 +280,7 @@ ip.header_checksum = headerChecksum(ip) // a function, in the schema file
 ```
 
 - **The library cannot know which fields are there,** so it cannot fill them in. In a `par`, a constant or a checksum of one may be over what another holds. A number that says a size is not like that: it is written only for something that is given.
-- **A constant is a type that holds one value,** such as `constant(u16, 0x4d42)`. To write another is an error. It can be an item of a list, or what a function chooses, and can have a name. It is made of a basic type, and has the size of its value if that has none: `constant(utf8, "RIFF")` is 4 bytes.
+- **A constant is a type that holds one value,** such as `constant(u16, 0x4d42)`. To write another is an error. It can be an item of a list, and can have a name. It is made of a basic type, and has the size of its value if that has none: `constant(utf8, "RIFF")` is 4 bytes.
 - **Reading bytes that do not hold what they should is not an error:** the field reads what is there. `check(view)` gives the paths of constants that are something else, of structs and lists whose content does not end where they do, and of what cannot be read. The caller decides what that means, so a damaged packet can still be looked at.
 - **A size that is around a struct is a size.** The length of a TLS message counts what follows it, so [its type](../../tests/formats/tls.schema.ts) has a struct for that, whose `size` it is. It needs nothing that computes it.
 
@@ -347,7 +335,7 @@ for await (const p of input.readAll(Packet)) console.log(p.packet_id)
 - **Views share the piece that they arrived in.** Each piece is copied once, as its source may use it again, and nothing is copied for each struct. So a struct keeps that whole piece in memory. Copy one that is to be kept: `Packet.view(structBytes(p).slice())`.
 - **It is an asynchronous generator, and not a transform stream,** which would be about as fast, but could not read a header first, or leave what follows. `ReadableStream.from(input.readAll(Packet))` is a stream of packets, where there is such a function.
 - **`Packet.measure(bytes)` gives how many bytes the struct at the start takes,** as far as they tell. If that is more than there are, it may not be all: get that many, and measure again. It stops at the first number that something depends on and that is not there, or the first item of a sequence that ends past the bytes there are. So a count in the bytes, which can be anything, costs no more than the bytes do.
-- **`input.readItems(Options)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
+- **`input.readItems(Extensions)` gives the items of a list as they arrive,** by its steps, so it is never in memory as a whole. If something outside it says its size, that is an option: `readItems(Extensions, { size: 145 })`.
 - **A struct with a rest cannot be read from a stream,** unless it is the last thing in it: `input.readRest(Block)` waits for the end. One in a struct that says its size can.
 - **The source is a web `ReadableStream`, or anything to iterate over,** asynchronous or not, whose pieces are `Uint8Array`s. Where they are cut means nothing.
 - **The types can differ:** `read(Header)`, and then `readAll(Record)`.
@@ -389,7 +377,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Byte order | Part of what a type is. The core knows none: `le` and `be` are sets of tools. |
 | Nesting | A struct is laid out once, by the rules it was defined with, and has the same layout wherever it is used. It is told nothing by what it is in, but its size. Its fields depend on each other, and not on what is in the structs among them. |
 | Fences | A **fence** is a region whose size the outer type gives, read by a type that follows other conventions: `cstring` with a `size` of 16 is `char[16]` to C and a string to the view. So C and WGSL never need an exception to their rules: only the contents of a fence are exempt from them. |
-| Conditional members | **The member is always there, and its type depends on a value read earlier** (Kaitai's `switch-on`, and its `if`): [`e.field`](#fields-that-depend-on-others) is given a function, and `none` is the type of one that is absent. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried, and took too much to declare. |
+| Conditional members | **None: a field is in every struct, and its type is the same in all of them.** `e.field` could once be given a function of the fields before it that chose a type, or `none` (last in `86a99df`). Nothing was known of such a field when its struct was declared, and it had rules of its own for being read, written, and put in parallel. One format of six used it, TCP. A tagged union, whose view narrows when a sibling tag is checked (`if (m.kind === 1) m.body.celsius`), was tried too, and took too much to declare. |
 | Checks when a view is made | **Bounds only,** and of a field whose size is known, not those of what is in it. What to do about a wrong checksum or magic number is the caller's decision. |
 | `defineStruct` | **Kept as it is, beside this.** Whether it should one day be built on this is open ([question 9](later.md#not-decided-yet)). |
 | Recursion | A type that contains itself is not supported yet: reading one needs a limit on its depth for data that is not trusted. |

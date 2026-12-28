@@ -26,10 +26,7 @@ export interface FieldInfo {
   readonly align?: number | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
   readonly owner?: object | undefined
-  /** Gives its type, in place of `plan`, from the fields before it */
-  readonly choose?: Hook | undefined
 }
-export type Hook = (...args: any[]) => unknown
 
 /** A number, or a field that holds it, which is before what takes it in the same struct */
 export type Count = number | FieldInfo
@@ -59,8 +56,6 @@ export interface Part extends Extent {
   readonly frame?: Frame | undefined
   /** What its type knows of it there, if that is the same in every struct */
   readonly shape?: Shape | undefined
-  /** What it is, if that is not the same in every struct */
-  readonly plan?: Plan | undefined
 }
 /** Something that there is a view of, in some bytes */
 export interface Frame extends Region {
@@ -92,9 +87,8 @@ export interface Scope {
    *
    * @param made What the number is, going by what is being made: it is written, unless it is given
    *   itself and is not for that to say. `null` if that does not say, so it must be given itself.
-   * @returns `undefined`, if the field that would say it is not there
    */
-  number(says: Says, from: FieldInfo, plan: Plan, made?: number | null): number | undefined
+  number(says: Says, from: FieldInfo, plan: Plan, made?: number | null): number
 }
 
 /** For something that depends on bytes past the end of those there are */

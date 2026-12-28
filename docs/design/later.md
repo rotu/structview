@@ -48,7 +48,7 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | the size of a type given by its parent | the region holding it |
 | `contents` | `constant` |
 | `valid` | `constant`, or for the program |
-| value instances | worked out in the function that chooses a type, if that reads them; else a getter on a class |
+| value instances | a getter on a class |
 | `switch-on`, `if` | tagged unions |
 | `_parent`, `_root` | the outer struct, where a field can depend on them; [not all of them](#not-decided-yet) |
 | `strz`, `str` with `encoding` | basic types without a size, one for each encoding |
@@ -129,3 +129,4 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 20. **Values of fields in parallel.** `read` gives every field, so it fails if one of them cannot be what is there. A view does not. Something would have to say which are there: a tag that hides the others would do, now that it has no part in where fields are.
 21. **Resizing.** Writing never moves other data. Something like a struct could one day allow it, by recording splices of the buffer under it, to be made when it is done. Nothing needs that yet.
 22. **Fields that are there if there is space for them,** in formats where the size of a block is all that says which it has, and newer versions add some at the end. When one is read, the size says which are there. When one is made, those that are given say the size.
+23. **Fields whose type a tag says,** where the tag also says how large they are, so that they cannot be in parallel. TCP's options are the one case so far, and a function goes through those.
