@@ -3,51 +3,49 @@ import { structBytes } from "#src/mod.ts"
 import { be } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Ipv4 } = namespace(be, ({ struct, constant, basic, u8, u16, u32, bytes }) => {
-  const version = basic({
-    size: 1,
-    get: (dataView: DataView, at: number): number => dataView.getUint8(at) >> 4,
-    set: (dataView: DataView, at: number, value: number): void => {
-      dataView.setUint8(at, (value << 4) | (dataView.getUint8(at) & 0xf))
-    },
-  })
-  /** In bytes, though it is stored as a number of 32-bit words */
-  const headerLength = basic({
-    size: 1,
-    get: (dataView: DataView, at: number): number => (dataView.getUint8(at) & 0xf) * 4,
-    set: (dataView: DataView, at: number, value: number): void => {
-      if (value % 4 !== 0 || value < 0 || 60 < value) {
-        throw new RangeError(`A header is up to 15 words of 4 bytes, not ${value} bytes`)
+export const { Ipv4 } = namespace(
+  be,
+  ({ struct, constant, basic, bits, bitfields, u8, u16, u32, bytes }) => {
+    const words = bits(u8, { from: 0, count: 4 })
+    /** In bytes, though it is stored as a number of 32-bit words */
+    const headerLength = basic<number>({
+      size: 1,
+      get: (dataView, at, size) => words.get(dataView, at, size) * 4,
+      set: (dataView, at, value, size) => words.set(dataView, at, value / 4, size),
+    })
+    const Fragment = bitfields(u16, {
+      /** In units of 8 bytes */
+      offset: { from: 0, count: 13 },
+      more_fragments: 13,
+      dont_fragment: 14,
+    })
+    const Ipv4 = struct((e) => {
+      const header_length = e.field(headerLength)
+      const options = e.field(bytes, { to: header_length })
+      const total_length = e.field(u16)
+      const payload = e.field(bytes, { to: total_length })
+      return {
+        fields: {
+          header_length,
+          /** The other half of the same byte */
+          version: constant(bits(u8, { from: 4, count: 4 }), 4).at(0),
+          dscp_ecn: u8,
+          total_length,
+          identification: u16,
+          fragment: Fragment,
+          ttl: u8,
+          protocol: u8,
+          header_checksum: u16,
+          source: u32,
+          destination: u32,
+          options,
+          payload,
+        },
       }
-      dataView.setUint8(at, (dataView.getUint8(at) & 0xf0) | (value / 4))
-    },
-  })
-  const Ipv4 = struct((e) => {
-    const header_length = e.field(headerLength)
-    const options = e.field(bytes, { to: header_length })
-    const total_length = e.field(u16)
-    const payload = e.field(bytes, { to: total_length })
-    return {
-      fields: {
-        header_length,
-        /** The other half of the same byte */
-        version: constant(version, 4).at(0),
-        dscp_ecn: u8,
-        total_length,
-        identification: u16,
-        flags_fragment_offset: u16,
-        ttl: u8,
-        protocol: u8,
-        header_checksum: u16,
-        source: u32,
-        destination: u32,
-        options,
-        payload,
-      },
-    }
-  })
-  return { Ipv4 }
-})
+    })
+    return { Ipv4 }
+  },
+)
 
 /** The ones' complement of the header's sum in 16-bit words, with the checksum as 0 */
 export function headerChecksum(ip: InstanceType<typeof Ipv4>): number {

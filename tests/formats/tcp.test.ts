@@ -48,6 +48,16 @@ describe("TCP", () => {
     }
   })
 
+  test("its flags are bits, each by name", () => {
+    const bytes = Tcp.encode({ flags: { syn: true, ack: true }, options: new Uint8Array() })
+    expect(bytes[13]).toBe(0x12)
+    const { flags } = new Tcp(bytes)
+    expect([flags.syn, flags.fin]).toEqual([true, false])
+    flags.syn = false
+    flags.fin = true
+    expect(bytes[13]).toBe(0x11)
+  })
+
   test("the size of the header is written from them", () => {
     const scale = Option.encode({ kind: 3, data: new Uint8Array([7]) })
     expect([...scale]).toEqual([3, 3, 7])
@@ -59,6 +69,6 @@ describe("TCP", () => {
     expect(Tcp.encode(Tcp.read(bytes))).toEqual(bytes)
     expect(structBytes(Tcp.alloc({ options: new Uint8Array(4) }))).toEqual(header([0, 0, 0, 0]))
     // It is a number of words, so they are padded by whoever makes them
-    expect(() => Tcp.encode({ options: scale })).toThrow(/words of 4 bytes, not 23/)
+    expect(() => Tcp.encode({ options: scale })).toThrow(/4 bits cannot hold 5.75/)
   })
 })

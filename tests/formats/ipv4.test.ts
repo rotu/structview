@@ -4,7 +4,7 @@
  *   length is the packet's size, so the payload is the rest of the packet. In a minimum-size
  *   Ethernet frame, padding follows it: read the packet by prefix.
  */
-import { structByteLength } from "#src/mod.ts"
+import { structByteLength, toObject } from "#src/mod.ts"
 import { check } from "#src/library-views.ts"
 import { describe, expect, test } from "vitest"
 import { headerChecksum, Ipv4 } from "./ipv4.schema.ts"
@@ -45,6 +45,11 @@ describe("IPv4", () => {
     const ip = new Ipv4(ipv4Bytes({ payload: udpHeader }))
     expect([ip.version, ip.header_length]).toEqual([4, 20])
     expect(ip.total_length).toBe(28)
+    expect(toObject(ip.fragment)).toEqual({
+      offset: 0,
+      more_fragments: false,
+      dont_fragment: true,
+    })
     expect(ip.ttl).toBe(64)
     expect(ip.protocol).toBe(17)
     expect(ip.source).toBe(0xc0a80001)
@@ -94,7 +99,7 @@ describe("IPv4", () => {
     // What was read has those of what was there: they follow a payload that is changed
     const shorter = Ipv4.encode({ ...value, payload: new Uint8Array(1) })
     expect(Ipv4.read(shorter).total_length).toBe(25)
-    expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/words of 4 bytes, not 23/)
+    expect(() => Ipv4.encode({ options: new Uint8Array(3) })).toThrow(/4 bits cannot hold 5.75/)
     const other = ipv4Bytes({ payload: [], versionIhl: 0x65 })
     expect(check(new Ipv4(other))).toEqual(["version"])
   })

@@ -54,7 +54,7 @@ Values are not type parameters: a length that a layout reads is resolved per vie
 | `strz`, `str` with `encoding` | basic types without a size, one for each encoding |
 | expressions | functions, compiled by the importer with Kaitai's semantics (`/` and `%` round toward negative infinity) |
 
-What Kaitai needs beyond that is not Kaitai's own, and every packed layout gets it too: **bitfields**, for `b1` to `b64` and `bit-endian` (IPv4's header length wants them as well; [not decided yet](#not-decided-yet)), and **parameters** for a byte order that is only known when bytes are read.
+What Kaitai needs beyond that is not Kaitai's own, and every packed layout gets it too: **parameters**, for a byte order that is only known when bytes are read.
 
 A Kaitai type depends on its context in two ways, and the importer models both:
 
@@ -84,10 +84,9 @@ What does not compile out:
 
 1. Tagged unions (`switch-on`, `if`, and a calculated endianness).
 2. Parameters, for WGSL's and C's generic types and for a byte order known only from the bytes.
-3. Bitfields.
-4. Kaitai import, for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
-5. `_parent`, `_root` and `_io`, after counting how many formats in Kaitai's gallery need them, and in which form.
-6. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
+3. Kaitai import, for specs without `_parent`, `_root` or `_io`; others raise an unsupported-feature error, as `fromKaitai` in #15 does.
+4. `_parent`, `_root` and `_io`, after counting how many formats in Kaitai's gallery need them, and in which form.
+5. Lazy instances, perhaps never as views: #15's records, which read data rather than view it, may be the better home.
 
 A value from `_parent` used outside the layout (a value instance such as `_parent.scale * raw`) is what it was when the layout was worked out, whatever is written to `scale` later. That matches Kaitai, where a changed field does not reach instances already computed until they are invalidated. A parent field read lazily stays out of reach, with lazy instances.
 
@@ -102,16 +101,7 @@ A value from `_parent` used outside the layout (a value instance such as `_paren
 2. **What a checksum covers.** A function that computes one has a view, and its bytes. Where a field after a part of variable size starts, it has to work out again. The library could give the places of the fields.
 3. **Whether a field can be read-only,** such as a checksum, which a program should not write. Nothing says that now, but a basic type without a `set`.
 4. **Sizes from what is not a length:** a text that ends at its zero byte, or a block that ends at a marker. Proposed: a function of a basic type that finds how many bytes its value takes. That could be for numbers of a variable size too, and for a text whose size is right before it, which would make a list of those read as `["a", "bc"]`.
-5. **Bitfields.** IPv4's header length is a nibble, and has a basic type of its own. Proposed: a combinator that takes some of the bits of a wider integer, counted from its least significant bit. Both halves of IPv4's first byte are in parallel, so what follows them is after that byte:
-
-   ```ts
-   const version = e.field(bits(u8, { from: 4, count: 4 }))
-   const ihl = e.field(bits(u8, { from: 0, count: 4 }))
-   e.layout(e.seq(e.par({ size: 1 }, version, ihl), length))
-   ```
-
-   The integer's type gives the byte order, and counting by value rather than by position means there is no bit order to declare. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into these when a spec is imported. Not settled: signed ones, and one that no integer type covers.
-
+5. **More of bits.** Not settled: signed ones, those of a `u64`, and a run that no integer type covers. One that is beside others in an `e.par` cannot say a size, though all of them are there. How a compiler shares integers out among C's bitfields depends on the platform, so it is a layout's to say (question 7). Kaitai's `b1` to `b64`, with a `bit-endian`, turn into `bits` when a spec is imported.
 6. **Alignment in the neutral layouts:** C places an aligned type misaligned inside a packed struct, and WGSL rejects the definition. When a packed struct holds a C or WGSL struct, does it follow C (place it at the next byte, misaligned), reject the definition, or pad?
 7. **How the layout rules of a language are given,** such as C's or WGSL's. Each is a function that gives what `struct` takes: a `size`, and fields that have an `at`. So a tool can print the offsets that it gave, and for Rust, which reorders the fields of a struct that is not `repr(C)`, it can look up offsets that the compiler printed (`offset_of!`). Not settled: how a type says its alignment, which what it is in must know; how `packed` and `alignas` are said; and whether to emulate MSVC's `#pragma pack(n)`, which caps alignment at `n` rather than 1.
 8. **Reading a struct that does not fit in one buffer:** one too large for memory, or in pieces that are not worth joining. It would take a reader that gives fields or items one at a time, to be designed when something needs it.

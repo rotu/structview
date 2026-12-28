@@ -6,43 +6,43 @@
 import { be } from "#src/library-tools.ts"
 import { namespace } from "#src/library.ts"
 
-export const { Tcp, Option } = namespace(be, ({ struct, basic, u8, u16, u32, bytes }) => {
-  /** An option of any kind but 0, which ends them, and 1, which is padding */
-  const Option = struct((e) => {
-    const length = e.field(u8)
-    return { fields: { kind: u8, length, data: e.field(bytes, { to: length }) } }
-  })
-  /** In bytes, though it is stored as a number of 32-bit words, in the high half of a byte */
-  const dataOffset = basic({
-    size: 1,
-    get: (dataView: DataView, at: number): number => (dataView.getUint8(at) >> 4) * 4,
-    set: (dataView: DataView, at: number, value: number): void => {
-      if (value % 4 !== 0 || value < 0 || 60 < value) {
-        throw new RangeError(`A header is up to 15 words of 4 bytes, not ${value} bytes`)
+export const { Tcp, Option } = namespace(
+  be,
+  ({ struct, basic, bits, bitfields, u8, u16, u32, bytes }) => {
+    /** An option of any kind but 0, which ends them, and 1, which is padding */
+    const Option = struct((e) => {
+      const length = e.field(u8)
+      return { fields: { kind: u8, length, data: e.field(bytes, { to: length }) } }
+    })
+    const words = bits(u8, { from: 4, count: 4 })
+    /** In bytes, though it is stored as a number of 32-bit words */
+    const dataOffset = basic<number>({
+      size: 1,
+      get: (dataView, at, size) => words.get(dataView, at, size) * 4,
+      set: (dataView, at, value, size) => words.set(dataView, at, value / 4, size),
+    })
+    const Flags = bitfields(u8, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4, urg: 5, ece: 6, cwr: 7 })
+    const Tcp = struct((e) => {
+      const data_offset = e.field(dataOffset)
+      const options = e.field(bytes, { to: data_offset })
+      return {
+        fields: {
+          source_port: u16,
+          destination_port: u16,
+          sequence: u32,
+          acknowledgment: u32,
+          data_offset,
+          flags: Flags,
+          window: u16,
+          checksum: u16,
+          urgent: u16,
+          options,
+        },
       }
-      dataView.setUint8(at, (value << 2) | (dataView.getUint8(at) & 0xf))
-    },
-  })
-  const Tcp = struct((e) => {
-    const data_offset = e.field(dataOffset)
-    const options = e.field(bytes, { to: data_offset })
-    return {
-      fields: {
-        source_port: u16,
-        destination_port: u16,
-        sequence: u32,
-        acknowledgment: u32,
-        data_offset,
-        flags: u8,
-        window: u16,
-        checksum: u16,
-        urgent: u16,
-        options,
-      },
-    }
-  })
-  return { Tcp, Option }
-})
+    })
+    return { Tcp, Option }
+  },
+)
 
 /** Those of a header that hold something, up to the end or the option that says so */
 export function* optionsOf({

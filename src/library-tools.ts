@@ -26,6 +26,7 @@ import {
   u64be,
   u8,
 } from "./fields.ts"
+import { bitfields, bits, flag } from "./library-bits.ts"
 import { array, basic, constant, sequence, struct, type Basic } from "./library.ts"
 import { FIELD, nameType } from "./library-plan.ts"
 import type { ScalarType } from "./types.ts"
@@ -135,6 +136,9 @@ export interface Tools {
   readonly sequence: typeof sequence
   readonly basic: typeof basic
   readonly constant: typeof constant
+  readonly bits: typeof bits
+  readonly flag: typeof flag
+  readonly bitfields: typeof bitfields
   readonly u8: Basic<number>
   readonly i8: Basic<number>
   readonly bool: Basic<boolean>
@@ -179,7 +183,8 @@ const toolsOf = (numbers: Numbers): Tools => {
   }
   // Now, or a namespace that has one of them under another name would name it for everyone
   for (const [name, type] of Object.entries(types)) nameType(type[FIELD].plan, name)
-  return Object.freeze({ struct, array, sequence, basic, constant, ...types })
+  const combinators = { struct, array, sequence, basic, constant, bits, flag, bitfields }
+  return Object.freeze({ ...combinators, ...types })
 }
 
 /** The tools for a little-endian format */

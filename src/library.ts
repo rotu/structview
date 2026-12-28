@@ -603,7 +603,7 @@ function typeOf(plan: Plan): object {
 }
 
 /** Checked, since a field would be taken for its type, and what it says ignored */
-function planOf(type: AnyType): Plan {
+export function planOf(type: AnyType): Plan {
   if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field or a layout")
   return type[FIELD].plan
 }

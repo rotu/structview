@@ -61,7 +61,7 @@ A layout cannot be used as a type, or a type as a layout: both are errors, in Ty
 - **Positions and sizes are numbers.** `at` does not take a function of the other fields. A place that data gives is [another field](#fields-that-depend-on-others).
 - **An object can take a new key later,** such as a `description` for documentation, which is wanted, and not in the draft.
 
-Types are made of others by functions, the **combinators**. The core has five:
+Types are made of others by functions, the **combinators**. These are the core:
 
 |                                | What it makes                                        |
 | ------------------------------ | ---------------------------------------------------- |
@@ -70,6 +70,9 @@ Types are made of others by functions, the **combinators**. The core has five:
 | `sequence(item, { until }?)`   | items that each start where the one before ends      |
 | `basic({ size, get, set, … })` | a type from functions that read and write its values |
 | `constant(type, value)`        | one that always holds that value                     |
+| `bits(type, { from, count })`  | an unsigned number that is some bits of an integer   |
+| `flag(type, bit)`              | a boolean that is one of them                        |
+| `bitfields(type, { … })`       | a struct of those of one integer, by name            |
 
 Another combinator is an ordinary function that takes types and gives one.
 
@@ -274,6 +277,23 @@ const u24 = basic({
 - **`set` works on the bytes as they are,** so types can share a byte: each of two 4-bit fields leaves the other's bits.
 - **Which values are valid is for `set` to say,** by throwing. The integers of `le` and `be` throw a `RangeError` for what they cannot hold, such as 300 in a `u8`. Another's can wrap it, as a DataView does.
 
+### Bits
+
+**`bits` and `flag` are types that are part of an integer.** They are counted from its least significant bit, so a mask of `0x80` in a `u8` is `flag(u8, 7)`. The integer's type says the order of its bytes, and bits need none of their own.
+
+```ts
+const Flags = bitfields(u8, { fin: 0, syn: 1, rst: 2, psh: 3, ack: 4 })
+const Fragment = bitfields(u16, { offset: { from: 0, count: 13 }, more: 13, dont: 14 })
+const Packet = struct({ fields: { fragment: Fragment, flags: Flags } })
+
+Packet.view(bytes).flags.syn = true
+```
+
+- **`bitfields` names those of one integer,** and is a struct as large as that. A number is a flag, which reads as a boolean. `{ from, count }` is a number.
+- **Setting one leaves the others,** and those that have no name.
+- **One by itself is a field like any other,** so it can say the size of something: `e.field(bits(u8, { from: 0, count: 4 }))`. The others in its integer have an `at`, or are in an `e.par` with each other. One in an `e.par`, or in a `bitfields`, cannot say that.
+- **The integer has up to 32 bits.** What does not fit is a `RangeError`, as for any integer.
+
 ## What is written, and what is checked
 
 **Only what is given is written,** and the numbers that say how large that is, how many, or where. The rest is 0. A magic number has to be given, as anything else has, and so has a checksum:
@@ -386,7 +406,7 @@ What a type reads as follows from its declaration, with nothing written twice: `
 | Checks when a view is made | **Bounds only,** and of a field whose size is known, not those of what is in it. What to do about a wrong checksum or magic number is the caller's decision. |
 | `defineStruct` | **Kept as it is, beside this.** Whether it should one day be built on this is open ([question 9](later.md#not-decided-yet)). |
 | Recursion | A type that contains itself is not supported yet: reading one needs a limit on its depth for data that is not trusted. |
-| Order of work | Fields one after another first. Then C and WGSL layout rules. Kaitai import last: it needs bitfields and parameters. |
+| Order of work | Fields one after another first. Then C and WGSL layout rules. Kaitai import last: it needs parameters. |
 
 ## The draft
 
@@ -409,4 +429,4 @@ A list that takes its `length` from a field asks the struct that it is in, its `
 
 - **It has** everything above that does not say otherwise. IPv4, TCP, BMP, WAV, binary glTF (GLB), and a TLS ClientHello are written as schema files, with tests that read and write each.
 - **Sizes** read from the bytes that are not non-negative integers are a `RangeError` when they are needed, as a short buffer is.
-- **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, bitfields, constants of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.
+- **Not yet:** descriptions of types and fields, a struct placed by prefix, tagged unions that narrow, constants of structs and lists, types that contain themselves, C and WGSL layouts, [Kaitai import](later.md#kaitai-import), [type parameters](later.md#types-with-parameters-and-their-context), and code generation.
