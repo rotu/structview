@@ -363,24 +363,24 @@ test("pack_record", async ({ bench }) => {
 test("iterate_struct_array", async ({ bench }) => {
   const results = await bench.compare(
     bench("DataView", copyXWithDataView),
-    bench("defineArray for..of", () => {
+    bench("defineArray item(i)", () => {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        copiedX[i] = particleArray.item(i).x
+      }
+    }),
+    // Not asserted. V8 avoids allocating the items, but not the iterator, so where the next item is
+    // is read from memory and written back for each: usually about 1.2x as long as item(i), but in
+    // some runs on one kind of CI runner 2x to 3.5x.
+    bench("defineArray for..of (reference)", () => {
       let i = 0
       for (const p of particleArray) {
         copiedX[i++] = p.x
       }
     }),
-    // Not asserted: the same items without the iterator, to show what the iterator itself costs
-    bench("defineArray item(i) (reference)", () => {
-      for (let i = 0; i < PARTICLE_COUNT; i++) {
-        copiedX[i] = particleArray.item(i).x
-      }
-    }),
     interleaved,
   )
-  // About 3x. Each item is a small object that V8 can avoid allocating, and every array class's
-  // iterator has the same shape, so its fields are read directly however many array types the
-  // program iterates (the arrays of other struct types above). item(i) is about 2.5-3x.
-  expectWithinRatio(results, "defineArray for..of", "DataView", 5)
+  // About 2.5-4x. Each item is a small object that V8 can avoid allocating.
+  expectWithinRatio(results, "defineArray item(i)", "DataView", 5)
 })
 
 test("nested_access", async ({ bench }) => {

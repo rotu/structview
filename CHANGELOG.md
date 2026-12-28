@@ -2,12 +2,14 @@
 
 ## Unreleased
 
+- Add `toObject(struct)` and `assign(struct, values)`, which copy values between any struct (an instance of a class from `defineStruct` or `defineArray`) and an ordinary object, recursively. `toObject` gives plain objects and arrays, typed as `Plain<Struct>`, which can be spread, logged, or cloned. `assign` takes an object of any of the struct's members, or another struct with the same ones; it changes no lengths, and gives back the struct.
 - BREAKING: Require Node 24 or later. In Node 22, field access in a program with many struct classes is several times slower than in Node 24 and later (see 0.17.0), and CI no longer tests it.
 - Add `biguintbe` and `bigintbe`: big-endian integer fields of any byte length, like `biguintle` and `bigintle`.
 - `biguintle` and `bigintle` (and the new big-endian ones) take their byte length as a number, as `string` and `bytes` do: `biguintle(2, 12)`. Deprecate the `{ byteLength: 12 }` form, which still works for `biguintle` and `bigintle`.
 - `bigintle` checks its byte length, as `biguintle` did. Before, a byte length of 0 made a field that always read `0n`.
 - BREAKING: Every size and position given where a struct, field, or array is defined, and the `offset` of an array's `set`, is checked the same way: one that is not a number (or is missing) throws a `TypeError`, and a number that is not an integer in range a `RangeError`. Before, some checks threw a `RangeError` for a value that was not a number, and `biguintle` threw a `TypeError` for a byte length of 0.
 - BREAKING: Field factories check their offset and length when the field is defined, not when it is read: `u8(-1)`, `u8(1.5)`, `u8("2")`, `string(0, -1)`, and `substruct(S, -1)` throw. Before, most of them threw only when the field was read, and some read the wrong bytes: `u8(1.5)` read byte 1, and `u8("2")` read byte 2 of a struct at offset 0 but byte 122 of one at offset 12. An `array` field also checks a fixed `length` or `byteLength` when it is defined.
+- A property that `defineStruct` is given a descriptor of your own for has the type that the descriptor says. One with a `get` and a `set` without a `return` was `unknown`; one with a `value` could be assigned to in TypeScript, though that throws unless it is `writable`; and one whose `set` takes other values than its `get` gives read as either. It now reads as what `get` gives, and is `readonly` if `set` does not take that.
 - The `Struct` constructor checks `byteOffset` and `byteLength` before it allocates a buffer.
 - Deprecate the `typedArray` field: use an `array` field, such as `array(f32, 4, { length: count })`. It can start at any byte offset and be big-endian, and takes its length from a field itself rather than the field's name.
 - Rename `substruct`'s third parameter from `bytelength` to `byteLength`, as everywhere else. Only the name changes.

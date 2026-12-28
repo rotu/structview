@@ -1,0 +1,718 @@
+/**
+ * @file Binary formats as types that are values: see docs/design/combinators.md. A type says how
+ *   bytes are read and written, and a field is a type in a struct, maybe with its place. These
+ *   files are a draft of that design, and are not exported from the package.
+ */
+
+import type { BitFields, BitGroup, BitTypes } from "./library-bits.ts"
+import { toObject, type Assignable, type Plain } from "./copy.ts"
+import { Struct, structByteLength, structBytes } from "./core.ts"
+import { DATAVIEW, IS_SEQUENCE, OFFSET, type StructInternals } from "./internals.ts"
+import { BasicPlan } from "./library-basic.ts"
+import { ArrayPlan, SequencePlan } from "./library-list.ts"
+import {
+  FIELD,
+  nameOf,
+  nameType,
+  NeedsBytes,
+  TYPE,
+  type FieldInfo,
+  type Frame,
+  type Part,
+  type Plan,
+  type Region,
+} from "./library-plan.ts"
+import {
+  contain,
+  countOf,
+  fieldOf,
+  rejectOthers,
+  type FieldParams,
+  type FieldsInfo,
+} from "./library-layout.ts"
+import { StructPlan, type Hooks, type StructOptions } from "./library-struct.ts"
+import { allocate, initialize, type ViewedPlan } from "./library-views.ts"
+
+// ---------------------------------------------------------------------------------------------
+// Types
+
+/**
+ * A field of a struct: a type, and maybe what `at` and `field` say of it
+ *
+ * @template D What its type is: one of those below
+ */
+export interface Field<D> {
+  readonly [FIELD]: FieldInfo
+  /** For TypeScript alone: it is not there */
+  readonly [KNOWN]?: D
+}
+declare const KNOWN: unique symbol
+/** A field that takes all that the ones before it leave of its struct, so that has no end itself */
+export interface RestField<D> extends Field<D> {
+  readonly isRest: true
+}
+/** Anything that `struct` takes as a field: a type can be one that says no more */
+/** Anything that `struct` takes as a field: a type can be one that says no more */
+export type AnyField = Field<any>
+/** Any type: what `array` takes for its items */
+export type AnyType = TypeOf<any>
+type TypeOf<D> = Field<D> & { readonly [TYPE]: true }
+
+/** A type. It has no place, and the same one can be used for any number of fields. */
+export interface Type<D> extends Field<D> {
+  readonly [TYPE]: true
+  /**
+   * A field of this type that starts at `offset`, from the start of its struct
+   *
+   * @example
+   *   fields: { id: u16.at(0), name: utf8.at(2, { size: 8 }) }
+   */
+  at(offset: number, options?: SizeOptions): Field<D>
+}
+type Flat<T> = { [K in keyof T]: T[K] }
+
+// What a type can be: the `D` of a `Type`. Each says what it reads as, and what it can be set to:
+// `never`, if it cannot be.
+interface Kind {
+  readonly kind: "basic" | "struct" | "array" | "sequence"
+  readonly reads: unknown
+  readonly sets: unknown
+}
+export interface BasicOf<Value, CanSet> extends Kind {
+  readonly kind: "basic"
+  readonly reads: Value
+  readonly sets: CanSet extends true ? Value : never
+}
+export interface StructOf<F> extends Kind {
+  readonly kind: "struct"
+  readonly reads: StructView<F>
+  readonly sets: never
+}
+export interface ArrayOf<Item> extends Kind {
+  readonly kind: "array"
+  readonly reads: ArrayView<Reads<Item>, Sets<Item>>
+  readonly sets: never
+}
+export interface SequenceOf<Item> extends Kind {
+  readonly kind: "sequence"
+  readonly reads: SequenceView<Reads<Item>>
+  readonly sets: never
+}
+
+/** What can be said of a field with a place of its own */
+interface SizeOptions {
+  /** Its size in bytes, if its type does not say */
+  readonly size?: number
+}
+
+// ---------------------------------------------------------------------------------------------
+// Views and values
+
+/** What a field, or an item, of a type reads as: its value, or a view */
+export type Reads<T> = T extends Field<infer D extends Kind> ? D["reads"] : never
+/** What it can be set to: `never`, if it cannot be */
+type Sets<T> = T extends Field<infer D extends Kind> ? D["sets"] : never
+/** What a struct of the fields `F` reads as */
+export type StructView<F> = Struct &
+  Flat<
+    {
+      readonly [K in keyof F as [Sets<F[K]>] extends [never] ? K : never]: Reads<F[K]>
+    } & {
+      -readonly [K in keyof F as [Sets<F[K]>] extends [never] ? never : K]: Reads<F[K]>
+    }
+  >
+
+/**
+ * A sequence in a struct view. Its items are found by going through it, each time that is done: so
+ * one that is not as it should be is a `RangeError` then, and not when the view is made. For an
+ * array of the items, spread it: `[...view.items]`.
+ */
+export type SequenceView<Item> = Struct & {
+  readonly [IS_SEQUENCE]: true
+  [Symbol.iterator](): IterableIterator<Item>
+}
+
+/**
+ * An array in a struct view: a sequence that knows its length, and finds an item without those
+ * before it. So it can be used as a sequence, and one whose items can be set as one whose cannot.
+ *
+ * @template Written What an item can be set to: `never`, if it cannot be set
+ */
+export type ArrayView<Item, Written = never> = SequenceView<Item> & {
+  readonly length: number
+  /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
+  item(index: number): Item
+} & ([Written] extends [never] ? unknown : SettableItems<Written>)
+
+/** What an array has if its items can be set. Structs and lists are changed through themselves. */
+export interface SettableItems<Written> {
+  /** @throws {RangeError} If `index` is not an integer from 0 up to (not including) `length` */
+  setItem(index: number, value: Written): void
+  /** Write every item from as many values, as `assign` does */
+  set(values: Iterable<Written> & { readonly length: number }): void
+}
+
+/** Where a view goes: a buffer, or a region of one, such as a `Uint8Array` */
+export type StructSource =
+  | ArrayBufferLike
+  | {
+      readonly buffer: ArrayBufferLike
+      readonly byteOffset?: number
+      readonly byteLength?: number
+    }
+
+// What can be done with a type, each apart from the others: a type has those that make sense for it.
+// A function that takes one should ask for no more than it uses.
+
+/** Gives a value of a type */
+export interface ValueReader<Value> {
+  /**
+   * The value that `source` holds, which must be exactly one: plain objects and arrays, that
+   * nothing that happens to the bytes changes
+   *
+   * @throws {RangeError} As viewing it does
+   */
+  read(source: StructSource): Value
+}
+
+/** Takes a value of a type */
+export interface ValueWriter<Value> {
+  /**
+   * Write a whole value over all of `target`, whatever it held. Fields that `value` leaves out are
+   * 0, but for a number that says the size, the length or the place of one it has. To change some
+   * fields of what is there, use a view, or `assign`.
+   *
+   * @throws {TypeError} If `value` has a field that there is not, or one of a type without a `set`
+   * @throws {RangeError} If something cannot hold what it is given, or it does not take all of
+   *   `target`. Then nothing is written.
+   */
+  write(target: StructSource, value: Value): void
+}
+/** Makes the bytes of a value of a type, which has to say how many those are */
+export interface ValueEncoder<Value> {
+  /** The bytes of a value: as `write` does, but new */
+  encode(value: Value): Uint8Array<ArrayBuffer>
+}
+
+/** Says how large something is */
+export interface Measurer {
+  /**
+   * How many bytes the one at the start of `source` takes. They need not all be there: if there are
+   * too few to tell, this is more than there are, and with that many it can tell more.
+   *
+   * @throws {RangeError} If a size or an offset read from `source` is not a non-negative integer
+   */
+  measure(source: StructSource): number
+}
+
+/** Makes views of a type: they show the bytes as they are, and change them */
+export interface Viewer<View> {
+  /**
+   * A view of `source`, which must hold exactly one
+   *
+   * @throws {RangeError} If `source` is too short or too long, or a size or an offset read from it
+   *   is not a non-negative integer
+   */
+  view(source: StructSource): View
+}
+
+/**
+ * What a type has if it says itself where it ends. One that does not can only be found in bytes
+ * that hold no more, and made in bytes that are there: something else has to say its size.
+ */
+export interface Whole<View> extends Measurer, ValueEncoder<Assignable<View>> {
+  /** As `view`, for the start of a `source` that may hold more */
+  viewPrefix(source: StructSource): View
+}
+
+/**
+ * The class of a struct type, for views of it. It can be extended, with methods and getters of your
+ * own: views it makes are instances of the class you extend it with. Structs nested in others are
+ * not: they are plain views.
+ *
+ * @example
+ *   class Point extends struct({ size: 2, fields: { x: u8.at(0), y: u8.at(1) } }) {
+ *     get norm(): number {
+ *       return Math.hypot(this.x, this.y)
+ *     }
+ *   }
+ *   new Point(bytes).norm
+ */
+export interface StructClass<View> {
+  /** The same as `view`: see `Viewer` */
+  new (source: StructSource): View
+  readonly prototype: View
+  view<T>(this: new (source: StructSource) => T, source: StructSource): T
+}
+/** As `Whole`, for a struct */
+interface ClosedClass<View> extends Measurer, ValueEncoder<Assignable<View>> {
+  viewPrefix<T>(this: new (source: StructSource) => T, source: StructSource): T
+  /**
+   * A view of a new struct, with what `values` has, and the rest 0, to fill in on the view
+   *
+   * @param values What its fields hold, by name, as `write` takes them. Numbers that say where
+   *   others are should be here: a view does not look at them again.
+   * @throws {TypeError} If `values` has a field that there is not
+   * @throws {RangeError} If a field cannot hold what it is given, or they do not fit together
+   */
+  alloc<T>(this: new (source: StructSource) => T, values?: Assignable<NoInfer<View>>): T
+}
+/** What one has in place of that if it does not say itself where it ends */
+interface OpenClass<View> {
+  /** As that of a struct that says where it ends, of `size` bytes */
+  alloc<T>(
+    this: new (source: StructSource) => T,
+    values: Assignable<NoInfer<View>> | undefined,
+    size: number,
+  ): T
+}
+
+type Values<View> = ValueReader<Plain<View>> & ValueWriter<Assignable<View>>
+type ListType<D extends Kind, Open> = Type<D> &
+  Viewer<D["reads"]> &
+  Values<D["reads"]> &
+  ([Open] extends [false] ? Whole<D["reads"]> : {})
+/** @template Open Whether something else has to say where it ends: it has no `length` */
+export type ArrayType<Item, Open = false> = ListType<ArrayOf<Item>, Open>
+/** @template Open Whether something else has to say where it ends: it has no `length` or `until` */
+export type SequenceType<Item, Open = false> = ListType<SequenceOf<Item>, Open>
+/** @template Open Whether something else has to say where it ends */
+export type StructType<F, Open = IsOpen<F>> = Type<StructOf<F>> &
+  StructClass<StructView<F>> &
+  Values<StructView<F>> &
+  ([Open] extends [false] ? ClosedClass<StructView<F>> : OpenClass<StructView<F>>)
+/** Whether a struct has a field that is the rest */
+type IsOpen<F> = true extends {
+  [K in keyof F]: F[K] extends RestField<any> ? true : false
+}[keyof F]
+  ? true
+  : false
+
+// ---------------------------------------------------------------------------------------------
+// Basic types
+
+/** What a basic type does in its place. Offsets are from the start of the DataView. */
+export interface BasicType<Value> {
+  /** Its size in bytes. Without one, its place gives it one. */
+  readonly size?: number | undefined
+  /** What a field of the type gives: its value, or something live, such as a `Uint8Array` */
+  get(dataView: DataView, byteOffset: number, byteLength: number): Value
+  /**
+   * What setting a field does. Without one it cannot be set. It is given the bytes as they are, so
+   * it can leave some of the bits. Whether a value is valid is for it to say, by throwing: what it
+   * writes is what the field holds.
+   */
+  set?(dataView: DataView, byteOffset: number, value: Value, byteLength: number): void
+  /** How many bytes a value takes, for a type without a size, when a field that holds it is written */
+  sizeOf?(value: Value): number
+}
+type SettableType<Value> = BasicType<Value> & Required<Pick<BasicType<Value>, "set">>
+export type Basic<Value> = Type<BasicOf<Value, true>> & SettableType<Value>
+/** One that says how large each value is, for an `init` to ask */
+export type Measured<Value> = Basic<Value> & Required<Pick<BasicType<Value>, "sizeOf">>
+
+/**
+ * A type that is not made of others: how its values are read, and written
+ *
+ * @example
+ *   const flag = basic({ size: 1, get: (dv, at) => dv.getUint8(at) !== 0 })
+ */
+export function basic<Value>(
+  type: SettableType<Value> & Required<Pick<BasicType<Value>, "sizeOf">>,
+): Measured<Value>
+export function basic<Value>(type: SettableType<Value>): Basic<Value>
+export function basic<Value>(type: BasicType<Value>): Type<BasicOf<Value, false>> & BasicType<Value>
+export function basic(type: BasicType<unknown>): unknown {
+  if (typeof type.get !== "function") throw new TypeError("A basic type must have a get function")
+  return { ...type, ...typeOf(new BasicPlan(type)) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Types that are made of others
+
+interface Length {
+  /** Number of items. Without one, they fill the list's place. */
+  readonly length?: Count
+}
+type HasLength = Required<Length>
+interface ArrayOptions extends Length {
+  /** Bytes from the start of one item to that of the next. Without one, an item's size. */
+  readonly stride?: Count
+  /** What the stride is a multiple of, in place of a `stride` */
+  readonly align?: number
+}
+type Until<T> = { readonly until?: (item: Reads<NoInfer<T>>) => boolean }
+type SequenceOptions<T> = Length & Until<T>
+
+/**
+ * Items of one type at equal distances, so that where each one is follows from its index. As many
+ * as fill its place, unless its `length` says. The distance is the size of an item, unless its
+ * `stride` says. A list of bytes is usually better as `bytes`, which reads as a `Uint8Array`.
+ *
+ * Its `length` and its `stride` can be fields that hold a number. Then it is only for the struct
+ * that they are in, as they are.
+ *
+ * @example
+ *   const samples = array(i16, { length: 8 })
+ *   const rows = array(array(Pixel, { length: width }), { length: height, align: 4 })
+ *
+ * @param options.align What the stride is a multiple of, in place of a `stride`: the size of an
+ *   item is rounded up to that
+ */
+export function array<T extends AnyType>(item: T, options: ArrayOptions & HasLength): ArrayType<T>
+export function array<T extends AnyType>(item: T, options?: ArrayOptions): ArrayType<T, true>
+export function array(item: AnyType, options: ArrayOptions = {}): unknown {
+  const { length, stride, align, ...others } = options
+  rejectOthers("An array", others)
+  const numbers = {
+    length: countOf(length, "length", { kind: "list" }),
+    stride: countOf(stride, "stride", { kind: "list" }),
+    align,
+  }
+  return listOf(new ArrayPlan(planOf(item), numbers), length !== undefined)
+}
+
+/**
+ * Items of one type, each starting where the one before it ends. Their sizes can differ, so finding
+ * one takes going through those before it. As many as fill its place, unless its `length` says, or
+ * `until`.
+ *
+ * @param options.length Its number of items, or a field that holds it, as for an array
+ * @param options.until Whether an item is the last. It can run more than once.
+ */
+export function sequence<T extends AnyType>(
+  item: T,
+  options: SequenceOptions<T> & (HasLength | Required<Until<T>>),
+): SequenceType<T>
+export function sequence<T extends AnyType>(
+  item: T,
+  options?: SequenceOptions<T>,
+): SequenceType<T, true>
+export function sequence<T extends AnyType>(
+  item: T,
+  { until, length, ...others }: SequenceOptions<T> = {},
+): unknown {
+  rejectOthers("A sequence", others)
+  const plan = planOf(item)
+  const isLast = until && ((list: Region, part: Part) => until(plan.get(list, part) as never))
+  const saysEnd = (length ?? until) !== undefined
+  return listOf(
+    new SequencePlan(plan, { length: countOf(length, "length", { kind: "list" }) }, isLast),
+    saysEnd,
+  )
+}
+
+type FieldGroup = { readonly [name: string]: AnyField }
+/** What the fields of a struct should hold, apart from where they are */
+export interface StructHooks<F> {
+  /**
+   * What fields of a new one hold if they are not given, such as a magic number. It runs before
+   * anything is written, maybe more than once, and is not run for a struct in another that is given
+   * nothing.
+   *
+   * @param given What it is made from
+   */
+  readonly init?: (given: Assignable<StructView<F>>) => Assignable<StructView<F>>
+  /** Whether fields hold what they should, by name. Only `check` runs it, so any can be read. */
+  readonly check?: (view: StructView<F>) => { readonly [K in keyof F]?: boolean }
+}
+/** What declares a struct */
+interface StructDeclaration<F> {
+  /**
+   * What a view of it has, by name. Each starts where the one written before it ends, unless it is
+   * in an `e.par`. One with an `at` is there, and moves no other. They can overlap, and bytes that
+   * are in none are left alone.
+   */
+  readonly fields: F
+  /** Its size in bytes, if that is not where the last field ends */
+  readonly size?: number
+}
+/** A field that holds a number, before the one that it says something of */
+type NumberField = Field<BasicOf<number, any>>
+type Count = number | NumberField
+
+/** What can be said of a field */
+interface FieldOptions extends SizeOptions {
+  /** Where it starts, from the start of the struct */
+  readonly at?: number
+}
+
+/** A number, a field that holds it, or fields and then what works it out from what those hold */
+type BoundBy<N extends readonly NumberField[]> =
+  | Count
+  | readonly [...N, (...numbers: { -readonly [K in keyof N]: number }) => number]
+/** How many bytes something has, or where it ends, from the start of the struct */
+type Bound<N extends readonly NumberField[]> =
+  | { readonly size: BoundBy<N>; readonly end?: never }
+  | { readonly end: BoundBy<N>; readonly size?: never }
+/** The same fields, which know what they are in */
+type FieldsIn<G> = { readonly [K in keyof G]: G[K] extends Field<infer D> ? Field<D> : never }
+
+/**
+ * Makes the fields of one struct, which others after them can depend on. Each is a field of that
+ * struct and of no other: to use one in another struct is an error, as it is to give it two names.
+ *
+ * Some can be put in a container, which gives them back, to have among the others. An `e.par` can
+ * take its size from a field.
+ */
+export interface FieldMaker {
+  /**
+   * A field of a type, for others to depend on, or that does. The type alone will do otherwise.
+   *
+   * @example
+   *   const length = e.field(u16)
+   *   return { fields: { length, ...e.par({ size: length }, { name: utf8 }) } }
+   */
+  field<D>(type: TypeOf<D>, options?: FieldOptions): Field<D>
+  /**
+   * The last field of a struct, that takes all that the others leave. So the struct ends where its
+   * place does, and what takes it must say its size.
+   *
+   * @example
+   *   const Block = struct((e) => ({ fields: { kind: u8, data: e.rest(bytes) } }))
+   *
+   * @param type A type that does not say where it ends
+   */
+  rest<D>(type: TypeOf<D>): RestField<D>
+  /**
+   * Fields that are bits of one integer, by name. Bits are counted from its least significant one:
+   * a number is a flag, which is a boolean, and the others are numbers. They are in the same bytes,
+   * so they must be next to each other, and it takes those if any of them is a field of the
+   * struct.
+   *
+   * @example
+   *   const first = e.bitfields(1, {
+   *     isLast: 7,
+   *     size: { from: 0, count: 7 },
+   *   })
+   *   return { fields: { ...first, ...e.par({ size: first.size }, { data: bytes }) } }
+   *
+   * @param size How many bytes the integer has, up to 4
+   */
+  bitfields<const B extends BitGroup>(size: number, group: B): BitFields<B>
+  /**
+   * Fields one after another, which end where the last of them does. That is so for the fields of a
+   * struct too, so it is for some that are together in an `e.par`.
+   */
+  seq<const G extends FieldGroup>(fields: G): FieldsIn<G>
+  /**
+   * Fields that have a space of a size that is said, whatever is in them. Each starts where it
+   * does, as a `union` in C, or an `e.seq` of some does, and what is after them starts where it
+   * ends.
+   *
+   * They can take less, and the last of an `e.seq` in it can be of a type that says no size, and
+   * take what is left. A view has all of them, since nothing says which is there: if there is more
+   * than one, what is in it is looked at when it is asked for.
+   *
+   * Nothing works out its size from them. If fields say that, those must be given if any of them
+   * is, or be what `init` gives.
+   *
+   * @example
+   *   ...e.par({ size: length }, { name: utf8 })
+   *   ...e.par({ end: [words, (n) => n * 4] }, { options: bytes })
+   *   ...e.par({ size }, { code: u32, ...e.seq({ heading: u8, text: utf8 }) })
+   */
+  par<const G extends FieldGroup, const N extends readonly NumberField[] = []>(
+    bound: Bound<N>,
+    fields: G,
+  ): FieldsIn<G>
+}
+
+/**
+ * A struct, given its fields, or a function that gives them. Each starts where the one written
+ * before it ends, unless it has an `at`, and the struct ends where the last one does, unless it has
+ * a `size`, or that is the `rest`.
+ *
+ * The function is run once. It is given what makes fields that others depend on, such as the size
+ * of one that is not always the same.
+ *
+ * It gives a class, which can be extended.
+ *
+ * @example
+ *   const Point = struct({ fields: { x: f32, y: f32 } })
+ *   const Chunk = struct((e) => {
+ *     const length = e.field(u32)
+ *     return { fields: { length, type: u32, ...e.par({ size: length }, { data: bytes }) } }
+ *   })
+ *
+ * @param hooks What its fields should hold, which is apart from where they are
+ * @throws {TypeError} If nothing says the size of a field
+ * @throws {RangeError} If a field goes past the end of the struct
+ */
+export interface DeclareStruct {
+  <const F extends FieldGroup>(
+    declare: (e: FieldMaker) => StructDeclaration<F>,
+    hooks?: StructHooks<NoInfer<F>>,
+  ): StructType<F>
+  <const F extends FieldGroup>(
+    declaration: StructDeclaration<F>,
+    hooks?: StructHooks<NoInfer<F>>,
+  ): StructType<F>
+}
+/** @param bitsOf What gives the types that `e.bitfields` are of */
+export const structOf = (bitsOf: BitTypes["each"]): DeclareStruct =>
+  ((declaration: StructOptions | ((e: FieldMaker) => StructOptions), hooks?: Hooks) =>
+    classOf(
+      typeof declaration === "function"
+        ? declaredBy(declaration, hooks, bitsOf)
+        : new StructPlan(declaration, hooks),
+    )) as DeclareStruct
+
+function classOf(plan: StructPlan): unknown {
+  const View = function (this: object, source: StructSource): void {
+    if (new.target === undefined) throw new TypeError(`${nameOf(plan)} is a class: use "new"`)
+    initialize(this, locate(plan, source, true))
+  } as unknown as new (source: StructSource) => Struct
+  Object.setPrototypeOf(View, Struct)
+  View.prototype = plan.views.prototype
+  Object.defineProperty(View.prototype, "constructor", { value: View })
+  Object.defineProperty(View, "name", { get: () => nameOf(plan), configurable: true })
+  const own = {
+    ...typeOf(plan),
+    ...offersOf(plan, !plan.takesRest),
+    view(this: typeof View, from: StructSource) {
+      return new this(from)
+    },
+    // In place of Struct's, which takes a size
+    alloc(this: typeof View, values?: object, size?: number) {
+      // One that is given nothing is a new one too. It has no `__proto__`, which could be a field.
+      return new this(allocate(plan, values ?? Object.create(null), size, false))
+    },
+    ...(!plan.takesRest && {
+      viewPrefix(this: typeof View, from: StructSource) {
+        const { dataView, byteOffset, byteLength } = locate(plan, from, false)
+        return new this({ buffer: dataView.buffer, byteOffset, byteLength })
+      },
+    }),
+  }
+  for (const key of Reflect.ownKeys(own)) {
+    Object.defineProperty(View, key, { value: own[key as "view"], configurable: true })
+  }
+  return View
+}
+
+function declaredBy(
+  declare: (e: FieldMaker) => StructOptions,
+  hooks: Hooks | undefined,
+  bitsOf: BitTypes["each"],
+): StructPlan {
+  const owner = {}
+  return new StructPlan(declare(makerOf(owner, bitsOf)), hooks, owner)
+}
+
+/** What makes the fields of one struct, which `owner` stands for */
+const makerOf = (owner: object, bitsOf: BitTypes["each"]): FieldMaker => {
+  const infoOf = (type: AnyType): FieldInfo => ({ plan: planOf(type), owner })
+  return {
+    field: (type: AnyType, options: FieldParams = {}) => ({
+      [FIELD]: fieldOf(infoOf(type), options),
+    }),
+    rest: (type: AnyType) => ({ [FIELD]: infoOf(type), isRest: true }),
+    bitfields: (size: number, group: BitGroup) => {
+      const integer = {}
+      return Object.fromEntries(
+        Object.entries(bitsOf(size, group)).map(([name, type]) => [
+          name,
+          { [FIELD]: { ...infoOf(type), integer } },
+        ]),
+      )
+    },
+    seq: (fields: FieldsInfo) => contain("seq", undefined, fields, owner),
+    par: (bound: object = {}, fields: FieldsInfo = {}) => contain("par", bound, fields, owner),
+  } as unknown as FieldMaker
+}
+
+const listOf = (plan: ViewedPlan, saysEnd: boolean) => ({
+  ...typeOf(plan),
+  ...offersOf(plan, saysEnd),
+})
+/** What every type has */
+function typeOf(plan: Plan): object {
+  return {
+    [TYPE]: true,
+    [FIELD]: { plan },
+    at: (at: number, options?: FieldParams) => ({ [FIELD]: fieldOf({ plan }, { ...options, at }) }),
+  }
+}
+
+/** Checked, since a field would be taken for its type, and what it says ignored */
+function planOf(type: AnyType): Plan {
+  if (type?.[TYPE] !== true) throw new TypeError("Expected a type, and not a field or a layout")
+  return type[FIELD].plan
+}
+
+/**
+ * The types of a format. It gives those that `declare` does, which have their names in errors. The
+ * `tools` that they are made with are `be` or `le`, whose numbers have that byte order, or others:
+ * a format that has either order can be declared once, and made with both.
+ *
+ * @example
+ *   const { Point } = namespace(le, ({ struct, u16 }) => ({
+ *     Point: struct({ size: 4, fields: { x: u16.at(0), y: u16.at(2) } }),
+ *   }))
+ *   const p = new Point(bytes)
+ *   p.x += 1
+ */
+export function namespace<Tools, Types extends { readonly [name: string]: AnyType }>(
+  tools: Tools,
+  declare: (tools: Tools) => Types,
+): Types {
+  const types = declare(tools)
+  for (const [name, type] of Object.entries(types)) nameType(planOf(type), name)
+  return types
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading and writing
+
+/** Where everything is in the bytes that something is read from, which it must fill if `isExact` */
+function locate(plan: ViewedPlan, source: StructSource, isExact: boolean): Frame {
+  const from = regionOf(source)
+  const { [DATAVIEW]: dataView, [OFFSET]: byteOffset } = from as unknown as StructInternals
+  const space = structByteLength(from)
+  const region = { dataView, byteOffset }
+  const { frame } = plan.place(region, 0, space, plan.shape(isExact ? space : undefined))
+  if (isExact && frame.byteLength !== space) {
+    throw new RangeError(
+      `${nameOf(plan)} is ${frame.byteLength} bytes, but it is given ${space}. If they hold more than one, measure says where the first ends.`,
+    )
+  }
+  return frame
+}
+
+/** Checked as the sources of other structs are */
+function regionOf(source: StructSource): Struct {
+  if (typeof source !== "object" || source === null) {
+    throw new TypeError("Expected a buffer, or a region of one such as a Uint8Array")
+  }
+  return new Struct("buffer" in source ? source : { buffer: source })
+}
+
+interface Offered extends Viewer<Struct>, ValueWriter<unknown>, Partial<Whole<Struct>> {
+  read(source: StructSource): any
+}
+
+/** What a type is used by, and what it is too if it says where it ends */
+const offersOf = (plan: ViewedPlan, saysEnd: boolean): Offered => ({
+  view: (source: StructSource) => plan.views.make(locate(plan, source, true)),
+  read: (source: StructSource) => toObject(plan.views.make(locate(plan, source, true))),
+  write: (target: StructSource, value: unknown) => {
+    const bytes = structBytes(regionOf(target))
+    bytes.set(allocate(plan, value, bytes.length, true))
+  },
+  ...(saysEnd && {
+    encode: (value: unknown) => allocate(plan, value, undefined, true),
+    viewPrefix: (source: StructSource) => plan.views.make(locate(plan, source, false)),
+    measure: (source: StructSource): number => {
+      // A DataView of these bytes alone, so that it ends where they do
+      const { buffer, byteOffset, byteLength } = structBytes(regionOf(source))
+      try {
+        const region = { dataView: new DataView(buffer, byteOffset, byteLength), byteOffset: 0 }
+        return plan.place(region, 0, Infinity, plan.shape()).size
+      } catch (error) {
+        if (error instanceof NeedsBytes) return error.count
+        throw error
+      }
+    },
+  }),
+})

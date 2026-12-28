@@ -9,7 +9,7 @@ export default defineConfig({
   // Write package.json's exports from the entry points. tsdown makes only an entry named index the
   // package root ("."), so turn the "./mod" it writes for mod.ts into "."
   exports: {
-    customExports({ "./mod": root, ...rest }) {
+    customExports: ({ "./mod": root, ...rest }) => {
       if (root === undefined) {
         throw new Error('tsdown wrote no "./mod" export to make the package root')
       }

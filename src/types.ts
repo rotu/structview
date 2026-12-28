@@ -21,15 +21,34 @@ export type TPropertyDescriptor<T> = {
   writable?: boolean
 }
 
+/** What a property with the descriptor `D` reads as */
+type ReadAs<D> = D extends { readonly get: () => infer V }
+  ? V
+  : D extends { readonly value: infer V }
+    ? V
+    : D extends { readonly get?: () => infer V }
+      ? V
+      : undefined
+
+/** Whether a property with the descriptor `D` can be set to what it reads as */
+type IsSettable<D> =
+  D extends ReadOnlyAccessorDescriptor<unknown>
+    ? false
+    : D extends { readonly set: (value: infer V) => unknown }
+      ? [ReadAs<D>] extends [V]
+        ? true
+        : false
+      : D extends { readonly value: unknown }
+        ? D extends { readonly writable: true }
+          ? true
+          : false
+        : true
+
 /** Object type that would result from Object.defineProperties({}, p:Props) */
 export type MixinFromProps<Props extends object> = {
-  +readonly [
-    K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown> ? K : never
-  ]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
+  readonly [K in keyof Props as IsSettable<Props[K]> extends true ? never : K]: ReadAs<Props[K]>
 } & {
-  -readonly [
-    K in keyof Props as Props[K] extends ReadOnlyAccessorDescriptor<unknown> ? never : K
-  ]: Props[K] extends TPropertyDescriptor<infer V> ? V : unknown
+  -readonly [K in keyof Props as IsSettable<Props[K]> extends true ? K : never]: ReadAs<Props[K]>
 }
 
 /** Type of a property descriptor for a struct */

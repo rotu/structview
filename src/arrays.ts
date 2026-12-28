@@ -12,6 +12,7 @@ import {
   OFFSET as importedOFFSET,
   byteLengthOf as importedByteLengthOf,
   checkInteger,
+  registerArrayView,
   viewMaker,
   type ViewMaker,
   type StructInternals,
@@ -700,6 +701,7 @@ function structArrayClassWith<Item extends object>(
   }
   defineLength(StructArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(StructArray.prototype, { of: struct, byteStride })
+  registerArrayView(StructArray.prototype)
   return StructArray
 }
 
@@ -810,5 +812,6 @@ function scalarArrayClassWith<T>(
   }
   defineLength(ScalarArray.prototype, byteStride, fixedLength, COUNT)
   layouts.set(ScalarArray.prototype, { of: type, byteStride })
+  registerArrayView(ScalarArray.prototype)
   return ScalarArray
 }

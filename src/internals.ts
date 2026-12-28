@@ -25,6 +25,25 @@ export const LENGTH: typeof lengthKey = lengthKey
 /** An array's number of items, on arrays from an `array` field, whose count each struct gives */
 export const COUNT: unique symbol = Symbol("structview.count")
 
+/** On the prototype of a view of a `sequence`, whose items are found by going through them */
+export const IS_SEQUENCE: unique symbol = Symbol("structview.isSequence")
+
+/** The prototypes of array classes: those `defineArray` makes, and those in library-views.ts */
+const arrayPrototypes = new WeakSet<object>()
+
+/** Have the instances of a class count as arrays, for `isArrayView` */
+export function registerArrayView(prototype: object): void {
+  arrayPrototypes.add(prototype)
+}
+
+/** Whether a struct is an array: an instance of a class that is registered, or of one extending it */
+export function isArrayView(struct: object): boolean {
+  for (let p = Object.getPrototypeOf(struct) as object | null; p; p = Object.getPrototypeOf(p)) {
+    if (arrayPrototypes.has(p)) return true
+  }
+  return false
+}
+
 /** A struct, seen from inside the library */
 export interface StructInternals {
   [DATAVIEW]: DataView
