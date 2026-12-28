@@ -606,17 +606,17 @@ describe("a struct", () => {
     expect(() => S.encode({ names: ["ab", "abc"] })).toThrow(/names.1/)
   })
 
-  test("a number can say where something starts, and be rounded up", () => {
+  test("a number can say where something starts", () => {
     const S = struct((e) => {
       const size = e.field(u8)
       const at = e.field(u8)
-      const placed = e.field(sequence(Text, { until: () => true }), { size, at, align: 4 })
+      const placed = e.field(sequence(Text, { until: () => true }), { size, at })
       return { fields: { at, size, placed, next: u8 } }
     })
     const placed = [{ n: 1, text: "A" }]
     // If nothing says where it is, that is after all the others
-    expect(S.encode({ placed, next: 9 })).toEqual(bytesOf(3, 4, 9, 1, 65, 0, 0))
-    expect(S.encode({ at: 4, placed, next: 9 })).toEqual(bytesOf(4, 4, 9, 0, 1, 65, 0, 0))
+    expect(S.encode({ placed, next: 9 })).toEqual(bytesOf(3, 2, 9, 1, 65))
+    expect(S.encode({ at: 4, placed, next: 9 })).toEqual(bytesOf(4, 2, 9, 0, 1, 65))
     expect(S.read(bytesOf(4, 4, 9, 0, 1, 65, 0, 0))).toEqual({ at: 4, size: 4, placed, next: 9 })
     expect(() => S.read(bytesOf(9, 4, 0, 1))).toThrow(/only 0 are left/)
     const Two = struct((e) => {
@@ -632,13 +632,6 @@ describe("a struct", () => {
     })
     expect(T.read(bytesOf(3, 5, 0, 7, 8))).toEqual({ at: 3, end: 5, placed: bytesOf(7, 8) })
     expect(T.encode({ at: 3, placed: bytesOf(7, 8) })).toEqual(bytesOf(3, 5, 0, 7, 8))
-    // What has a size of its own cannot be padded
-    const Fixed = struct((e) => {
-      const n = e.field(u8)
-      const p = e.field(Point, { size: n, align: 4 })
-      return { fields: { n, p } }
-    })
-    expect(() => Fixed.encode({ p: {} })).toThrow(/p: .* is 2 bytes, but should be 4/)
   })
 
   test("a number can say how far apart the items of a list are, which can be more than they take", () => {
@@ -824,8 +817,8 @@ describe("a struct", () => {
       [() => e(utf8, { size: e(Point) }), /does not hold a number/],
       [() => e(utf8, { size: kept, to: kept }), /not both/],
       [() => e(utf8, { size: 2, to: kept }), /not both/],
-      [() => e(utf8, { size: 2, align: 4 }), /An align is for a size/],
-      [() => e(utf8, { size: kept, align: 0 }), /multiple of 0/],
+      // @ts-expect-error a list has an align, and not a field
+      [() => e(utf8, { size: kept, align: 4 }), /A field does not take align/],
       [() => array(u8, { stride: 2, align: 2 }), /a stride or an align, and not both/],
       [() => array(u8, { align: 0 }), /multiple of 0/],
       [() => array(u8, { length: u8 }), /or a field that holds one/],

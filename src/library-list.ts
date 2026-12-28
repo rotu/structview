@@ -7,13 +7,11 @@ import { Struct, structBytes } from "./core.ts"
 import { IS_SEQUENCE, registerArrayView } from "./internals.ts"
 import type { SequenceView } from "./library.ts"
 import {
-  checkAlign,
   fillingFor,
   FITTING,
   nameOf,
   NeedsBytes,
   Plan,
-  roundUp,
   sizeOf,
   tell,
   throwNoEnd,
@@ -84,7 +82,9 @@ export class SequencePlan extends ViewedPlan {
     this.length = length
     this.stride = stride
     this.align = align
-    if (align !== undefined) checkAlign(align, this)
+    if (align !== undefined && sizeOf(align, "align", this) === 0) {
+      throw new RangeError("Nothing is a multiple of 0")
+    }
     if (align !== undefined && stride !== undefined) {
       throw new TypeError(`${nameOf(this)} takes a stride or an align, and not both`)
     }
@@ -263,7 +263,7 @@ export class ArrayPlan extends SequencePlan {
     if (given === FITTING) count ??= items?.length ?? 0
     const size = given === FITTING ? undefined : given
     const item = this.item.shape(undefined, first, scope)
-    const least = item.size && roundUp(item.size, this.align ?? 1)
+    const least = item.size && Math.ceil(item.size / (this.align ?? 1)) * (this.align ?? 1)
     const stride = this.strideOf(first, item, scope) ?? least
     // One with nothing in it needs no stride, such as rows whose length is 0 too
     if (!stride && (count ?? size) === 0 && !size) {

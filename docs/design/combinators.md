@@ -134,7 +134,6 @@ Chunk.encode({ type: "TEXT", items: "hey" }) // the length is written: 3
   Without a row, there is only the width itself to say what it is, so then one that is given is used. So is a stride that is given: how far apart items are is not known from them.
 
 - **Such a list is only for the struct that the number is in.** `array(Bgr, { length: width })` means nothing without its width. To view it alone, or to put it in another struct, is an error.
-- **With a `size` or a `to`, `align: 4` rounds the number up** when it is written, for a list that can have bytes after its last item.
 - **What the number means is for its type.** The length of an IPv4 header is in words of 4 bytes, so [its type](../../tests/formats/ipv4.schema.ts) multiplies by 4 in its `get`, and divides in its `set`, and the field reads as bytes.
 - **What is wrong with it is found when it is declared:** a number that is not in the struct, or has its place after what takes it, a field that nothing says the size of, and a struct whose `size` is too small whatever its bytes hold.
 

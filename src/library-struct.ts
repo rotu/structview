@@ -16,7 +16,6 @@ import {
   NeedsBytes,
   placeSized,
   Plan,
-  roundUp,
   sizeOf,
   tell,
   throwNoEnd,
@@ -76,7 +75,6 @@ interface Entry extends Placed {
   readonly at: number | Entry | undefined
   readonly size: number | Entry | undefined
   readonly to: Entry | undefined
-  readonly align: number | undefined
   /** Whether it takes what is left of the `e.par` that it is in */
   readonly takesLeft: boolean
   /** Where it is, if that is the same in every struct that has it */
@@ -170,7 +168,7 @@ export class StructPlan extends ViewedPlan {
     const entries: Entry[] = []
     const made = new Map<FieldInfo, Entry>()
     for (const [index, field] of placed.entries()) {
-      const { plan, align, at, size, to, owner: of } = field.info
+      const { plan, at, size, to, owner: of } = field.info
       const from = (info: FieldInfo): Entry =>
         entries[about(labelOf(field), () => numberFor(info, placed, owner, index))]!
       const place = starts[index]!.at
@@ -183,7 +181,6 @@ export class StructPlan extends ViewedPlan {
         at: typeof at === "object" ? from(at) : at,
         size: typeof size === "object" ? from(size) : (size ?? left[index]),
         to: to && from(to),
-        align,
         takesLeft: takesLeft(field),
         extent:
           place === undefined || known === undefined
@@ -709,14 +706,10 @@ class Placing implements StructFrame {
       if (isUnread) return this.#unread(plan, at, size)
       return placeSized(plan, this, at, left, size, own, scope)
     }
-    let part = plan.place(this, at, left, fitted, own)
-    const whole = roundUp(part.end - from, e.align ?? 1)
-    if (whole !== part.end - from) {
-      part = placeSized(plan, this, at, left, from + whole - at, own, scope)
-    }
+    const part = plan.place(this, at, left, fitted, own)
     // Before that is written, which can be over it
     this.#hold(e, part)
-    this.#number(says, number, plan, whole)
+    this.#number(says, number, plan, part.end - from)
     return part
   }
   /** Where something is whose content has not been looked at */

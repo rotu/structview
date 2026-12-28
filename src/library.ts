@@ -441,11 +441,6 @@ interface FieldOptions {
   readonly to?: NumberField
   /** Its size in bytes */
   readonly size?: Count
-  /**
-   * What the size, or where it ends, is a multiple of. That is rounded up when it is written, for a
-   * list that can have bytes after its last item.
-   */
-  readonly align?: number
 }
 
 /**

@@ -6,7 +6,6 @@
 
 import { BasicPlan } from "./library-basic.ts"
 import {
-  checkAlign,
   FIELD,
   nameOf,
   sizeOf,
@@ -22,7 +21,7 @@ import {
 // Fields
 
 /** What can be said of a field */
-export interface FieldParams extends Pick<FieldInfo, "align"> {
+export interface FieldParams {
   readonly at?: unknown
   /** Where it ends, which only another field says */
   readonly to?: unknown
@@ -52,7 +51,7 @@ export function rejectOthers(what: string, others: object): void {
 /** @param options What a field says beside its type */
 export function fieldOf(
   { plan, owner }: FieldInfo,
-  { at, to, size, align, ...others }: FieldParams,
+  { at, to, size, ...others }: FieldParams,
 ): FieldInfo {
   rejectOthers("A field", others)
   const info = {
@@ -61,7 +60,6 @@ export function fieldOf(
     at: countOf(at, "at", plan),
     size: countOf(size, "size", plan),
     to: countOf(to, "to", plan),
-    align,
   }
   if (typeof info.to === "number") throw new TypeError("Where a field ends is another field")
   if (info.to !== undefined && info.size !== undefined) {
@@ -74,12 +72,6 @@ export function fieldOf(
     if (own !== undefined && own !== info.size) {
       throwMisfit(plan, own, info.size)
     }
-  }
-  if (align !== undefined) {
-    if (typeof (info.to ?? info.size) !== "object") {
-      throw new TypeError(`An align is for a size that another field says`)
-    }
-    checkAlign(align, plan)
   }
   return { ...info, to: info.to }
 }

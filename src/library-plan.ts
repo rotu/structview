@@ -22,8 +22,6 @@ export interface FieldInfo {
   readonly size?: Count | undefined
   /** What says where it ends, in place of that */
   readonly to?: FieldInfo | undefined
-  /** What its size is a multiple of, when a field that says it is written */
-  readonly align?: number | undefined
   /** The struct that it was made for, and is only for: a type's `at` gives none */
   readonly owner?: object | undefined
 }
@@ -161,10 +159,6 @@ export function sizeOf(value: unknown, what: string, plan: Called): number {
     `The ${what} of ${nameOf(plan)} is ${String(value)}, which is not a non-negative integer`,
   )
 }
-export function checkAlign(align: number, plan: Plan): void {
-  if (sizeOf(align, "align", plan) === 0) throw new RangeError("Nothing is a multiple of 0")
-}
-export const roundUp = (n: number, multiple: number): number => Math.ceil(n / multiple) * multiple
 
 /** As `place`, but it must take `size` bytes, if that is said */
 export function placeSized(
